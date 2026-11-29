@@ -76,7 +76,7 @@ fn yes() -> bool {
 }
 
 /// Drapeaux IMAP d'un message.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize), serde(rename_all = "camelCase"))]
 pub struct Flags {
     /// `\Seen`
@@ -85,6 +85,26 @@ pub struct Flags {
     pub flagged: bool,
     /// `\Answered`
     pub answered: bool,
+    /// Mots-clés (lot ET) : étiquettes et marques d'autres logiciels, triés
+    /// (voir [`crate::keywords`]).
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub keywords: Vec<String>,
+}
+
+impl Flags {
+    /// Drapeaux d'un message lus dans une liste IMAP (`FETCH FLAGS`).
+    #[must_use]
+    pub fn from_imap<'a>(flags: impl IntoIterator<Item = &'a str> + Clone) -> Self {
+        let has = |name: &str| flags.clone().into_iter().any(|f| f.eq_ignore_ascii_case(name));
+        Self { seen: has("\\Seen"), flagged: has("\\Flagged"), answered: has("\\Answered"), keywords: crate::keywords::normalize(flags) }
+    }
+
+    /// Liste IMAP à joindre à `APPEND` (drapeaux système puis mots-clés).
+    #[must_use]
+    pub fn to_imap(&self) -> Vec<String> {
+        let system = [(self.seen, "\\Seen"), (self.flagged, "\\Flagged"), (self.answered, "\\Answered")];
+        system.into_iter().filter(|(on, _)| *on).map(|(_, f)| f.to_string()).chain(self.keywords.iter().cloned()).collect()
+    }
 }
 
 /// Message brut tel que l'échange IMAP le manipule :
@@ -100,7 +120,7 @@ pub struct RawMessage {
 }
 
 /// Ligne d'un message dans la liste.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize), serde(rename_all = "camelCase"))]
 pub struct MessageSummary {
     /// Identifiant attribué par le magasin ; change si le message est déplacé.
@@ -129,7 +149,7 @@ pub struct MessageSummary {
 }
 
 /// Message complet, pour l'affichage.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize), serde(rename_all = "camelCase"))]
 pub struct Message {
     /// Ce qu'en montre la liste.
@@ -174,6 +194,16 @@ pub struct Message {
     /// vide, `dmarc` ou `spf` ; rempli par l'application.
     #[cfg_attr(feature = "serde", serde(default))]
     pub sender_check: String,
+    /// Accusé de lecture demandé (lot AR) : adresse où l'envoyer
+    /// (`Disposition-Notification-To`), vide sinon.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub receipt_to: String,
+    /// Prudence pour cet accusé (lot AR, RFC 8098 §2.1) : vide si rien
+    /// n'empêche de l'envoyer de soi-même, sinon la raison (`return-path` :
+    /// l'adresse n'est pas celle qui a envoyé le message ; `several` :
+    /// plusieurs adresses).
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub receipt_check: String,
 }
 
 /// Pièce jointe d'un message reçu ; le contenu est téléchargé à la demande.

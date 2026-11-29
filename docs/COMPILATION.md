@@ -55,8 +55,7 @@ pour les autres, adapter les noms de paquets.
 ```bash
 sudo apt update
 sudo apt install -y build-essential curl wget file pkg-config git \
-  libwebkit2gtk-4.1-dev libxdo-dev libssl-dev \
-  libayatana-appindicator3-dev librsvg2-dev \
+  libwebkit2gtk-4.1-dev libssl-dev librsvg2-dev \
   libdbus-1-dev
 ```
 
@@ -66,7 +65,7 @@ sudo apt install -y build-essential curl wget file pkg-config git \
 | `libwebkit2gtk-4.1-dev` | Moteur web de l'interface |
 | `libssl-dev` | TLS (connexions IMAP, SMTP, HTTPS) et chiffrement du cache (SQLCipher, lot G4) |
 | `libdbus-1-dev` | Trousseau du système (Secret Service : GNOME Keyring, KWallet) |
-| `libxdo-dev`, `libayatana-appindicator3-dev`, `librsvg2-dev` | Dépendances de Tauri (`libayatana-appindicator3` : icône de la zone de notification, lot B3) |
+| `librsvg2-dev` | Dépendance de Tauri (icônes SVG) |
 
 **Rust** (via rustup ; la version du projet, fixée par `rust-toolchain.toml`, s'installe d'elle-même au premier `cargo`) :
 

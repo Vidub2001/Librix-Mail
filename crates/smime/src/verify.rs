@@ -447,14 +447,26 @@ fn one_signer(
     // empreinte. Jamais un certificat révoqué, expiré, d'une autre adresse ou pas pour le courrier.
     let unknown_authority = matches!(trust, Err(Why::UnknownIssuer | Why::SelfSigned | Why::NoAuthorities));
     if trust.is_ok() || (unknown_authority && for_email && cert.is_for(context.from) && cert.valid_at(context.now)) {
-        r.certificate = Some(cert.der().to_vec());
+        // Certificat de signature seule (Librix Mail, audit B17) : celui du même expéditeur,
+        // de la même autorité, fait pour le chiffrement, s'il est joint au message.
+        let for_encryption = if cert.for_encryption() {
+            Some(cert)
+        } else {
+            pool.iter().find(|c| c.issuer() == cert.issuer() && !c.is_ca() && c.for_encryption() && c.is_for(context.from) && c.valid_at(context.now))
+        };
+        r.certificate = Some(for_encryption.unwrap_or(cert).der().to_vec());
     }
     r.signature.revocation_checked = revocation == Revocation::Good;
     // Listes à télécharger : celle du signataire, puis celles des autorités du chemin.
-    r.crl_urls = cert.crl_urls();
-    for authority in path.as_deref().unwrap_or_default() {
-        if !context.anchors.named(authority.subject()).any(|a| a == *authority) {
-            r.crl_urls.extend(authority.crl_urls());
+    // Seulement pour une chaîne qui mène à une autorité de confiance (audit S18) : les
+    // adresses d'un certificat que n'importe qui peut fabriquer (auto-signé, autorité
+    // inconnue) feraient de chaque message signé une balise de lecture.
+    if let Ok(path) = &path {
+        r.crl_urls = cert.crl_urls();
+        for authority in path {
+            if !context.anchors.named(authority.subject()).any(|a| a == *authority) {
+                r.crl_urls.extend(authority.crl_urls());
+            }
         }
     }
     // The signer's address that is the sender's comes first: it is the one said.

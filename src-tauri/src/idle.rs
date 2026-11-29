@@ -24,8 +24,15 @@ use crate::transport;
 /// IDLE est renouvelé régulièrement : la RFC demande moins de 29 minutes, et
 /// certains routeurs coupent plus tôt une connexion silencieuse.
 const RENEW: Duration = Duration::from_mins(9);
-/// Attente avant une nouvelle tentative de connexion.
-const RETRY: Duration = Duration::from_secs(60);
+/// Attentes avant une nouvelle tentative de connexion, de plus en plus longues
+/// (audit B15) : 1, 2, 5 et 15 minutes, puis toutes les 30 minutes.
+const RETRY: [Duration; 5] =
+    [Duration::from_mins(1), Duration::from_mins(2), Duration::from_mins(5), Duration::from_mins(15), Duration::from_mins(30)];
+
+/// Attente après `failures` échecs de suite (1 au premier).
+fn retry_after(failures: usize) -> Duration {
+    RETRY[failures.saturating_sub(1).min(RETRY.len() - 1)]
+}
 
 pub(crate) const EVENT: &str = "mail-changed";
 
@@ -90,12 +97,20 @@ fn pause(stop: &AtomicBool, duration: Duration) {
 
 fn watch(app: &AppHandle, config: &AccountConfig, stop: &AtomicBool) {
     let folder_id = format!("{}:INBOX", config.id);
+    let mut failures = 0usize;
     while !stopped(stop) {
         let mut session = match transport::open_imap(&config.imap) {
             Ok((session, _)) => session,
             Err(e) => {
                 crate::diag::report(&format_args!("écoute de « {} » impossible : {e}", config.name));
-                pause(stop, RETRY);
+                // Identification refusée : l'écoute s'arrête jusqu'à ce que le compte
+                // soit modifié ou reconnecté (il est alors relancé), plutôt que de
+                // multiplier les refus, que certains hébergeurs punissent (audit B15).
+                if transport::login_refused() {
+                    return;
+                }
+                failures += 1;
+                pause(stop, retry_after(failures));
                 continue;
             }
         };
@@ -106,7 +121,9 @@ fn watch(app: &AppHandle, config: &AccountConfig, stop: &AtomicBool) {
         }
         if let Err(e) = session.select("INBOX") {
             crate::diag::report(&format_args!("« {} » : {e}", config.name));
-            pause(stop, RETRY);
+            let _ = session.logout();
+            failures += 1;
+            pause(stop, retry_after(failures));
             continue;
         }
 
@@ -116,8 +133,10 @@ fn watch(app: &AppHandle, config: &AccountConfig, stop: &AtomicBool) {
                 return;
             }
             match session.idle(RENEW, || !stopped(stop)) {
-                Ok(false) => {} // délai atteint : IDLE est simplement relancé
+                // Délai atteint : IDLE est simplement relancé.
+                Ok(false) => failures = 0,
                 Ok(true) => {
+                    failures = 0;
                     let event = MailChanged { account_id: config.id.clone(), folder_id: folder_id.clone() };
                     if let Err(e) = app.emit(EVENT, event) {
                         crate::diag::report(&e);
@@ -453,6 +472,17 @@ mod tests {
         let (summary, body) = super::arrival_text(3, &a);
         assert!(summary.starts_with('3'), "{summary}");
         assert_eq!(body, "Perso");
+    }
+
+    #[test]
+    fn b15_attente_croissante_avant_de_recommencer() {
+        use std::time::Duration;
+        assert_eq!(super::retry_after(1), Duration::from_mins(1));
+        assert_eq!(super::retry_after(2), Duration::from_mins(2));
+        assert_eq!(super::retry_after(4), Duration::from_mins(15));
+        assert_eq!(super::retry_after(5), Duration::from_mins(30));
+        assert_eq!(super::retry_after(500), Duration::from_mins(30), "plafond");
+        assert_eq!(super::retry_after(0), Duration::from_mins(1));
     }
 
     #[test]

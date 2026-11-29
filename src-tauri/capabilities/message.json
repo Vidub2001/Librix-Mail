@@ -18,6 +18,7 @@
     "allow-list-folders",
     "allow-set-seen",
     "allow-set-flagged",
+    "allow-set-label",
     "allow-move-messages",
     "allow-move-to-role",
     "allow-open-attachment",

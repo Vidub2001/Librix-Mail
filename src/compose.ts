@@ -227,6 +227,10 @@ export function replyDraft(mode: "reply" | "replyAll" | "forward", m: Message, a
     references: isReply && references ? references : null,
     // Message d'origine : marqué « répondu », ou « transféré » ($Forwarded) pour un transfert.
     answeredId: m.id,
+    // Réponse ou transfert d'un message chiffré : chiffré aussi (audit S20), sinon le
+    // texte cité partirait en clair, et serait déposé en clair dans « Brouillons ».
+    // Sans certificat pour un destinataire, l'utilisateur éteint « Chiffrer » lui-même.
+    encrypt: m.encryption === "ok",
     // Le transfert reprend les pièces jointes, pas la réponse.
     attachments: isReply
       ? []

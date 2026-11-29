@@ -6,6 +6,9 @@ use std::time::{Duration, Instant};
 use crate::limits::{exceeded, Limit, MAX_COMMAND_LITERALS, MAX_COMMAND_TEXT, MAX_LINE, MAX_LITERAL, MAX_LITERALS, MAX_RESPONSES};
 use crate::{Error, Result};
 
+/// Croissance maximale du tampon d'un littéral avant d'en avoir reçu les octets.
+const LITERAL_CHUNK: usize = 1024 * 1024;
+
 /// Capacité du tampon de lecture gardée d'une commande à l'autre (audit P10).
 const BUF_KEPT: usize = 64 * 1024;
 
@@ -145,23 +148,29 @@ impl<S: Read + Write> Connection<S> {
     /// Ajoute à `out` les `n` octets d'un littéral. Ce qui n'est pas déjà dans
     /// le tampon est lu directement dans `out` (audit P10) : le tampon garde sa
     /// taille ordinaire, et le littéral n'est pas recopié une fois de plus.
+    ///
+    /// La mémoire grandit au rythme des octets reçus, par morceaux de
+    /// `LITERAL_CHUNK` au plus (audit 0.5.0) : un serveur qui annonce un
+    /// littéral de 64 Mo sans l'envoyer ne fait plus réserver 64 Mo d'avance.
     fn read_literal_into(&mut self, out: &mut Vec<u8>, n: usize) -> Result<()> {
         // Refusé avant de lire quoi que ce soit : la taille vient du serveur.
         if n > MAX_LITERAL {
             return Err(exceeded(Limit::Literal));
         }
         let buffered = (self.buf.len() - self.start).min(n);
-        out.reserve(n);
         out.extend_from_slice(&self.buf[self.start..self.start + buffered]);
         self.start += buffered;
+        let end = out.len() + (n - buffered);
         let mut at = out.len();
-        out.resize(at + (n - buffered), 0);
-        while at < out.len() {
-            let read = self.read_some(&mut out[at..])?;
-            if read == 0 {
-                return Err(Error::Io(std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "connexion fermée par le serveur")));
+        while at < end {
+            out.resize(end.min(at + LITERAL_CHUNK), 0);
+            while at < out.len() {
+                let read = self.read_some(&mut out[at..])?;
+                if read == 0 {
+                    return Err(Error::Io(std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "connexion fermée par le serveur")));
+                }
+                at += read;
             }
-            at += read;
         }
         Ok(())
     }
@@ -405,6 +414,16 @@ mod tests {
         assert!(response.ends_with(b"xx UID 7)"));
         assert!(c.buf.capacity() <= BUF_KEPT, "tampon de {} octets", c.buf.capacity());
         assert_eq!(c.read_response().unwrap(), b"A1 OK fini");
+    }
+
+    #[test]
+    fn literal_announced_but_not_sent_reserves_little() {
+        // Littéral annoncé de 32 Mo, 10 octets envoyés : la lecture échoue
+        // sans avoir réservé les 32 Mo d'avance (audit 0.5.0).
+        let mut c = fast(b"0123456789".to_vec());
+        let mut out = Vec::new();
+        assert!(c.read_literal_into(&mut out, 32 << 20).is_err());
+        assert!(out.capacity() <= 2 * LITERAL_CHUNK, "{} octets réservés", out.capacity());
     }
 
     #[test]

@@ -181,47 +181,68 @@ export class ReminderState {
 }
 
 /**
- * Surveille les rappels. `version` change après une synchronisation des agendas ;
- * `notify` affiche aussi le rappel dans l'application.
+ * Surveillance des rappels d'une fenêtre : agendas relus à chaque
+ * synchronisation et toutes les 5 min (`follow`), rappels vérifiés toutes
+ * les 30 s (`tick`) ; chaque rappel dû est passé à `show`.
  */
-export function useReminders(version: number, notify: (title: string, body?: string, intent?: "success" | "error" | "info") => void) {
-  const events = useRef<CalEvent[]>([]);
-  const state = useRef<ReminderState | null>(null);
-  state.current ??= new ReminderState();
-  const notifyRef = useRef(notify);
-  notifyRef.current = notify;
+export class ReminderWatch {
+  private events: CalEvent[] = [];
+  private readonly state = new ReminderState();
+  private readonly load: () => Promise<CalEvent[]>;
+  private readonly show: (notice: ReminderNotice) => void;
 
-  useEffect(() => {
+  constructor(load: () => Promise<CalEvent[]>, show: (notice: ReminderNotice) => void) {
+    this.load = load;
+    this.show = show;
+  }
+
+  /** Relit les agendas, puis vérifie ; à refaire après chaque synchronisation. Rend de quoi arrêter. */
+  follow(): () => void {
     let alive = true;
     const reload = () =>
-      api
-        .events()
+      this.load()
         .then((list) => {
-          if (alive) events.current = list;
+          if (alive) this.events = list;
         })
         .catch(() => {
           // agenda illisible : nouvel essai au prochain rechargement
         });
-    void reload().then(check);
-    const timer = window.setInterval(reload, RELOAD_MS);
+    void reload().then(() => this.check());
+    const timer = setInterval(reload, RELOAD_MS);
     return () => {
       alive = false;
-      window.clearInterval(timer);
+      clearInterval(timer);
     };
-  }, [version]);
-
-  function check() {
-    for (const { title, body } of state.current?.pass(events.current, Date.now()) ?? []) {
-      api.showReminder(title, body).catch(() => {
-        // notification du bureau indisponible : le message dans l'application suffit
-      });
-      notifyRef.current(title, body.replaceAll("\n", " · "), "info");
-    }
   }
 
-  useEffect(() => {
-    const timer = window.setInterval(check, CHECK_MS);
-    return () => window.clearInterval(timer);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  /** Vérification toutes les 30 s. Rend de quoi arrêter. */
+  tick(): () => void {
+    const timer = setInterval(() => this.check(), CHECK_MS);
+    return () => clearInterval(timer);
+  }
+
+  /** Un passage : rappels manqués puis rappels dus, chacun montré une fois. */
+  check(now = Date.now()) {
+    for (const notice of this.state.pass(this.events, now)) this.show(notice);
+  }
+}
+
+/**
+ * Surveille les rappels. `version` change après une synchronisation des agendas ;
+ * `notify` affiche aussi le rappel dans l'application.
+ */
+export function useReminders(version: number, notify: (title: string, body?: string, intent?: "success" | "error" | "info") => void) {
+  const notifyRef = useRef(notify);
+  notifyRef.current = notify;
+  const watchRef = useRef<ReminderWatch | null>(null);
+  const watch = (watchRef.current ??= new ReminderWatch(api.events, ({ title, body }) => {
+    api.showReminder(title, body).catch(() => {
+      // notification du bureau indisponible : le message dans l'application suffit
+    });
+    notifyRef.current(title, body.replaceAll("\n", " · "), "info");
+  }));
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => watch.follow(), [version]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  useEffect(() => watch.tick(), []);
 }

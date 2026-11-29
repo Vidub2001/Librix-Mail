@@ -3,7 +3,7 @@
 // 12 novembre, n° 7). Une réponse d'invité n'est pas proposée à l'ajout.
 import { api } from "./api";
 import { durationMs, exdateFor, instant } from "./calendar";
-import { formatDate, formatTime } from "./general";
+import { formatDate, formatTime, loadGeneral } from "./general";
 import { locale, t } from "./i18n";
 import type { AttachmentInfo, CalEvent, Invitation, InvitationAnswer, Message } from "./types";
 
@@ -58,8 +58,20 @@ function sameContent(a: CalEvent, b: CalEvent): boolean {
   );
 }
 
-/** Choix d'après l'invitation et les rendez-vous en cache. */
-export function planFor(invitation: Invitation, events: CalEvent[]): InvitationPlan {
+/** Expéditeur du message qui porte l'invitation (audit S14). */
+export interface InvitationSender {
+  email: string;
+  /** Le serveur de réception signale un expéditeur usurpé (`senderCheck`). */
+  unverified: boolean;
+}
+
+/**
+ * Choix d'après l'invitation et les rendez-vous en cache. Une mise à jour ou
+ * une annulation d'un autre organisateur que celui du rendez-vous, ou envoyée
+ * par un autre que lui, ou par un expéditeur non vérifié (audit S6, S14),
+ * porte un avertissement et demande confirmation.
+ */
+export function planFor(invitation: Invitation, events: CalEvent[], sender?: InvitationSender): InvitationPlan {
   const event = invitation.events.find((e) => !e.recurrenceId) ?? invitation.events[0];
   const same = events.filter((e) => e.uid === event.uid);
   const existing = same.find((e) => !e.recurrenceId) ?? same[0];
@@ -77,7 +89,11 @@ export function planFor(invitation: Invitation, events: CalEvent[]): InvitationP
   const plan: InvitationPlan = { kind, invitation, event, existing };
   if (existing && (kind === "update" || kind === "cancel")) {
     const [theirs, ours] = [organizerOf(event), organizerOf(existing)];
+    const from = (sender?.email ?? "").trim().toLowerCase();
     if (ours && theirs !== ours) plan.otherOrganizer = { theirs: theirs || "?", ours };
+    else if (ours && sender && (from !== ours || sender.unverified)) {
+      plan.otherOrganizer = { theirs: sender.unverified ? t("{address} (expéditeur non vérifié)", { address: from || "?" }) : from || "?", ours };
+    }
   }
   return plan;
 }
@@ -127,7 +143,23 @@ export function canAnswer(plan: InvitationPlan): boolean {
 
 export async function planInvitation(m: Message, a: AttachmentInfo): Promise<InvitationPlan> {
   const [invitation, events] = await Promise.all([api.readInvitation(m.id, a.index, m.accountId), api.events()]);
-  return planFor(invitation, events);
+  return planFor(invitation, events, { email: m.fromEmail, unverified: !!m.senderCheck });
+}
+
+/**
+ * Invitation sans ses rappels (blocs `VALARM`, audit S14) : l'expéditeur ne
+ * choisit ni l'heure ni le nombre des rappels qui sonnent chez le destinataire.
+ */
+export function withoutAlarms(raw: string): string {
+  const out: string[] = [];
+  let inAlarm = false;
+  for (const line of raw.split(/\r?\n/)) {
+    const upper = line.trim().toUpperCase();
+    if (!inAlarm && upper === "BEGIN:VALARM") inAlarm = true;
+    else if (inAlarm && upper === "END:VALARM") inAlarm = false;
+    else if (!inAlarm) out.push(line);
+  }
+  return out.join("\r\n");
 }
 
 /**
@@ -165,14 +197,23 @@ export async function applyInvitation(m: Message, a: AttachmentInfo): Promise<{ 
  */
 async function saveToAgenda(m: Message, plan: InvitationPlan, raw: string) {
   const { event, existing } = plan;
+  // Rappels de l'expéditeur retirés : celui déjà choisi pour ce rendez-vous, ou
+  // celui par défaut des réglages (audit S14).
+  raw = withoutAlarms(raw);
   if (existing) {
-    await api.saveEvent({ ...event, id: existing.id, source: existing.source, calendar: existing.calendar }, existing.calendar, raw);
+    await api.saveEvent(
+      { ...event, id: existing.id, source: existing.source, calendar: existing.calendar, reminder: existing.reminder ?? null },
+      existing.calendar,
+      raw,
+    );
     return;
   }
+  const chosen = loadGeneral().defaultReminder;
+  const reminder = chosen >= 0 ? chosen : null;
   const calendars = (await api.pimCollections()).filter((c) => c.kind === "calendar");
   const target = calendars.find((c) => c.account === m.accountId) ?? calendars.find((c) => c.account !== "local") ?? calendars[0];
   const url = target?.url ?? "local:calendar";
-  await api.saveEvent({ ...event, id: "", source: "", calendar: url }, url, raw);
+  await api.saveEvent({ ...event, id: "", source: "", calendar: url, reminder }, url, raw);
 }
 
 /** Retire le rendez-vous, ou la seule occurrence visée, de sa série. */

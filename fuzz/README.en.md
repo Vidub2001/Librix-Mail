@@ -26,6 +26,8 @@
 | `smime_verify` | an S/MIME signed message: its two halves, then the CMS signature and the certificate chain (batch G2) | `crates/smime` (`parts.rs`, `verify.rs`, `chain.rs`) |
 | `smime_decrypt` | an S/MIME encrypted message: recognised, turned back into DER, decrypted with the test key (batch G2) | `crates/smime` (`ber.rs`, `decrypt.rs`) |
 | `smime_cert` | a received certificate: summary, signer, possible encryption to it (batch G2) | `crates/smime` (`cert.rs`, `encrypt.rs`) |
+| `dns` | a DNS `SRV`, `MX` or `TXT` answer: compressed names, announced lengths (0.5.0 audit) | `dns.rs` |
+| `signed_display` | a fully signed message: the text shown comes from the signed bytes, not from a second split (0.5.0 audit, S19) | `smime.rs`, `crates/smime` (`parts.rs`), `mimeparse.rs` |
 
 The S/MIME targets call the `librix-smime` crate directly, which has neither disk nor network. The application targets go through `librixmail_lib::fuzz_api` (`src-tauri/src/lib.rs`), which calls the parsers the same way the application does.
 
@@ -68,6 +70,6 @@ The input is saved in `fuzz/artifacts/<target>/crash-…` (or `timeout-…`, `oo
 
 `mail-parser` panics: since version 1.0 (batch 9e), the `mime` target stops on any panic, inside the crate too. `mimeparse.rs` would catch it in the application, but it must be reported to the crate's authors, with the input that caused it.
 
-End of batch 8: 8 h without a crash on every target. Batch 9a: five more targets (`http`, `smtp`, `backup`, `oauth`, `headers`).
+End of batch 8: 8 h without a crash on every target. Batch 9a: five more targets (`http`, `smtp`, `backup`, `oauth`, `headers`). 0.5.0 audit: `dns` and `signed_display`.
 
 The `imap_session` harness is adapted from MailCraft (`fuzz/fuzz_targets/imap.rs`, © MailCraft contributors, MIT OR Apache-2.0).

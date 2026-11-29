@@ -26,7 +26,8 @@ fn decode_entities(s: &str) -> String {
 }
 
 /// Valeur qui suit `pos` (après `=` ou `(`) : entre guillemets, ou jusqu'au séparateur.
-fn value_at(html: &str, pos: usize, closing: Option<char>) -> Option<&str> {
+/// Position (début, fin) de la valeur qui commence à `pos`, espaces retirés.
+fn value_at(html: &str, pos: usize, closing: Option<char>) -> Option<(usize, usize)> {
     let begin = pos + (html[pos..].len() - html[pos..].trim_start().len());
     let first = html[begin..].chars().next()?;
     let (start, end_char) = if first == '"' || first == '\'' { (begin + 1, Some(first)) } else { (begin, closing) };
@@ -35,18 +36,16 @@ fn value_at(html: &str, pos: usize, closing: Option<char>) -> Option<&str> {
         Some(c) => tail.find(c)?,
         None => tail.find(|c: char| c.is_whitespace() || c == '>').unwrap_or(tail.len()),
     };
-    Some(html[start..start + end].trim())
+    let value = &html[start..start + end];
+    let lead = value.len() - value.trim_start().len();
+    Some((start + lead, start + lead + value.trim().len()))
 }
 
-/// Adresses d'images distantes : `src=`, `background=` et `url(...)` dans les styles.
-pub(crate) fn find_remote(html: &str) -> Vec<Found> {
+/// Emplacements des adresses d'images : valeurs de `src=`, `background=` et
+/// `url(...)` dans les styles, dans l'ordre du texte, sans chevauchement.
+fn image_spans(html: &str) -> Vec<(usize, usize)> {
     let lower = html.to_ascii_lowercase();
-    let mut out: Vec<Found> = Vec::new();
-    let mut push = |raw: &str| {
-        if is_remote(raw) && !out.iter().any(|f| f.raw == raw) {
-            out.push(Found { raw: raw.to_string(), url: decode_entities(raw) });
-        }
-    };
+    let mut spans = Vec::new();
     for (pattern, closing) in [("src=", None), ("background=", None), ("url(", Some(')'))] {
         let mut from = 0;
         while let Some(i) = lower[from..].find(pattern) {
@@ -55,11 +54,32 @@ pub(crate) fn find_remote(html: &str) -> Vec<Found> {
             let before = lower[..from + i].chars().last();
             let attribute_start = pattern == "url(" || before.is_none_or(|c| c.is_whitespace() || c == '"' || c == '\'');
             if attribute_start {
-                if let Some(value) = value_at(html, at, closing) {
-                    push(value);
+                if let Some(span) = value_at(html, at, closing) {
+                    spans.push(span);
                 }
             }
             from = at;
+        }
+    }
+    spans.sort_unstable();
+    let mut last_end = 0;
+    spans.retain(|&(start, end)| {
+        let keep = start >= last_end;
+        if keep {
+            last_end = end;
+        }
+        keep
+    });
+    spans
+}
+
+/// Adresses d'images distantes : `src=`, `background=` et `url(...)` dans les styles.
+pub(crate) fn find_remote(html: &str) -> Vec<Found> {
+    let mut out: Vec<Found> = Vec::new();
+    for (start, end) in image_spans(html) {
+        let raw = &html[start..end];
+        if is_remote(raw) && !out.iter().any(|f| f.raw == raw) {
+            out.push(Found { raw: raw.to_string(), url: decode_entities(raw) });
         }
     }
     out
@@ -77,7 +97,12 @@ fn download(url: &str) -> Option<String> {
         return None;
     }
     let content_type = response.header("content-type").unwrap_or("").split(';').next().unwrap_or("").trim().to_ascii_lowercase();
-    let content_type = if content_type.starts_with("image/") {
+    // Type recopié dans l'adresse `data:` : `image/` puis lettres, chiffres,
+    // `+`, `-`, `.` seulement ; un guillemet ne sort jamais de l'attribut (audit S14).
+    let declared = content_type
+        .strip_prefix("image/")
+        .is_some_and(|sub| !sub.is_empty() && sub.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.')));
+    let content_type = if declared {
         content_type
     } else {
         // Certains serveurs n'indiquent pas le type : on le devine sur les premiers octets.
@@ -117,20 +142,26 @@ pub(crate) fn inline_remote(html: &str) -> (String, usize) {
             break;
         }
     }
-    // Chaque occurrence de l'adresse reçoit l'image entière : le plafond
-    // compte toutes les copies (relecture du 10 novembre 2026).
-    let mut out = html.to_string();
-    let (mut total, mut inlined) = (0usize, 0usize);
-    for (raw, uri) in &data {
-        let cost = uri.len().saturating_mul(out.matches(raw.as_str()).count());
-        if total.saturating_add(cost) > MAX_TOTAL_BYTES * 4 / 3 {
+    // Remplacées à leur place seulement (audit B14) : une adresse qui est le
+    // début d'une autre ne casse plus la seconde, et un lien vers l'image reste
+    // un lien. Chaque occurrence reçoit l'image entière : le plafond compte
+    // toutes les copies (relecture du 10 novembre 2026), dans l'ordre du texte.
+    let mut out = String::with_capacity(html.len());
+    let (mut total, mut done) = (0usize, std::collections::HashSet::new());
+    let mut copied = 0;
+    for (start, end) in image_spans(html) {
+        let Some(uri) = data.get(&html[start..end]) else { continue };
+        if total.saturating_add(uri.len()) > MAX_TOTAL_BYTES * 4 / 3 {
             continue;
         }
-        total += cost;
-        out = out.replace(raw.as_str(), uri);
-        inlined += 1;
+        total += uri.len();
+        out.push_str(&html[copied..start]);
+        out.push_str(uri);
+        copied = end;
+        done.insert(&html[start..end]);
     }
-    (out, inlined)
+    out.push_str(&html[copied..]);
+    (out, done.len())
 }
 
 #[cfg(test)]
@@ -147,9 +178,17 @@ mod tests {
         let urls: Vec<&str> = found.iter().map(|f| f.url.as_str()).collect();
         assert_eq!(
             urls,
-            vec!["https://a.fr/x.png?a=1&b=2", "http://b.fr/y.gif", "https://e.fr/u.png", "https://c.fr/bg.jpg", "https://d.fr/z.png"]
+            vec!["https://a.fr/x.png?a=1&b=2", "http://b.fr/y.gif", "https://c.fr/bg.jpg", "https://d.fr/z.png", "https://e.fr/u.png"],
+            "dans l'ordre du texte"
         );
         assert_eq!(found[0].raw, "https://a.fr/x.png?a=1&amp;b=2");
         assert!(!has_remote(r#"<p>Bonjour</p><img src="cid:x">"#));
+    }
+
+    #[test]
+    fn b14_adresses_remplacees_a_leur_place() {
+        let html = r#"<a href="https://a.fr/x"><img src="https://a.fr/x"></a><img src="https://a.fr/x2">"#;
+        let spans: Vec<&str> = image_spans(html).into_iter().map(|(s, e)| &html[s..e]).collect();
+        assert_eq!(spans, ["https://a.fr/x", "https://a.fr/x2"], "le lien n'est pas une image");
     }
 }

@@ -518,6 +518,20 @@ function midnight(t: number): number {
 }
 
 /**
+ * Jours occupés (`toDateString()`) entre `from` et `to`, pour les mini-mois.
+ * La boucle ne parcourt que la période affichée (audit 0.5.0, B14) : un
+ * rendez-vous de 1900 à 9999 ne fait plus des millions de tours.
+ */
+export function busyDays(list: Occurrence[], from: number, to: number): Set<string> {
+  const set = new Set<string>();
+  for (const o of list) {
+    const end = Math.min(Math.max(o.end, o.start + 1), to);
+    for (let d = midnight(Math.max(o.start, from)); d < end; d = addDays(d, 1)) set.add(new Date(d).toDateString());
+  }
+  return set;
+}
+
+/**
  * Nombre de jours de calendrier de `a` à `b` (dates locales). Les jours de
  * 23 ou 25 h du changement d'heure comptent pour un jour (relecture F10).
  */

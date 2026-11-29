@@ -215,3 +215,21 @@ export function prepareLinks(doc: Document): void {
     a.setAttribute("title", link.title);
   }
 }
+
+/**
+ * Adresse d'un lien posé dans un message en cours d'écriture (audit 0.5.0) :
+ * `http`, `https` ou `mailto` seulement, « exemple.fr » complété en
+ * `https://exemple.fr`. Tout autre schéma (`javascript:`, `file:`, `data:`…)
+ * rend `null` : le lien n'est pas posé.
+ */
+export function composeHref(text: string): string | null {
+  const url = text.trim();
+  if (!url || url === "https://") return null;
+  const href = /^[a-z][a-z0-9+.-]*:/i.test(url) ? url : `https://${url}`;
+  try {
+    const parsed = new URL(href);
+    return ["http:", "https:", "mailto:"].includes(parsed.protocol) ? parsed.href : null;
+  } catch {
+    return null;
+  }
+}

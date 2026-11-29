@@ -126,6 +126,13 @@ pub(crate) fn access_token(user: &str) -> Result<String, String> {
     if let Some(token) = cache_get(user) {
         return Ok(token);
     }
+    // Un seul renouvellement à la fois (audit B16), comme pour le courrier
+    // (`oauth.rs`) : Microsoft change le jeton de renouvellement à chaque fois.
+    // La voie qui attend retrouve ensuite le jeton neuf en mémoire.
+    let _refreshing = crate::oauth::REFRESHING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(token) = cache_get(user) {
+        return Ok(token);
+    }
     let signed_out = crate::auth::sign_out_count(&key(user));
     let not_connected = || {
         crate::auth::sign_in_required("o365", crate::auth::PIM, user);
@@ -796,6 +803,8 @@ fn sync_calendars(cache: &Arc<Mutex<Cache>>, c: &AccountConfig, token: &str, fro
                 kind: "calendar".into(),
                 name: cal.get("name").text().to_string(),
                 color: calendar_color(cal),
+                // Tâches d'Outlook.com (To Do) : pas encore lues (lot TA).
+                components: "VEVENT".into(),
             })
         })
         .collect();
@@ -838,6 +847,7 @@ fn sync_contacts(cache: &Arc<Mutex<Cache>>, c: &AccountConfig, token: &str) -> R
         kind: "contacts".into(),
         name: tr!("Contacts").into(),
         color: String::new(),
+        components: String::new(),
     }];
     for folder in list_all(&format!("{API}/me/contactFolders?$top=100"), token)? {
         let Some(id) = folder.get("id").as_str() else { continue };
@@ -847,6 +857,7 @@ fn sync_contacts(cache: &Arc<Mutex<Cache>>, c: &AccountConfig, token: &str) -> R
             kind: "contacts".into(),
             name: folder.get("displayName").text().to_string(),
             color: String::new(),
+            components: String::new(),
         });
     }
     lock_cache(cache).pim_set_collections(&c.id, "contacts", &books)?;

@@ -62,7 +62,7 @@ Flatpak : `flatpak install --user ./Librix.Mail_x86_64.flatpak`. Snap : connecte
 Les données du Flatpak et du Snap sont séparées de celles du `.deb` : pour passer de l'un à l'autre,
 exportez une sauvegarde (Paramètres › Sauvegarde) puis importez-la dans la nouvelle installation.
 
-> **État :** version 0.4.2, utilisée tous les jours par son auteur. Les retours et signalements sont les bienvenus.
+> **État :** version 0.5.0, utilisée tous les jours par son auteur. Les retours et signalements sont les bienvenus.
 
 ## Fonctionnalités
 
@@ -94,6 +94,16 @@ exportez une sauvegarde (Paramètres › Sauvegarde) puis importez-la dans la no
   suggestions de destinataires, **avertissement de pièce jointe oubliée**.
 - Raccourcis clavier (répondre, transférer, lu, indicateur, archiver, message suivant…), listés
   par la touche « ? ».
+- **Étiquettes** : les cinq de Thunderbird (Important, Travail, Personnel, À faire, Plus tard) et
+  les vôtres (nom, couleur), rangées comme mots-clés IMAP sur le serveur, donc vues aussi par
+  Thunderbird ; affichées dans la liste et le volet de lecture, recherche `étiquette:`, règles,
+  touches 1 à 9.
+- **Me le rappeler plus tard** : le message est mis de côté dans un dossier « Plus tard » sur le
+  serveur et revient dans la boîte de réception, non lu, à l'heure choisie.
+- **Accusés de lecture** (RFC 8098) : demandés à la rédaction ; réponse aux demandes reçues à
+  chaque fois sur confirmation (par défaut), toujours ou jamais.
+- **Impression** d'un message (Ctrl+P), avec son en-tête (expéditeur, destinataires, date, pièces
+  jointes).
 - Déplacement et suppression entre comptes, avec journal : un déplacement interrompu (coupure
   réseau, fermeture) est repris au démarrage suivant, sans doublon ni perte. Clic droit ›
   « Déplacer » : dossiers récents, recherche parmi les dossiers de tous les comptes, ou nouveau
@@ -115,7 +125,8 @@ exportez une sauvegarde (Paramètres › Sauvegarde) puis importez-la dans la no
   manqués pendant la fermeture sont résumés au démarrage.
 - Hors connexion : cache local complet ; les actions sont mises en attente et rejouées au retour du
   réseau. Le téléchargement du contenu des messages se règle compte par compte.
-- Nouvelle version signalée, une fois par jour au plus (désactivable dans Paramètres › Général).
+- Nouvelle version signalée, une fois par jour au plus (désactivable dans Paramètres › Général),
+  ou recherchée à la demande dans Paramètres › À propos.
 
 **Agenda et contacts**
 - Gmail (OAuth2 Google, CalDAV/CardDAV), Outlook.com, Mailo/Netcourrier et tout serveur
@@ -125,6 +136,9 @@ exportez une sauvegarde (Paramètres › Sauvegarde) puis importez-la dans la no
   réglables.
 - Rendez-vous : répétitions (y compris personnalisées : jours de la semaine, intervalle, jour du
   mois, fin), **rappels** (notifications du bureau, synchronisés avec les serveurs).
+- **Tâches** (CalDAV) : ajout rapide, case pour terminer, échéance, priorité, notes, choix de la liste.
+- **Colonne Agenda** à côté des messages : le mois avec les numéros de semaine, les rendez-vous
+  de la semaine et les tâches en cours ; affichée ou masquée depuis la barre d'actions.
 - Contacts par compte, avec prénom et nom (ordre d'affichage réglable).
 
 **Réglages**

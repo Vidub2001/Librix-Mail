@@ -168,3 +168,17 @@ path = "fuzz_targets/smime_cert.rs"
 test = false
 doc = false
 bench = false
+
+[[bin]]
+name = "dns"
+path = "fuzz_targets/dns.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "signed_display"
+path = "fuzz_targets/signed_display.rs"
+test = false
+doc = false
+bench = false

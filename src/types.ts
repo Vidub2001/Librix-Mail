@@ -27,6 +27,8 @@ export interface Flags {
   seen: boolean;
   flagged: boolean;
   answered: boolean;
+  /** Mots-clés IMAP (lot ET) : étiquettes, et marques d'autres logiciels (voir `labels.ts`). */
+  keywords: string[];
 }
 
 export interface MessageSummary {
@@ -79,6 +81,10 @@ export interface Message extends MessageSummary {
    * non autorisé, sans signature valide).
    */
   senderCheck?: string;
+  /** Accusé de lecture demandé (lot AR) : adresse où l'envoyer, vide sinon. */
+  receiptTo?: string;
+  /** Prudence pour cet accusé : vide, « return-path », « several » ou « unverified » (voir `mdn.rs`). */
+  receiptCheck?: string;
 }
 
 /** Avancement du téléchargement pour la lecture hors connexion. */
@@ -125,6 +131,8 @@ export interface Draft {
   sign?: boolean;
   /** Chiffré en S/MIME à l'envoi (lot D3b). */
   encrypt?: boolean;
+  /** Accusé de lecture demandé (lot AR). */
+  readReceipt?: boolean;
 }
 
 /** Certificat d'un correspondant, gardé sur ses messages signés (lot D3b). */
@@ -290,6 +298,27 @@ export interface PimCollection {
   kind: "contacts" | "calendar";
   name: string;
   color: string;
+  /** Agenda : types d'éléments acceptés (« VEVENT VTODO », lot TA) ; vide : inconnus. */
+  components?: string;
+}
+
+/** Tâche d'un agenda (lot TA, `VTODO`). */
+export interface Task {
+  id: string;
+  source: string;
+  calendar: string;
+  uid: string;
+  summary: string;
+  description: string;
+  /** Échéance : date seule (`AAAAMMJJ`) ou date et heure ; vide : aucune. */
+  due: When;
+  completed: boolean;
+  /** Moment où elle a été terminée (UTC), vide sinon. */
+  completedAt: string;
+  /** 0 aucune, 1 la plus haute … 9 la plus basse. */
+  priority: number;
+  /** Tâche répétée : la répétition est gardée telle quelle. */
+  recurring: boolean;
 }
 
 export interface Contact {
@@ -361,6 +390,8 @@ export interface PimSyncReport {
   contacts: number;
   events: number;
   errors: AccountError[];
+  /** Sites d'agenda trouvés hors du serveur du compte, à faire accepter (audit S17). */
+  questions?: { accountId: string; site: string }[];
 }
 
 /** Réponse à une invitation (lot H1). */

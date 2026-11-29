@@ -7,6 +7,18 @@ members = ["src-tauri", "crates/mail-core", "crates/imap-lite", "crates/smime"]
 [profile.dev.package."*"]
 opt-level = 2
 
+# Dépassements d'entiers vérifiés aussi dans la version livrée, pour le code du
+# dépôt (analyseurs écrits à la main : IMAP, MIME, S/MIME, DNS ; audit S14) :
+# une panique plutôt qu'une valeur fausse qui passe sans bruit.
+[profile.release.package.librixmail]
+overflow-checks = true
+[profile.release.package.imap-lite]
+overflow-checks = true
+[profile.release.package.mail-core]
+overflow-checks = true
+[profile.release.package.librix-smime]
+overflow-checks = true
+
 # Règles de code communes aux crates du dépôt (lot 10, d'après BeautifulRust :
 # lints/lints.toml, https://github.com/morganlinton/BeautifulRust). Toutes en
 # avertissement ici ; `make audit` les rend bloquantes (-D warnings). Une

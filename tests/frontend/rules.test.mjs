@@ -193,3 +193,25 @@ test("P : une annonce par compte, avec le nombre et le premier message", async (
     api.notifyNewMail = original;
   }
 });
+
+test("ET : condition sur une étiquette et action « Étiqueter »", async () => {
+  const { applyRules, ruleMatches, ruleReady } = await import("../../src/rules.ts");
+  const list = await inbox(PRO);
+  const tagged = list.find((m) => m.subject === "Pièces manquantes pour la clôture");
+  const plain = list.find((m) => m.subject !== tagged.subject);
+  const has = newRule("all");
+  has.conditions = [{ field: "label", op: "yes", value: "$LABEL1" }];
+  has.actions = [{ type: "label", label: "$label2" }];
+  assert.ok(ruleReady(has));
+  assert.ok(ruleMatches(has, tagged, null), "casse ignorée");
+  assert.ok(!ruleMatches(has, plain, null));
+  const without = { ...has, conditions: [{ field: "label", op: "no", value: "$label1" }] };
+  assert.ok(ruleMatches(without, plain, null));
+  assert.ok(!ruleReady({ ...has, actions: [{ type: "label" }] }), "étiquette à choisir");
+
+  const folder = (await folders()).find((f) => f.id === PRO);
+  await applyRules([tagged, plain], folder, [has]);
+  const after = await inbox(PRO);
+  assert.deepEqual(after.find((m) => m.id === tagged.id).flags.keywords.slice().sort(), ["$label1", "$label2", "$label4"]);
+  assert.ok(!after.find((m) => m.id === plain.id).flags.keywords.includes("$label2"));
+});

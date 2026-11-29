@@ -26,6 +26,7 @@ mod images;
 mod imip;
 mod journal;
 mod json;
+mod mdn;
 mod migrate;
 mod mimeparse;
 mod o365;
@@ -187,6 +188,29 @@ pub mod fuzz_api {
             let _ = mail_core::mbox::write_message(&mut out, raw, "a@b.c", 0);
         }
         let _ = mail_core::mbox::split(&out);
+    }
+
+    /// Une réponse DNS (`SRV`, `MX`, `TXT`) lue par le client DNS maison
+    /// (audit 0.5.0 : analyseur du réseau écrit à la main, sans cible jusque-là).
+    #[cfg(not(windows))]
+    pub fn dns(raw: &[u8]) {
+        crate::dns::fuzz_response(raw);
+    }
+
+    /// Message signé en entier (audit 0.5.0, S19) : le message affiché se
+    /// termine par les octets mêmes que la signature couvre, puis passe par
+    /// l'affichage comme tout message.
+    ///
+    /// # Panics
+    /// Si le contenu affiché n'est pas celui que `signed_parts` a découpé.
+    pub fn signed_display(raw: &[u8]) {
+        let Some(shown) = crate::smime::signed_content(raw) else { return };
+        if let Some(parts) = librix_smime::signed_parts(raw) {
+            if parts.kind == librix_smime::SignedKind::SmimeDetached {
+                assert!(shown.ends_with(&parts.content), "contenu affiché différent des octets signés");
+            }
+        }
+        message(&shown);
     }
 
     /// Un corps HTML, nettoyé comme à l'affichage.
@@ -422,10 +446,12 @@ pub fn run() {
                         crate::diag::report(&e);
                         dir.join("tmp")
                     }
-                    (Err(_), None) => std::env::temp_dir().join("librixmail-attachments"),
+                    (Err(_), None) => random_temp_dir(),
                 }
             } else {
-                app.path().app_cache_dir().map_or_else(|_| std::env::temp_dir().join("librixmail-attachments"), |d| d.join("attachments"))
+                // Dossier de cache introuvable : nom tiré au hasard, pas un nom que
+                // quelqu'un d'autre sur la machine pourrait créer d'avance (audit S14).
+                app.path().app_cache_dir().map_or_else(|_| random_temp_dir(), |d| d.join("attachments"))
             };
             attachments::clean_temp(&files_dir);
             diag::step("fichiers temporaires nettoyés");
@@ -494,6 +520,11 @@ pub fn run() {
             commands::body_views,
             commands::set_seen,
             commands::set_flagged,
+            commands::set_label,
+            commands::send_receipt,
+            commands::dismiss_receipt,
+            commands::tasks_list,
+            commands::task_save,
             commands::move_messages,
             commands::move_to_role,
             commands::send_message,
@@ -507,6 +538,7 @@ pub fn run() {
             commands::test_account,
             commands::add_account,
             commands::update_account,
+            commands::answer_dav_site,
             commands::remove_account,
             commands::list_account_configs,
             commands::oauth_sign_in,
@@ -573,4 +605,11 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("erreur au lancement de Librix Mail")
         .run(|app, event| on_event(app, &event));
+}
+
+/// Dossier temporaire au nom tiré au hasard (`librixmail-<hasard>`), sinon
+/// au nom du processus.
+fn random_temp_dir() -> std::path::PathBuf {
+    let suffix = crate::oauth::random_bytes::<8>().map_or_else(|_| u64::from(std::process::id()), u64::from_le_bytes);
+    std::env::temp_dir().join(format!("librixmail-{suffix:016x}"))
 }

@@ -1,7 +1,7 @@
 // Maquette JS utilisée seulement hors de Tauri (aperçu navigateur).
 // Mêmes règles que le Rust : même compte = déplacement simple,
 // autre compte = copie avec nouvel identifiant puis suppression de la source.
-import type { Account, AccountConfig, AttachmentInput, ReturnedMessage, ScheduledItem, FolderConversations, CalEvent, Contact, Draft, DraftContent, PimCollection, Suggestion, Folder, FolderListing, FolderRole, Message, MessageSummary, MoveReport, NewVersion, RestoreReport, SavedDraft, TestReport, Detected } from "./types";
+import type { Account, AccountConfig, AttachmentInput, ReturnedMessage, ScheduledItem, FolderConversations, CalEvent, Contact, Draft, DraftContent, PimCollection, Suggestion, Folder, FolderListing, FolderRole, Message, MessageSummary, MoveReport, NewVersion, RestoreReport, SavedDraft, Task, TestReport, Detected } from "./types";
 
 const now = Math.floor(Date.now() / 1000);
 const h = (hours: number) => now - hours * 3600;
@@ -83,7 +83,7 @@ function add(folderId: string, fromName: string, fromEmail: string, subject: str
   messages.set(id, {
     id, folderId, accountId, fromName, fromEmail, subject,
     preview: stripTags(body, " ").replace(/\s+/g, " ").trim().slice(0, 140),
-    date, flags: { seen, flagged, answered: false }, hasAttachments: attach,
+    date, flags: { seen, flagged, answered: false, keywords: [] }, hasAttachments: attach,
     to: accounts.find((a) => a.id === accountId)!.email, bodyHtml: body,
     toList: [accounts.find((a) => a.id === accountId)!.email], ccList: [], replyTo: [],
     messageId: `<demo-${id}@example.com>`, references: "",
@@ -103,6 +103,10 @@ add("pro:INBOX", "Thomas Leroy", "t.leroy@client-a.example.com", "RE: RE: TR: RE
 add("perso:INBOX", "Association des parents d'élèves", "bureau@ape.example.org", "Re: Re: Re: Fwd: Organisation de la kermesse de fin d'année : besoin de bénévoles pour les stands, la buvette et le rangement", "<p>Merci à tous pour vos réponses, voici le tableau des créneaux mis à jour.</p>", h(5), false);
 add("pro:INBOX", "Claire Martin", "claire.martin@client-b.example.com", "RE: RE: RE: RE: RE: Problème de connexion VPN depuis la mise à jour du poste – ticket n° 48213", "<p>Le correctif a été déployé, pouvez-vous retester ?</p>", h(30), true, true);
 add("pro:INBOX", "Cabinet comptable", "compta@cabinet.example.fr", "Pièces manquantes pour la clôture", "<p>Il nous manque trois justificatifs.</p>", h(48), false);
+// Accusé de lecture demandé par le cabinet (lot AR).
+messages.get(nextId - 1)!.receiptTo = "compta@cabinet.example.fr";
+// Étiquettes de Thunderbird (lot ET) : Important et À faire.
+messages.get(nextId - 1)!.flags.keywords = ["$label1", "$label4"];
 // Expéditeur usurpé, refusé par DMARC au serveur de réception (lot G1).
 add("perso:INBOX", "Banque Exemple", "securite@banque.example.com", "Action requise : vérifiez votre compte", "<p>Votre compte sera suspendu sous 24 h. Confirmez vos identifiants.</p>", h(50), true);
 messages.get(nextId - 1)!.senderCheck = "dmarc";
@@ -133,6 +137,23 @@ export const listFolders = (): Promise<FolderListing> =>
   });
 
 export const desktopOnly = "Disponible uniquement dans l'application (npm run tauri dev).";
+
+/**
+ * Refus de la maquette : une vraie erreur (SonarQube S6671), affichée comme le
+ * texte que rend le backend (`String(e)` donne le message seul, sans « Error: »).
+ */
+export class MockError extends Error {
+  override toString(): string {
+    return this.message;
+  }
+}
+
+/** Nouveau dossier personnel (dossier « Plus tard » du lot PT, « Créer un dossier… »). */
+export function createFolder(accountId: string, parentId: string | null, name: string): Promise<FolderListing> {
+  const parent = folders.find((f) => f.id === parentId);
+  addFolder(accountId, parent ? `${parent.path}/${name}` : name, "custom");
+  return listFolders();
+}
 
 /** Test d'un compte : réussi avec le mot de passe « secret » (parcours de l'assistant, lot I2). */
 export const testAccount = (config: AccountConfig): Promise<TestReport> => {
@@ -178,7 +199,7 @@ export function detectAccount(email: string): Promise<Detected> {
   if (domain === "gmail.com") {
     return delay<Detected>({ ...base, source: "builtin", provider: "Gmail", login: "google", imap: tls("imap.gmail.com", 993), smtp: tls("smtp.gmail.com", 465) });
   }
-  return new Promise((_, reject) => setTimeout(() => reject(`Aucun réglage trouvé pour ${domain} : saisissez les serveurs à la main.`), 30));
+  return new Promise((_, reject) => setTimeout(() => reject(new MockError(`Aucun réglage trouvé pour ${domain} : saisissez les serveurs à la main.`)), 30));
 }
 
 export const listMessages = (folderId: string) =>
@@ -192,7 +213,7 @@ export const listMessages = (folderId: string) =>
 /** Comme le backend (audit P7) : vues du corps calculées à la demande. */
 export function getMessage(id: number): Promise<Message> {
   const m = messages.get(id);
-  return m ? delay({ ...m, bodySimple: "", bodyText: "" }) : Promise.reject(`introuvable : message #${id}`);
+  return m ? delay({ ...m, bodySimple: "", bodyText: "" }) : Promise.reject(new MockError(`introuvable : message #${id}`));
 }
 
 export function bodyViews(html: string): Promise<{ simple: string; text: string }> {
@@ -208,9 +229,24 @@ export async function setFlagged(ids: number[], flagged: boolean) {
   ids.forEach((id) => { const m = messages.get(id); if (m) m.flags.flagged = flagged; });
 }
 
+/** Accusé de lecture « envoyé » (lot AR) : le message est marqué `$MDNSent`. */
+export async function sendReceipt(id: number) {
+  await setLabel([id], "$MDNSent", true);
+}
+
+export async function setLabel(ids: number[], keyword: string, on: boolean) {
+  if (!/^[\x21-\x7e]{1,64}$/.test(keyword) || /[(){%*"\\\]]/.test(keyword)) throw new MockError(`Étiquette invalide : « ${keyword} »`);
+  ids.forEach((id) => {
+    const m = messages.get(id);
+    if (!m) return;
+    const rest = m.flags.keywords.filter((k) => k.toLowerCase() !== keyword.toLowerCase());
+    m.flags.keywords = on ? [...rest, keyword] : rest;
+  });
+}
+
 export async function moveMessages(ids: number[], targetFolderId: string): Promise<MoveReport> {
   const target = folders.find((f) => f.id === targetFolderId);
-  if (!target) throw `destination invalide : ${targetFolderId}`;
+  if (!target) throw new MockError(`destination invalide : ${targetFolderId}`);
   const report: MoveReport = { moved: [], failed: [], sameAccount: 0, crossAccount: 0 };
   for (const id of ids) {
     const m = messages.get(id);
@@ -256,7 +292,7 @@ export async function sendMessage(
   delay = 0,
 ): Promise<void> {
   const recipients = [...draft.to, ...draft.cc, ...draft.bcc];
-  if (recipients.length === 0) throw "Ajoutez au moins un destinataire.";
+  if (recipients.length === 0) throw new MockError("Ajoutez au moins un destinataire.");
   const sendKey = draft.sendKey ?? "";
   // Délai d'annulation (lot W1) : comme le backend, le message attend, annulable.
   // Dans l'aperçu, la rédaction attend la fin du délai avant de se fermer :
@@ -305,7 +341,7 @@ export async function scheduleSend(
   attachments: AttachmentInput[],
   sendAt: number,
 ): Promise<number> {
-  if (draft.encrypt) throw "Un message à chiffrer ne peut pas être programmé : envoyez-le maintenant.";
+  if (draft.encrypt) throw new MockError("Un message à chiffrer ne peut pas être programmé : envoyez-le maintenant.");
   const list = readScheduled();
   const id = Math.max(0, ...list.map((s) => s.id)) + 1;
   writeScheduled([...list, { id, sendAt, message: { accountId, draft, attachments, answeredId, draftId: null, window: "" } }], sendAt);
@@ -371,7 +407,7 @@ function slowness(): number {
 
 export async function saveDraft(accountId: string, draft: Draft, replace: number | null): Promise<SavedDraft> {
   const folder = folders.find((f) => f.accountId === accountId && f.role === "drafts");
-  if (!folder) throw "Aucun dossier « Brouillons » sur ce compte.";
+  if (!folder) throw new MockError("Aucun dossier « Brouillons » sur ce compte.");
   const wait = slowness();
   if (wait > 0) await new Promise((r) => setTimeout(r, wait));
   if (replace !== null) messages.delete(replace);
@@ -381,7 +417,7 @@ export async function saveDraft(accountId: string, draft: Draft, replace: number
     id, folderId: folder.id, accountId, fromName: account.name, fromEmail: account.email,
     subject: draft.subject || "(sans objet)",
     preview: stripTags(draft.html, " ").replace(/\s+/g, " ").trim().slice(0, 140),
-    date: Math.floor(Date.now() / 1000), flags: { seen: true, flagged: false, answered: false }, hasAttachments: false,
+    date: Math.floor(Date.now() / 1000), flags: { seen: true, flagged: false, answered: false, keywords: [] }, hasAttachments: false,
     to: draft.to.join(", "), bodyHtml: draft.html, toList: draft.to, ccList: draft.cc, replyTo: [],
     messageId: `<draft-${id}@example.com>`, references: draft.references ?? "", attachments: [], imagesAllowed: false,
     bodySimple: draft.html,
@@ -402,7 +438,7 @@ export async function discardDraft(id: number) {
 
 export async function openDraft(id: number): Promise<DraftContent> {
   const m = messages.get(id);
-  if (!m) throw `introuvable : brouillon #${id}`;
+  if (!m) throw new MockError(`introuvable : brouillon #${id}`);
   const saved = drafts.get(id);
   return {
     id,
@@ -420,10 +456,19 @@ export async function openDraft(id: number): Promise<DraftContent> {
 }
 
 export async function search(query: string): Promise<MessageSummary[]> {
-  const q = query.trim().toLowerCase();
-  if (q.length < 2) return [];
+  // Étiquettes (lot ET) : `étiquette:mot-clé`, comme le backend.
+  const labels: string[] = [];
+  const q = query
+    .replace(/(^|\s)(?:étiquette|etiquette|label|tag):(\S+)/giu, (_, lead: string, key: string) => {
+      labels.push(key.toLowerCase());
+      return lead;
+    })
+    .trim()
+    .toLowerCase();
+  if (q.length < 2 && labels.length === 0) return [];
   return [...messages.values()]
-    .filter((m) => [m.subject, m.fromName, m.fromEmail, m.preview, m.bodyHtml].some((s) => s.toLowerCase().includes(q)))
+    .filter((m) => labels.every((l) => m.flags.keywords.some((k) => k.toLowerCase() === l)))
+    .filter((m) => q === "" || [m.subject, m.fromName, m.fromEmail, m.preview, m.bodyHtml].some((s) => s.toLowerCase().includes(q)))
     .sort((a, b) => b.date - a.date)
     .map(summary);
 }
@@ -460,7 +505,7 @@ export async function restoreMessages(ids: number[]): Promise<RestoreReport> {
   for (const id of ids) {
     const m = messages.get(id);
     if (!m || folders.find((f) => f.id === m.folderId)?.role !== "trash") {
-      throw "Seuls les éléments supprimés peuvent être restaurés.";
+      throw new MockError("Seuls les éléments supprimés peuvent être restaurés.");
     }
     let target = trashOrigins.get(id);
     if (!target || !folders.some((f) => f.id === target)) {
@@ -482,7 +527,9 @@ export async function restoreMessages(ids: number[]): Promise<RestoreReport> {
 const collections: PimCollection[] = [
   { account: "local", url: "local:contacts", kind: "contacts", name: "Sur cet ordinateur", color: "#6b7280" },
   { account: "local", url: "local:calendar", kind: "calendar", name: "Sur cet ordinateur", color: "#6b7280" },
-  { account: "pro", url: "https://dav.example.fr/cal/pro/", kind: "calendar", name: "Agenda pro", color: "#0f6cbd" },
+  { account: "pro", url: "https://dav.example.fr/cal/pro/", kind: "calendar", name: "Agenda pro", color: "#0f6cbd", components: "VEVENT VTODO" },
+  // Liste de tâches seulement (lot TA) : pas proposée pour les rendez-vous.
+  { account: "pro", url: "https://dav.example.fr/cal/taches/", kind: "calendar", name: "Tâches pro", color: "#ca5010", components: "VTODO" },
 ];
 
 let contactList: Contact[] = [
@@ -535,9 +582,29 @@ export async function saveEvent(event: CalEvent, collection: string): Promise<Ca
   return saved;
 }
 
+const taskBase = { description: "", completedAt: "", priority: 0, recurring: false, due: { value: "", tzid: "" } };
+let taskList: Task[] = [
+  { ...taskBase, id: "pro|t1", source: "pro", calendar: "https://dav.example.fr/cal/taches/", uid: "t1", summary: "Envoyer le devis à Julien", due: { value: day(1), tzid: "" }, completed: false, priority: 1 },
+  { ...taskBase, id: "pro|t2", source: "pro", calendar: "https://dav.example.fr/cal/taches/", uid: "t2", summary: "Relire le cahier des charges", completed: false },
+  { ...taskBase, id: "pro|t3", source: "pro", calendar: "https://dav.example.fr/cal/taches/", uid: "t3", summary: "Réserver la salle", completed: true, completedAt: "20261120T100000Z" },
+];
+
+export const tasks = () => delay(taskList);
+
+export async function saveTask(task: Task, collection: string): Promise<Task> {
+  const account = collections.find((c) => c.url === collection)?.account ?? "local";
+  const uid = task.uid || `${Date.now()}@librixmail`;
+  const saved: Task = { ...task, uid, source: account, calendar: collection, id: task.id || `${account}|${uid}` };
+  if (saved.completed && !saved.completedAt) saved.completedAt = new Date().toISOString().replace(/[-:]/g, "").replace(/\.\d+/, "");
+  if (!saved.completed) saved.completedAt = "";
+  taskList = [...taskList.filter((t) => t.id !== saved.id), saved];
+  return structuredClone(saved);
+}
+
 export async function pimDelete(id: string) {
   contactList = contactList.filter((c) => c.id !== id);
   eventList = eventList.filter((e) => e.id !== id);
+  taskList = taskList.filter((t) => t.id !== id);
 }
 
 /** Adresses écartées de la complétion (lot J13). */

@@ -33,6 +33,8 @@ import { saveGeneral, useGeneral, type BodyMode } from "../general";
 import { needsViews, withViews } from "../body-views";
 import { linkRequest, prepareLinks } from "../links";
 import { preparedPage } from "../safe-html";
+import { addPrintHead } from "../print";
+import { shortcutFor } from "../shortcuts";
 import { onLinkRequest, openComposeWindow } from "../windows";
 import type { Attendee, AttachmentInfo, CalEvent, InvitationAnswer, Message, MyAddress } from "../types";
 import { FileTypeIcon } from "./FileTypeIcon";
@@ -50,6 +52,10 @@ interface Props {
   toolbar: ReactNode;
   /** Conversation du message (lot U3), affichée sous l'objet. */
   thread?: ReactNode;
+  /** Pastilles des étiquettes du message (lot ET), sous l'objet. */
+  labels?: ReactNode;
+  /** Bandeau de demande d'accusé de lecture (lot AR). */
+  receipt?: ReactNode;
   /** Thème sombre : le corps du message suit (fond sombre, texte clair). */
   dark: boolean;
   onOpenAttachment: (message: Message, a: AttachmentInfo) => Promise<void>;
@@ -284,6 +290,8 @@ export function ReadingPane({
   selectionCount,
   toolbar,
   thread,
+  labels,
+  receipt,
   dark,
   onOpenAttachment,
   onSaveAttachments,
@@ -353,6 +361,40 @@ export function ReadingPane({
     return preparedPage(raw, prepareLinks);
   }, [message, ready, bodyMode, dark]);
 
+  /**
+   * Impression (lot IM) : le corps dans le mode d'affichage choisi, en thème
+   * clair, sous un en-tête ; imprimé depuis un cadre caché sans script. `n`
+   * recrée le cadre pour imprimer de nouveau le même message.
+   */
+  const [printing, setPrinting] = useState<{ page: string; n: number } | null>(null);
+  const printNow = () => {
+    if (!message || ready === null) return;
+    const body =
+      typeof ready === "string"
+        ? wrapText(ready)
+        : bodyMode === "text"
+          ? wrapText(ready.bodyText)
+          : wrapBody(bodyMode === "simple" ? ready.bodySimple : ready.bodyHtml, ready.imagesAllowed);
+    const page = preparedPage(body, (doc) => {
+      prepareLinks(doc);
+      addPrintHead(doc, message);
+    });
+    setPrinting((p) => ({ page, n: (p?.n ?? 0) + 1 }));
+  };
+  const printRef = useRef(printNow);
+  printRef.current = printNow;
+  // Ctrl+P, aussi quand le corps du message a le focus (touches reçues par son cadre).
+  const [onPrintKey] = useState(() => (e: KeyboardEvent) => {
+    if (shortcutFor(e) !== "print") return;
+    e.preventDefault();
+    printRef.current();
+  });
+  useEffect(() => {
+    window.addEventListener("keydown", onPrintKey);
+    return () => window.removeEventListener("keydown", onPrintKey);
+  }, [onPrintKey]);
+  useEffect(() => setPrinting(null), [message?.id]);
+
   const BODY_MODES: { value: BodyMode; label: string }[] = [
     { value: "original", label: t("Original") },
     { value: "simple", label: t("HTML simplifié") },
@@ -402,8 +444,11 @@ export function ReadingPane({
       {/* Objet à gauche, actions à droite sur la même ligne. */}
       <div className="reading-head">
         <h1 className="reading-subject">{message.subject || t("(sans objet)")}</h1>
-        {isValidElement<{ compact?: boolean }>(toolbar) ? cloneElement(toolbar, { compact: true }) : toolbar}
+        {isValidElement<{ compact?: boolean; onPrint?: () => void; canPrint?: boolean }>(toolbar)
+          ? cloneElement(toolbar, { compact: true, onPrint: printNow, canPrint: ready !== null })
+          : toolbar}
       </div>
+      {labels && <div className="reading-labels">{labels}</div>}
       {thread}
 
       <div className="reading-sender">
@@ -476,6 +521,8 @@ export function ReadingPane({
           <SignatureBar key={message.id} signature={signature} onCheck={() => onCheckSignature(message, false)} />
         ) : null;
       })()}
+
+      {receipt}
 
       {(() => {
         const ics = onAddInvitation ? invitationOf(message) : undefined;
@@ -552,10 +599,30 @@ export function ReadingPane({
         className="reading-body"
         title={t("Contenu du message")}
         sandbox="allow-same-origin allow-popups"
+        onLoad={(e) => e.currentTarget.contentWindow?.addEventListener("keydown", onPrintKey)}
         srcDoc={/* nosemgrep: librix-raw-html-sink -- corps du mail dans l'iframe sans script : texte échappé, HTML simplifié par ammonia, ou Original sans meta, link ni base, comme Thunderbird ; liens réécrits par preparedPage */
           page
         }
       />
+      {/*
+        Impression (lot IM) : cadre caché, toujours sans script ;
+        allow-modals pour la seule fenêtre d'impression, ouverte par
+        l'application au chargement.
+      */}
+      {printing && (
+        <iframe
+          key={printing.n}
+          className="print-frame"
+          title={t("Impression")}
+          aria-hidden="true"
+          tabIndex={-1}
+          sandbox="allow-same-origin allow-modals"
+          onLoad={(e) => e.currentTarget.contentWindow?.print()}
+          srcDoc={/* nosemgrep: librix-raw-html-sink -- même page que le volet de lecture (texte échappé, HTML simplifié par ammonia, ou Original sans meta, link ni base ; liens réécrits), en thème clair, plus un en-tête écrit par textContent ; cadre sans allow-scripts */
+            printing.page
+          }
+        />
+      )}
       {suspect && (
         <Dialog open onOpenChange={(_, d) => !d.open && setSuspect(null)}>
           <DialogSurface className="small-dialog">

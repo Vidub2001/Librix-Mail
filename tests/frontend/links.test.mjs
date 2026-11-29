@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { LINK_HOST, linkAction, linkRequest, rewriteLink, shownHost } from "../../src/links.ts";
+import { LINK_HOST, composeHref, linkAction, linkRequest, rewriteLink, shownHost } from "../../src/links.ts";
 
 test("lien trompeur malgré des caractères invisibles ou un point final", () => {
   for (const text of ["www.banque\u200b.fr", "www.banque\u00ad.fr", "www.banque.fr\u200e", "www.banque.fr.", "ｗｗｗ.banque.fr"]) {
@@ -83,4 +83,13 @@ test("un message ne fabrique pas de lien interne", () => {
   assert.equal(linkAction(`https://${LINK_HOST}/mailto?to=x@y.z`, "x").kind, "ignore");
   assert.equal(linkRequest("https://evil.example/mailto?to=x@y.z").kind, "ignore");
   assert.equal(linkRequest(`https://${LINK_HOST}/suspect?url=javascript:alert(1)`).kind, "ignore");
+});
+
+test("liens posés à l'écriture : http, https et mailto seulement (audit 0.5.0)", () => {
+  assert.equal(composeHref("exemple.fr/page"), "https://exemple.fr/page");
+  assert.equal(composeHref(" https://exemple.fr "), "https://exemple.fr/");
+  assert.equal(composeHref("mailto:a@exemple.fr"), "mailto:a@exemple.fr");
+  for (const bad of ["javascript:alert(1)", "JavaScript:alert(1)", "file:///etc/passwd", "data:text/html,x", "vbscript:x", "", "https://"]) {
+    assert.equal(composeHref(bad), null, bad);
+  }
 });

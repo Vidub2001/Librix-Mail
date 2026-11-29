@@ -96,6 +96,25 @@ impl Scope {
 /// Domaines de deuxième niveau courants sous un code pays (`exemple.co.uk`).
 const SECOND_LEVEL: [&str; 8] = ["ac", "co", "com", "edu", "gouv", "gov", "net", "org"];
 
+/// Deux hôtes du même site (voir [`site`]) : `imap.exemple.fr` et `exemple.fr`.
+pub(crate) fn same_site(a: &str, b: &str) -> bool {
+    site(a) == site(b)
+}
+
+thread_local! {
+    // Sites qui ont demandé le mot de passe (`401` et `Basic`) hors des sites du
+    // compte, pendant la synchronisation en cours (audit S17) : rien ne leur est
+    // envoyé, et l'utilisateur dira s'il les accepte. Propre au fil : la
+    // synchronisation d'un compte se fait sur un seul fil, et deux
+    // synchronisations en même temps ne mêlent pas leurs sites.
+    static WITHHELD: std::cell::RefCell<BTreeSet<String>> = const { std::cell::RefCell::new(BTreeSet::new()) };
+}
+
+/// Sites notés par `WITHHELD` sur ce fil depuis le dernier appel, et oubliés.
+pub(crate) fn take_withheld() -> Vec<String> {
+    WITHHELD.with_borrow_mut(std::mem::take).into_iter().collect()
+}
+
 /// Site d'un hôte : son domaine principal (`dav.exemple.fr` → `exemple.fr`,
 /// `mail.exemple.co.uk` → `exemple.co.uk`) ; une adresse IP reste entière.
 fn site(host: &str) -> String {
@@ -148,6 +167,8 @@ pub(crate) struct Collection {
     pub name: String,
     pub color: String,
     pub kind: Kind,
+    /// Agenda : types d'éléments acceptés (`VEVENT VTODO`, lot TA) ; vide : inconnus.
+    pub components: String,
 }
 
 /// Contact ou rendez-vous tel que stocké sur le serveur.
@@ -301,13 +322,21 @@ fn send_authorized(
     body: Option<&[u8]>,
     max_bytes: usize,
 ) -> Result<(http::Response, String), String> {
-    check_scope(url, auth)?;
+    // Un jeton ne va que vers les sites du compte, et un enregistrement ou une
+    // suppression (contenu du rendez-vous) aussi. Une lecture sans
+    // identifiants peut chercher l'agenda ailleurs (le site du domaine de
+    // l'adresse) : le mot de passe n'y part que si l'utilisateur l'a accepté
+    // (audit S17).
+    let lookup = matches!(method, "PROPFIND" | "REPORT" | "GET" | "OPTIONS") && url.trim().starts_with("https://");
+    if matches!(auth, Auth::Bearer(..)) || !lookup {
+        check_scope(url, auth)?;
+    }
     let with_auth = |extra: &[(&'static str, String)]| {
         let mut all = vec![auth.header()];
         all.extend_from_slice(extra);
         all
     };
-    if matches!(auth, Auth::Bearer(..)) || challenged(url) {
+    if matches!(auth, Auth::Bearer(..)) || (challenged(url) && auth.scope().allows(url)) {
         let result = http::send(method, url, &with_auth(headers), body, max_bytes)?;
         auth.refused(result.0.status);
         return Ok(result);
@@ -319,6 +348,11 @@ fn send_authorized(
         return Ok((response, final_url));
     }
     // Demandé par le site où la requête a abouti (après d'éventuelles redirections).
+    if !auth.scope().allows(&final_url) {
+        if let Ok((true, host, _, _)) = http::split_url(&final_url) {
+            WITHHELD.with_borrow_mut(|sites| sites.insert(site(&host)));
+        }
+    }
     check_scope(&final_url, auth)?;
     note_challenge(&final_url);
     let result = http::send(method, &final_url, &with_auth(headers), body, max_bytes)?;
@@ -465,13 +499,19 @@ fn list_collections(home: &str, auth: &Auth, kind: Kind) -> Result<Vec<Collectio
     for response in root.dav_descendants("response") {
         let Some(url) = href_of(&base, response) else { continue };
         let Some(types) = prop(response, "resourcetype") else { continue };
-        if types.child(wanted).is_none() || (kind == Kind::Calendar && !holds_events(response)) {
+        if types.child(wanted).is_none() {
             continue;
         }
+        let components = if kind == Kind::Calendar {
+            let Some(found) = calendar_components(response) else { continue };
+            found
+        } else {
+            String::new()
+        };
         let name = prop(response, "displayname").map_or_default(Element::text_content);
         let color = prop(response, "calendar-color").map_or_default(Element::text_content);
         let fallback = url.trim_end_matches('/').rsplit('/').next().unwrap_or("").to_string();
-        out.push(Collection { name: if name.is_empty() { fallback } else { name }, color, url, kind });
+        out.push(Collection { name: if name.is_empty() { fallback } else { name }, color, url, kind, components });
     }
     if out.is_empty() {
         return Err(if kind == Kind::Contacts {
@@ -483,14 +523,25 @@ fn list_collections(home: &str, auth: &Auth, kind: Kind) -> Result<Vec<Collectio
     Ok(out)
 }
 
-/// Agenda qui accepte des rendez-vous : une liste de tâches (`VTODO`
-/// seulement) n'est pas proposée comme agenda (RFC 4791 §5.2.3 ; relecture
-/// du 12 novembre, n° 30). Sans la propriété, tous les types sont acceptés.
-fn holds_events(response: &Element) -> bool {
-    prop(response, "supported-calendar-component-set").is_none_or(|set| {
-        let comps = set.descendants("comp");
-        comps.is_empty() || comps.iter().any(|c| c.attr("name").is_some_and(|n| n.eq_ignore_ascii_case("VEVENT")))
-    })
+/// Types d'éléments d'un agenda que Librix Mail sait lire : rendez-vous
+/// (`VEVENT`) et tâches (`VTODO`, lot TA), séparés par une espace (RFC 4791
+/// §5.2.3). Vide : propriété absente, tous les types sont tentés. `None` :
+/// ni l'un ni l'autre (agenda de disponibilités…), la collection est écartée.
+fn calendar_components(response: &Element) -> Option<String> {
+    let Some(set) = prop(response, "supported-calendar-component-set") else { return Some(String::new()) };
+    let comps = set.descendants("comp");
+    if comps.is_empty() {
+        return Some(String::new());
+    }
+    let has = |name: &str| comps.iter().any(|c| c.attr("name").is_some_and(|n| n.eq_ignore_ascii_case(name)));
+    let found: Vec<&str> = ["VEVENT", "VTODO"].into_iter().filter(|n| has(n)).collect();
+    (!found.is_empty()).then(|| found.join(" "))
+}
+
+/// L'agenda peut-il contenir ce type d'élément (`VEVENT`, `VTODO`) ? Types
+/// inconnus (vide) : oui.
+pub(crate) fn accepts(components: &str, name: &str) -> bool {
+    components.trim().is_empty() || components.split_whitespace().any(|c| c.eq_ignore_ascii_case(name))
 }
 
 fn etag_of(response: &Element) -> String {
@@ -584,6 +635,16 @@ pub(crate) fn fetch_events(
     Ok(Fetched { changed: multiget(collection, auth, Kind::Calendar, &wanted)?, unchanged })
 }
 
+/// Tâches d'un agenda (lot TA), terminées comprises : versions seules
+/// d'abord (`calendar-query` sur `VTODO`), puis contenu des seules tâches
+/// nouvelles ou changées.
+pub(crate) fn fetch_tasks(collection: &str, auth: &Auth, known: &HashMap<String, String>) -> Result<Fetched, String> {
+    let body = r#"<?xml version="1.0" encoding="utf-8"?><c:calendar-query xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav"><d:prop><d:getetag/></d:prop><c:filter><c:comp-filter name="VCALENDAR"><c:comp-filter name="VTODO"/></c:comp-filter></c:filter></c:calendar-query>"#;
+    let (root, base) = multistatus("REPORT", collection, auth, "1", body)?;
+    let (wanted, unchanged) = split_by_etag(listing(&root, &base), known);
+    Ok(Fetched { changed: multiget(collection, auth, Kind::Calendar, &wanted)?, unchanged })
+}
+
 pub(crate) fn items_from(root: &Element, base: &str, data_name: &str) -> Vec<Item> {
     root.dav_descendants("response")
         .into_iter()
@@ -607,6 +668,19 @@ pub(crate) fn put(url: &str, auth: &Auth, content_type: &str, data: &str, etag: 
         return Err(http_error(&response, tr!("enregistrement")));
     }
     Ok(response.header("etag").unwrap_or("").to_string())
+}
+
+/// Comme [`put`], mais un refus pour version dépassée (HTTP 412) rend
+/// `Ok(None)` : l'appelant peut relire l'élément et décider (lot TA).
+pub(crate) fn put_checked(url: &str, auth: &Auth, content_type: &str, data: &str, etag: &str) -> Result<Option<String>, String> {
+    let response = put_response(url, auth, content_type, data, etag, false)?;
+    if response.status == 412 {
+        return Ok(None);
+    }
+    if !(200..300).contains(&response.status) {
+        return Err(http_error(&response, tr!("enregistrement")));
+    }
+    Ok(Some(response.header("etag").unwrap_or("").to_string()))
 }
 
 /// Création d'une ressource dont Librix Mail a choisi le nom (UID qu'il a
@@ -673,13 +747,24 @@ fn put_response(url: &str, auth: &Auth, content_type: &str, data: &str, etag: &s
 }
 
 pub(crate) fn delete(url: &str, auth: &Auth, etag: &str) -> Result<(), String> {
+    if delete_checked(url, auth, etag)? {
+        Ok(())
+    } else {
+        Err(status_error(412, tr!("suppression")))
+    }
+}
+
+/// Suppression sous condition de version : faux si le serveur la refuse
+/// (412), pour que l'appelant relise l'élément avant de conclure.
+pub(crate) fn delete_checked(url: &str, auth: &Auth, etag: &str) -> Result<bool, String> {
     let mut headers = Vec::new();
     if !etag.is_empty() {
         headers.push(("If-Match", etag.to_string()));
     }
     let (response, _) = send_authorized("DELETE", url, auth, &headers, None, 1024 * 1024)?;
     match response.status {
-        200..=299 | 404 => Ok(()),
+        200..=299 | 404 => Ok(true),
+        412 => Ok(false),
         s => Err(status_error(s, tr!("suppression"))),
     }
 }
@@ -715,6 +800,18 @@ mod tests {
         assert!(put.contains("autre.example"), "{put}");
         let removed = delete("http://autre.example/x.ics", &auth, "").err().unwrap();
         assert!(removed.contains("autre.example"), "{removed}");
+        let put = put_response("https://autre.example/x.ics", &auth, "text/calendar", "BEGIN:VCALENDAR", "", false).err().unwrap();
+        assert!(put.contains("autre.example"), "écriture refusée même en HTTPS : {put}");
+    }
+
+    #[test]
+    fn s17_sites_du_meme_domaine() {
+        assert!(same_site("imap.exemple.fr", "exemple.fr"));
+        assert!(same_site("mail.exemple.co.uk", "dav.exemple.co.uk"));
+        assert!(!same_site("imap.hebergeur.net", "exemple.fr"));
+        WITHHELD.with_borrow_mut(|sites| sites.insert("exemple.fr".into()));
+        assert_eq!(take_withheld(), ["exemple.fr"]);
+        assert!(take_withheld().is_empty(), "vidé à la lecture");
     }
 
     #[test]
@@ -776,17 +873,21 @@ mod tests {
     }
 
     #[test]
-    fn agendas_de_rendez_vous_seulement() {
+    fn ta_agendas_de_rendez_vous_et_de_taches() {
         let doc = r#"<d:multistatus xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav">
           <d:response><d:href>/taches/</d:href><d:propstat><d:prop><c:supported-calendar-component-set>
             <c:comp name="VTODO"/></c:supported-calendar-component-set></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
           <d:response><d:href>/agenda/</d:href><d:propstat><d:prop><c:supported-calendar-component-set>
             <c:comp name="VEVENT"/><c:comp name="VTODO"/></c:supported-calendar-component-set></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
           <d:response><d:href>/ancien/</d:href><d:propstat><d:prop><d:displayname>Ancien</d:displayname></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
+          <d:response><d:href>/dispo/</d:href><d:propstat><d:prop><c:supported-calendar-component-set>
+            <c:comp name="VFREEBUSY"/></c:supported-calendar-component-set></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>
           </d:multistatus>"#;
         let root = xml::parse(doc);
-        let kept: Vec<bool> = root.dav_descendants("response").into_iter().map(holds_events).collect();
-        assert_eq!(kept, vec![false, true, true]);
+        let kept: Vec<Option<String>> = root.dav_descendants("response").into_iter().map(calendar_components).collect();
+        assert_eq!(kept, vec![Some("VTODO".into()), Some("VEVENT VTODO".into()), Some(String::new()), None]);
+        assert!(accepts("", "VTODO") && accepts("VEVENT VTODO", "vtodo"), "types inconnus : tout est tenté");
+        assert!(!accepts("VTODO", "VEVENT") && !accepts("VEVENT", "VTODO"));
     }
 
     #[test]

@@ -23,6 +23,23 @@ test("V : lettres seules, Maj+R, Ctrl+N, touches spéciales", () => {
   assert.equal(shortcutFor(key("N", { metaKey: true })), "compose");
 });
 
+test("ET : chiffres pour les étiquettes, comme Thunderbird", () => {
+  assert.equal(shortcutFor(key("1")), "label");
+  assert.equal(shortcutFor(key("9")), "label");
+  assert.equal(shortcutFor(key("0")), "unlabel");
+  assert.equal(shortcutFor(key("1", { shiftKey: true })), "label", "clavier français : Maj+&");
+  assert.equal(shortcutFor(key("1", { ctrlKey: true })), null);
+  assert.equal(shortcutFor(key("1", { altKey: true })), null);
+});
+
+test("IM : Ctrl+P imprime, pas Ctrl+Maj+P ni P seul", () => {
+  assert.equal(shortcutFor(key("p", { ctrlKey: true })), "print");
+  assert.equal(shortcutFor(key("P", { metaKey: true })), "print");
+  assert.equal(shortcutFor(key("P", { ctrlKey: true, shiftKey: true })), null);
+  assert.equal(shortcutFor(key("n", { ctrlKey: true, shiftKey: true })), null);
+  assert.equal(shortcutFor(key("p")), null);
+});
+
 test("V : rien avec Ctrl, Alt ou Cmd, ni pour les autres touches", () => {
   assert.equal(shortcutFor(key("a", { ctrlKey: true })), null, "Ctrl+A reste « tout sélectionner »");
   assert.equal(shortcutFor(key("r", { ctrlKey: true })), null);

@@ -25,6 +25,8 @@ import {
   MailUnread16Regular,
   Open16Regular,
   Save16Regular,
+  Tag16Regular,
+  Clock16Regular,
   ChevronDown16Regular,
   ChevronRight16Regular,
 } from "@fluentui/react-icons";
@@ -38,6 +40,9 @@ import { t } from "../i18n";
 import { LibrixSpinner } from "./LibrixSpinner";
 
 import type { ThreadInfo } from "../conversations";
+import type { LabelView } from "../labels";
+import { laterDue } from "../later";
+import { LabelChips } from "./Labels";
 
 export type SortMode = "date-desc" | "date-asc" | "from" | "subject";
 export type FilterMode = "all" | "unread" | "flagged" | "attachments";
@@ -95,6 +100,12 @@ interface Props {
    * message ou la sélection qui le contient (lot Q) ; `close` ferme le menu.
    */
   movePanel: (m: MessageSummary, close: () => void) => ReactNode;
+  /** Clic droit › Étiqueter : sous-menu des étiquettes (lot ET). */
+  labelPanel: (m: MessageSummary, close: () => void) => ReactNode;
+  /** Clic droit › Me le rappeler plus tard (lot PT). */
+  laterPanel: (m: MessageSummary, close: () => void) => ReactNode;
+  /** Étiquettes définies, pour les pastilles des lignes (lot ET). */
+  labelViews: LabelView[];
   /** Clic droit › Restaurer, pour un message d'« Éléments supprimés » (ou la sélection qui le contient). */
   onMenuRestore: (m: MessageSummary) => void;
   /** Le message est dans « Éléments supprimés » : « Restaurer » proposé. */
@@ -154,6 +165,7 @@ const Row = memo(function Row({
   ownerName,
   folderText,
   thread,
+  labels,
   actions,
 }: {
   /** Formats de date/heure : change quand le réglage change, pour redessiner. */
@@ -168,6 +180,8 @@ const Row = memo(function Row({
   folderText?: string;
   /** Place dans une conversation (lot U2) ; absente pour un message seul. */
   thread?: ThreadInfo;
+  /** Étiquettes définies (lot ET). */
+  labels: LabelView[];
   actions: RowActions;
 }) {
   // Conversation : la ligne de tête est en gras s'il reste un non lu dans la conversation.
@@ -284,6 +298,11 @@ const Row = memo(function Row({
         <div className="msg-subject">
           {folderText !== undefined && <span className="msg-folder">{folderText}</span>}
           {thread?.sent && <span className="msg-folder">{t("Envoyé")}</span>}
+          <LabelChips keywords={m.flags.keywords} views={labels} />
+          {(() => {
+            const due = laterDue(m.flags.keywords);
+            return due !== null ? <span className="msg-folder">{t("Revient {when}", { when: listDate(due) })}</span> : null;
+          })()}
           {m.subject || t("(sans objet)")}
         </div>
         <div className="msg-preview">{m.preview}</div>
@@ -364,6 +383,8 @@ export function MessageList(p: Props) {
         onClick: () => p.onCreateRule(m, "subject"),
       },
       { label: t("Déplacer"), icon: <FolderArrowRight16Regular />, panel: (close) => p.movePanel(m, close) },
+      { label: t("Étiqueter"), icon: <Tag16Regular />, panel: (close) => p.labelPanel(m, close) },
+      { label: t("Me le rappeler plus tard"), icon: <Clock16Regular />, panel: (close) => p.laterPanel(m, close) },
       { label: t("Enregistrer (.eml)"), icon: <Save16Regular />, onClick: () => p.onExport(m) },
       ...(p.restorable(m) ? [{ label: t("Restaurer"), icon: <ArrowUndo16Regular />, onClick: () => p.onMenuRestore(m) }] : []),
       { label: t("Supprimer"), icon: <Delete16Regular />, danger: true, onClick: () => p.onMenuDelete(m) },
@@ -592,6 +613,7 @@ export function MessageList(p: Props) {
                 ownerName={unified ? accountById.get(m.accountId)?.name : undefined}
                 folderText={searching ? p.folderLabel(m.folderId) : undefined}
                 thread={p.threads?.get(m.id)}
+                labels={p.labelViews}
                 actions={actions}
                 stamp={stamp}
               />

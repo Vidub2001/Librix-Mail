@@ -71,8 +71,7 @@ jobs:
       - name: Bibliothèques du système
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential libwebkit2gtk-4.1-dev libayatana-appindicator3-dev \
-            librsvg2-dev libssl-dev libxdo-dev
+          sudo apt-get install -y build-essential libwebkit2gtk-4.1-dev librsvg2-dev libssl-dev
       - name: Rust (version de rust-toolchain.toml)
         run: rustup toolchain install
       - name: cargo-deny
@@ -101,7 +100,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential file libwebkit2gtk-4.1-dev libayatana-appindicator3-dev \
-            librsvg2-dev libssl-dev libxdo-dev
+            librsvg2-dev libssl-dev
       - name: Rust (version de rust-toolchain.toml)
         run: rustup toolchain install
       - run: npm ci
@@ -155,8 +154,10 @@ jobs:
     name: Snap
     needs: [version, tests]
     runs-on: ubuntu-24.04
+    # Le jeton du Snap Store n'est donné qu'à l'étape d'envoi (audit S13) ; la
+    # tâche ne sait que s'il existe.
     env:
-      SNAPCRAFT_STORE_CREDENTIALS: ${{ secrets.SNAPCRAFT_STORE_CREDENTIALS }}
+      HAS_STORE_CREDENTIALS: ${{ secrets.SNAPCRAFT_STORE_CREDENTIALS != '' }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
@@ -177,8 +178,21 @@ jobs:
           sudo snapcraft pack --use-lxd --output target/
           ls -l target/librixmail_*_amd64.snap
       - name: Envoi au canal edge du Snap Store
-        if: ${{ github.ref_type == 'tag' && env.SNAPCRAFT_STORE_CREDENTIALS != '' }}
-        run: snapcraft upload --release=edge target/librixmail_*_amd64.snap
+        if: ${{ github.ref_type == 'tag' && env.HAS_STORE_CREDENTIALS == 'true' }}
+        env:
+          SNAPCRAFT_STORE_CREDENTIALS: ${{ secrets.SNAPCRAFT_STORE_CREDENTIALS }}
+        # Une révision retenue pour relecture humaine par le Snap Store (slot
+        # D-Bus de l'instance unique, 0.4.2) n'est pas une erreur de la version :
+        # avertissement, puis libération à la main après acceptation.
+        run: |
+          set -o pipefail
+          if ! snapcraft upload --release=edge target/librixmail_*_amd64.snap 2>&1 | tee upload.log; then
+            if grep -q "manual review" upload.log; then
+              echo "::warning::Snap envoyé, en attente de relecture humaine par le Snap Store (snapcraft status librixmail)"
+            else
+              exit 1
+            fi
+          fi
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: snap
@@ -296,7 +310,7 @@ jobs:
         run: |
           gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --draft \
             --title "Librix Mail $VERSION" \
-            --notes "Vérifier les fichiers : \`sha256sum -c SHA256SUMS\` (et \`gpg --verify SHA256SUMS.asc SHA256SUMS\` si la signature est jointe)." \
+            --notes "Notes en anglais, français et espagnol à poser avant publication (target/notes-v$VERSION.md). Verify the files: \`sha256sum -c SHA256SUMS\` and \`gpg --verify SHA256SUMS.asc SHA256SUMS\`." \
             livraison/*
       - if: ${{ github.ref_type != 'tag' }}
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6

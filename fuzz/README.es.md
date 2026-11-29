@@ -26,6 +26,8 @@ Objetivos de `cargo-fuzz` para todo lo que llega del exterior (lote 8 del plan d
 | `smime_verify` | un mensaje firmado con S/MIME: sus dos mitades, luego la firma CMS y la cadena de certificados (lote G2) | `crates/smime` (`parts.rs`, `verify.rs`, `chain.rs`) |
 | `smime_decrypt` | un mensaje cifrado con S/MIME: reconocido, devuelto a DER, descifrado con la clave de prueba (lote G2) | `crates/smime` (`ber.rs`, `decrypt.rs`) |
 | `smime_cert` | un certificado recibido: resumen, firmante, cifrado posible hacia él (lote G2) | `crates/smime` (`cert.rs`, `encrypt.rs`) |
+| `dns` | una respuesta DNS `SRV`, `MX` o `TXT`: nombres comprimidos, longitudes anunciadas (auditoría 0.5.0) | `dns.rs` |
+| `signed_display` | un mensaje firmado por completo: el texto mostrado viene de los bytes firmados, no de un segundo corte (auditoría 0.5.0, S19) | `smime.rs`, `crates/smime` (`parts.rs`), `mimeparse.rs` |
 
 Los objetivos S/MIME llaman directamente al crate `librix-smime`, que no tiene ni disco ni red. Los objetivos de la aplicación pasan por `librixmail_lib::fuzz_api` (`src-tauri/src/lib.rs`), que llama a los lectores como lo hace la aplicación.
 
@@ -68,6 +70,6 @@ La entrada se guarda en `fuzz/artifacts/<objetivo>/crash-…` (o `timeout-…`, 
 
 Pánicos de `mail-parser`: desde la versión 1.0 (lote 9e), el objetivo `mime` se detiene ante cualquier pánico, también dentro del crate. `mimeparse.rs` lo atraparía en la aplicación, pero hay que comunicarlo a los autores del crate, con la entrada que lo provoca.
 
-Fin del lote 8: 8 h sin fallos en cada objetivo. Lote 9a: cinco objetivos más (`http`, `smtp`, `backup`, `oauth`, `headers`).
+Fin del lote 8: 8 h sin fallos en cada objetivo. Lote 9a: cinco objetivos más (`http`, `smtp`, `backup`, `oauth`, `headers`). Auditoría 0.5.0: `dns` y `signed_display`.
 
 El arnés `imap_session` está adaptado de MailCraft (`fuzz/fuzz_targets/imap.rs`, © MailCraft contributors, MIT OR Apache-2.0).

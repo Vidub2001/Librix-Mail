@@ -15,6 +15,9 @@ export type ShortcutId =
   | "next"
   | "previous"
   | "search"
+  | "print"
+  | "label"
+  | "unlabel"
   | "help";
 
 interface Shortcut {
@@ -40,6 +43,9 @@ export const SHORTCUTS: Shortcut[] = [
   { id: "next", keys: () => t("J ou ↓"), aria: "J", label: () => t("Message suivant") },
   { id: "previous", keys: () => t("K ou ↑"), aria: "K", label: () => t("Message précédent") },
   { id: "search", keys: () => "/", aria: "/", label: () => t("Rechercher") },
+  { id: "print", keys: () => t("Ctrl+P"), aria: "Control+P", label: () => t("Imprimer le message") },
+  { id: "label", keys: () => t("1 à 9"), aria: "1", label: () => t("Ajouter ou retirer l'étiquette de ce numéro") },
+  { id: "unlabel", keys: () => "0", aria: "0", label: () => t("Retirer toutes les étiquettes") },
   { id: "help", keys: () => "?", aria: "?", label: () => t("Afficher cette aide") },
 ];
 
@@ -62,7 +68,14 @@ export function withKeys(label: string, id: ShortcutId): string {
 export function shortcutFor(e: Pick<KeyboardEvent, "key" | "ctrlKey" | "altKey" | "metaKey" | "shiftKey">): ShortcutId | null {
   const command = e.ctrlKey || e.metaKey;
   if (e.altKey) return null;
-  if (command) return !e.shiftKey && e.key.toLowerCase() === "n" ? "compose" : null;
+  if (command) {
+    if (e.shiftKey) return null;
+    const key = e.key.toLowerCase();
+    return key === "n" ? "compose" : key === "p" ? "print" : null;
+  }
+  // Étiquettes (lot ET), comme Thunderbird : 1 à 9 dans l'ordre de la liste, 0 les retire toutes.
+  // Maj permise : les chiffres du clavier français la demandent.
+  if (/^[0-9]$/.test(e.key)) return e.key === "0" ? "unlabel" : "label";
   switch (e.key) {
     case "?":
       return "help";

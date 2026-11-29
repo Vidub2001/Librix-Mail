@@ -15,6 +15,8 @@ export type WindowEvent =
   | { type: "moved"; ids: number[] }
   | { type: "flags"; ids: number[] }
   | { type: "draft" }
+  /** Agenda changé dans la fenêtre d'un message (invitation, lot AG). */
+  | { type: "pim" }
   /** La liste des messages programmés a changé (lot W2) : émis par le backend seul. */
   | { type: "scheduled"; sendAt?: number | null }
   /** Message confié au backend, envoyé en arrière-plan (lot E1). */
@@ -87,7 +89,10 @@ export async function bootstrapSecondaryWindow(params: URLSearchParams): Promise
       if (typeof value === "string") secureStore.prime(key, value);
     }
     const key = params.get("key");
-    if (key && boot.init) localStorage.setItem(`librix.compose.${key}`, boot.init);
+    // Gardé en mémoire, jamais dans le stockage de la fenêtre (sur le disque) :
+    // le texte cité d'un message chiffré y serait en clair (audit S20), et de
+    // grosses pièces jointes le dépasseraient (audit B18).
+    if (key && boot.init) bootInits.set(key, boot.init);
   } catch {
     // réglages illisibles : ceux par défaut
   }
@@ -180,6 +185,8 @@ export function onCloseRequested(handler: () => Promise<boolean | void>): () => 
 /** Brouillon transmis à cette fenêtre de rédaction (lu une seule fois). */
 /** Brouillons déjà repris par cette fenêtre (voir `takeComposeInit`). */
 const taken = new Map<string, ComposeInit | null>();
+/** Brouillon de départ reçu du backend par `bootstrapSecondaryWindow` (JSON). */
+const bootInits = new Map<string, string>();
 
 /**
  * Reprend le brouillon confié par la fenêtre qui a ouvert celle-ci, et le
@@ -192,8 +199,13 @@ export function takeComposeInit(key: string): ComposeInit | null {
   if (taken.has(key)) return taken.get(key) ?? null;
   let init: ComposeInit | null = null;
   try {
-    const raw = localStorage.getItem(`librix.compose.${key}`);
-    localStorage.removeItem(`librix.compose.${key}`);
+    // Application : en mémoire ; aperçu navigateur : stockage local (`openComposeWindow`).
+    let raw = bootInits.get(key) ?? null;
+    bootInits.delete(key);
+    if (raw === null) {
+      raw = localStorage.getItem(`librix.compose.${key}`);
+      localStorage.removeItem(`librix.compose.${key}`);
+    }
     init = raw ? (JSON.parse(raw) as ComposeInit) : null;
   } catch {
     init = null;

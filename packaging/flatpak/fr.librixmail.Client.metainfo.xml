@@ -122,6 +122,13 @@
 
   <!-- Une entrée par version, la plus récente en tête (à compléter à chaque étiquette). -->
   <releases>
+    <release version="0.5.0" date="2026-11-29">
+      <description>
+        <p>Labels shared with Thunderbird, “Remind me later”, read receipts, printing, CalDAV tasks, and a calendar column next to the messages with the week's events and open tasks. Updates can also be checked on demand in Settings › About.</p>
+        <p xml:lang="fr">Étiquettes partagées avec Thunderbird, « Me le rappeler plus tard », accusés de lecture, impression, tâches CalDAV, et une colonne Agenda à côté des messages avec les rendez-vous de la semaine et les tâches en cours. Les mises à jour peuvent aussi être recherchées à la demande dans Paramètres › À propos.</p>
+        <p xml:lang="es">Etiquetas compartidas con Thunderbird, «Recordármelo más tarde», acuses de lectura, impresión, tareas CalDAV y el calendario de la semana junto a los mensajes, con las citas y las tareas pendientes. Las actualizaciones también se pueden buscar a petición en Configuración › Acerca de.</p>
+      </description>
+    </release>
     <release version="0.4.2" date="2026-11-26">
       <description>
         <p>Librix Mail is now available as a Flatpak and as a Snap. Desktop notifications go through D-Bus, without notify-send.</p>

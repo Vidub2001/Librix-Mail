@@ -295,6 +295,25 @@ impl Cert {
         usage && extended
     }
 
+    /// Whether mail can be encrypted to it (RFC 8551 §4.4; Librix Mail, audit B17): its key
+    /// usage, when it has one, allows key encipherment (RSA) or key agreement (elliptic
+    /// curves), and its extended key usage, when it has one, names email protection (or any
+    /// use). Many organisations give one certificate for signing and another for encryption.
+    pub fn for_encryption(&self) -> bool {
+        let tbs = self.parsed.tbs_certificate();
+        let usage = match tbs.get_extension::<KeyUsage>() {
+            Ok(Some((_, ku))) => ku.key_encipherment() || ku.key_agreement(),
+            Ok(None) => true,
+            Err(_) => false,
+        };
+        let extended = match tbs.get_extension::<ExtendedKeyUsage>() {
+            Ok(Some((_, eku))) => eku.0.iter().any(|o| *o == EMAIL_PROTECTION || *o == ANY_EXTENDED_KEY_USAGE),
+            Ok(None) => true,
+            Err(_) => false,
+        };
+        usage && extended
+    }
+
     /// Whether it names itself as its issuer.
     pub fn self_issued(&self) -> bool {
         self.subject == self.issuer

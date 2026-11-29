@@ -56,6 +56,27 @@ test("lecture : le corps s'affiche dans un cadre sans script", async ({ page }) 
   await expect(page.frameLocator("iframe").first().locator("body")).toContainText("On se retrouve à 12 h 30 dimanche ?");
 });
 
+test("IM : Imprimer et Ctrl+P préparent un cadre caché, sans script, avec l'en-tête", async ({ page }) => {
+  await page.getByText("Repas de dimanche").click();
+  await expect(page.frameLocator("iframe.reading-body").locator("body")).toContainText("On se retrouve");
+  // Bouton de la barre, ou du menu « Plus d'actions » si la barre est trop étroite (lot ET : « Étiqueter » en plus).
+  const button = page.getByRole("button", { name: "Imprimer" });
+  if (await button.isVisible()) await button.click();
+  else {
+    await page.getByTitle("Plus d'actions").click();
+    await page.getByRole("menuitem", { name: "Imprimer" }).click();
+  }
+  const frame = page.locator("iframe.print-frame");
+  await expect(frame).toHaveAttribute("sandbox", "allow-same-origin allow-modals");
+  const printed = page.frameLocator("iframe.print-frame");
+  await expect(printed.locator(".librix-print-head h1")).toHaveText("Repas de dimanche");
+  await expect(printed.locator(".librix-print-head")).toContainText("Marie Dupont <marie.dupont@example.com>");
+  await expect(printed.locator("body")).toContainText("On se retrouve à 12 h 30 dimanche ?");
+  // Ctrl+P recrée le cadre (nouvelle impression du même message).
+  await page.keyboard.press("Control+p");
+  await expect(page.locator("iframe.print-frame")).toHaveCount(1);
+});
+
 test("lecture : un lien trompeur est réécrit avant l'affichage (audit S2)", async ({ page }) => {
   await page.getByText("Votre relevé d'octobre est disponible").click();
   const link = page.frameLocator("iframe").first().getByText("www.banque.example.com");
@@ -133,7 +154,7 @@ test("F5 : la touche Suppr dans Contacts ne touche pas au message sélectionné"
 });
 
 test("F4 : un rendez-vous de plus de 24 h modifié garde ses heures", async ({ page }) => {
-  await page.getByRole("button", { name: "Agenda" }).click();
+  await page.getByRole("button", { name: "Agenda", exact: true }).click();
   // Un rendez-vous existant s'ouvre sur sa fiche ; « Modifier » mène à l'éditeur (lot H1b).
   await page.getByText("Conférence DevOps").first().click();
   const dialog = page.getByRole("dialog");
@@ -195,6 +216,151 @@ test("E6 : déplacer un message vers un dossier d'un autre nom", async ({ page }
   await expect(page.getByText("1 élément déplacé vers « Clients » (OVH pro)", { exact: true })).toBeVisible();
   // Plus dans la boîte de réception unifiée.
   await expect(list.getByText("Pièces manquantes pour la clôture")).toHaveCount(0);
+});
+
+test("ET : étiquettes au clic droit, au clavier, dans le volet et la recherche", async ({ page }) => {
+  const list = page.getByRole("listbox", { name: "Messages" });
+  const row = (subject: string) => list.getByRole("option").filter({ hasText: subject });
+  // Étiquettes de Thunderbird déjà posées (maquette) : pastilles dans la liste.
+  await expect(row("Pièces manquantes pour la clôture").locator(".label-chip")).toHaveText(["Important", "À faire"]);
+  // Clic droit › Étiqueter › Travail.
+  await list.getByText("Repas de dimanche").click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Étiqueter" }).hover();
+  await page.getByRole("menuitemcheckbox", { name: "Travail" }).click();
+  await expect(row("Repas de dimanche").locator(".label-chip")).toHaveText(["Travail"]);
+  // Au clavier : 1 pose « Important », 0 retire tout ; pastilles aussi dans le volet de lecture.
+  await list.getByText("Repas de dimanche").click();
+  await page.keyboard.press("1");
+  await expect(row("Repas de dimanche").locator(".label-chip")).toHaveText(["Important", "Travail"]);
+  await expect(page.locator(".reading-labels .label-chip")).toHaveText(["Important", "Travail"]);
+  await page.keyboard.press("0");
+  await expect(row("Repas de dimanche").locator(".label-chip")).toHaveCount(0);
+  // Recherche par le nom de l'étiquette.
+  await page.locator(".list-search input").fill("étiquette:Important");
+  await page.locator(".list-search input").press("Enter");
+  await expect(list.getByRole("option")).toHaveCount(1);
+  await expect(row("Pièces manquantes pour la clôture")).toBeVisible();
+});
+
+test("PT : me le rappeler plus tard, rangé dans « Plus tard » avec son heure de retour", async ({ page }) => {
+  const list = page.getByRole("listbox", { name: "Messages" });
+  await list.getByText("Repas de dimanche").click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Me le rappeler plus tard" }).hover();
+  await page.getByRole("menuitem", { name: "Demain matin, 8 h" }).click();
+  await expect(page.locator(".fui-ToastTitle").getByText("Message mis de côté")).toBeVisible();
+  await expect(list.getByText("Repas de dimanche")).toHaveCount(0);
+  // Dossier créé dans le compte du message, le message y est avec son heure de retour.
+  await page.getByRole("tree").getByText("Plus tard", { exact: true }).first().click();
+  await expect(list.getByRole("option").filter({ hasText: "Repas de dimanche" })).toContainText(/Revient/);
+});
+
+test("AR : demande d'accusé de lecture, envoyé une fois, puis plus de question", async ({ page }) => {
+  const list = page.getByRole("listbox", { name: "Messages" });
+  await list.getByText("Pièces manquantes pour la clôture").click();
+  const bar = page.getByText("L'expéditeur demande un accusé de lecture, à envoyer à compta@cabinet.example.fr.");
+  await expect(bar).toBeVisible();
+  await page.getByRole("button", { name: "Envoyer l'accusé" }).click();
+  await expect(page.locator(".fui-ToastTitle").getByText("Accusé de lecture envoyé")).toBeVisible();
+  await expect(bar).toHaveCount(0);
+  // Rouvert : la question n'est plus posée.
+  await list.getByText("Repas de dimanche").click();
+  await list.getByText("Pièces manquantes pour la clôture").click();
+  await expect(page.locator(".reading-subject")).toHaveText("Pièces manquantes pour la clôture");
+  await expect(bar).toHaveCount(0);
+});
+
+test("AR : demander un accusé de lecture depuis la rédaction", async ({ context, page }) => {
+  const compose = await newMail(context, page);
+  const toggle = compose.getByRole("button", { name: "Accusé de lecture" });
+  await expect(toggle).toHaveAttribute("aria-pressed", "false");
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-pressed", "true");
+});
+
+test("TA : tâches de l'agenda, ajout rapide, terminer, modifier", async ({ page }) => {
+  await page.getByRole("button", { name: "Agenda", exact: true }).first().click();
+  const panel = page.getByRole("region", { name: "Tâches" });
+  await expect(panel.getByRole("button", { name: /Envoyer le devis à Julien/ })).toBeVisible();
+  // La liste de tâches seule n'est pas proposée comme agenda de rendez-vous.
+  await expect(page.locator(".cal-group").getByText("Tâches pro")).toHaveCount(0);
+  // Ajout rapide.
+  await panel.getByRole("textbox", { name: "Nouvelle tâche" }).fill("Appeler le cabinet");
+  await panel.getByRole("textbox", { name: "Nouvelle tâche" }).press("Enter");
+  await expect(panel.getByRole("button", { name: "Appeler le cabinet" })).toBeVisible();
+  // Terminer : elle passe dans les terminées, masquées. Un clic simple :
+  // `check()` attendrait la case cochée, mais la ligne quitte la liste aussitôt.
+  await panel.getByRole("checkbox", { name: "Terminer « Appeler le cabinet »" }).click();
+  await expect(panel.getByRole("button", { name: "Appeler le cabinet" })).toHaveCount(0);
+  await panel.getByRole("button", { name: "Afficher les tâches terminées (2)" }).click();
+  await expect(panel.getByRole("button", { name: "Appeler le cabinet" })).toBeVisible();
+  // Modifier le titre.
+  await panel.getByRole("button", { name: /Relire le cahier des charges/ }).click();
+  const dialog = page.getByRole("dialog", { name: "Modifier la tâche" });
+  await dialog.getByRole("textbox", { name: "Titre" }).fill("Relire et annoter le cahier des charges");
+  await dialog.getByRole("button", { name: "Enregistrer" }).click();
+  await expect(panel.getByRole("button", { name: /Relire et annoter/ })).toBeVisible();
+});
+
+test("AG : colonne Agenda de la semaine, gardée, et agenda ouvert sur un jour", async ({ page }) => {
+  await page.getByRole("button", { name: "Agenda de la semaine" }).click();
+  const column = page.getByRole("complementary", { name: "Agenda de la semaine" });
+  await expect(column.getByRole("button", { name: /Point d'avancement CI\/CD/ })).toBeVisible();
+  // Tâches en cours sous la semaine.
+  await expect(column.getByRole("region", { name: "Tâches" }).getByRole("button", { name: /Envoyer le devis à Julien/ })).toBeVisible();
+  // Semaine suivante, puis retour.
+  // Petit mois avec les numéros de semaine ; un mois plus loin, une semaine
+  // choisie s'affiche dans la colonne.
+  const month = column.getByRole("navigation", { name: "Mois à venir" });
+  await month.getByRole("button", { name: "Mois suivant" }).click();
+  await month.getByRole("button", { name: /^Semaine \d+$/ }).nth(2).click();
+  await expect(column.getByRole("button", { name: /Point d'avancement CI\/CD/ })).toHaveCount(0);
+  await expect(column.getByTitle("Revenir à cette semaine")).toBeEnabled();
+  await column.getByTitle("Revenir à cette semaine").click();
+  await expect(column.getByRole("button", { name: /Point d'avancement CI\/CD/ })).toBeVisible();
+  // Le titre devient la période affichée ; son infobulle propose le retour.
+  await column.getByRole("button", { name: "Semaine suivante" }).click();
+  await expect(column.getByRole("button", { name: /Point d'avancement CI\/CD/ })).toHaveCount(0);
+  await expect(column.getByTitle("Revenir à cette semaine")).toBeEnabled();
+  await column.getByTitle("Revenir à cette semaine").click();
+  await expect(column.getByRole("button", { name: /Point d'avancement CI\/CD/ })).toBeVisible();
+  // Tous les rendez-vous, les tâches juste après ; la séparation remontée au
+  // clavier réduit la semaine et laisse plus de place aux tâches.
+  const tasks = column.locator(".agenda-column-tasks");
+  const before = (await tasks.boundingBox())?.height ?? 0;
+  await column.getByRole("button", { name: "Séparation entre la semaine et les tâches" }).press("ArrowUp");
+  await expect.poll(async () => (await tasks.boundingBox())?.height ?? 0).toBeGreaterThan(before);
+  // Puis redescendue plus bas que la fin des rendez-vous : les tâches rétrécissent.
+  await column.getByRole("button", { name: "Séparation entre la semaine et les tâches" }).press("Shift+ArrowDown");
+  await column.getByRole("button", { name: "Séparation entre la semaine et les tâches" }).press("Shift+ArrowDown");
+  await expect.poll(async () => (await tasks.boundingBox())?.height ?? 0).toBeLessThan(before);
+  // Choix gardé au redémarrage.
+  await page.reload();
+  await expect(column).toBeVisible();
+  // Clic sur un rendez-vous : l'agenda s'ouvre, la colonne n'est plus à l'écran.
+  await column.getByRole("button", { name: /Point d'avancement CI\/CD/ }).click();
+  await expect(page.locator(".cal-title")).toBeVisible();
+  await expect(column).toBeHidden();
+  // Retour au courrier : la colonne y est toujours ; elle se masque par son bouton.
+  await page.getByRole("button", { name: "Boîte de réception unifiée" }).click();
+  await column.getByRole("button", { name: "Masquer l'agenda" }).click();
+  await expect(column).toHaveCount(0);
+});
+
+test("AG : À propos › Rechercher une mise à jour", async ({ page }) => {
+  await page.getByRole("button", { name: "Comptes et paramètres" }).click();
+  const settings = page.getByRole("dialog", { name: "Paramètres" });
+  await settings.getByRole("button", { name: "À propos" }).click();
+  await settings.getByRole("button", { name: "Rechercher une mise à jour" }).click();
+  await expect(settings.getByText("Librix Mail est à jour.")).toBeVisible();
+  // Version publiée (aperçu : `?nouvelle-version`) : la fenêtre de mise à jour, tout de suite.
+  await page.goto("/?nouvelle-version");
+  await page.getByRole("button", { name: "Comptes et paramètres" }).click();
+  await page.getByRole("dialog", { name: "Paramètres" }).getByRole("button", { name: "À propos" }).click();
+  await page.getByRole("button", { name: "Rechercher une mise à jour" }).click();
+  const dialog = page.getByRole("dialog", { name: "Nouvelle version disponible" });
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole("button", { name: "Plus tard" }).click();
+  await expect(dialog).toHaveCount(0);
 });
 
 test("Q : clic droit › Déplacer, recherche parmi les dossiers puis dossier récent", async ({ page }) => {

@@ -713,6 +713,14 @@ pub(crate) fn send(
         if matches!(response.status, 301 | 302 | 303 | 307 | 308) {
             if let Some(location) = response.header("location") {
                 let next = resolve(&current, location);
+                // Le contenu enregistré (rendez-vous, contact) ne suit pas une redirection
+                // vers une autre origine (audit S14) : seul le serveur choisi le reçoit.
+                // Les recherches (`PROPFIND`, `REPORT`), elles, la suivent : un
+                // `.well-known` renvoie souvent vers le vrai serveur d'agenda.
+                let writes = matches!(method.as_str(), "PUT" | "POST" | "PATCH");
+                if writes && body.is_some() && response.status != 303 && origin(&next)? != start {
+                    return Err(tr!("redirection vers {url} refusée : le contenu ne part que vers le serveur choisi", url = next));
+                }
                 // Une fois retirés, les identifiants ne reviennent plus.
                 forwarded = redirected_headers(&start, &current, &next, &forwarded)?;
                 current = next;

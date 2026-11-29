@@ -12,18 +12,26 @@ const lower = (s: string) => s.trim().toLowerCase();
  * connue, qui l'emporte sur celle écrite dans l'invitation (envoyée avant
  * qu'ils ne répondent) ; elles sont marquées « vous ».
  */
+/** États de participation connus (RFC 5545) ; tout autre texte de l'invitation
+ * devient « needs-action » au lieu de servir tel quel de classe CSS (audit 0.5.0). */
+const STATES = new Set(["accepted", "tentative", "declined", "delegated", "needs-action"]);
+const stateClass = (partstat: string) => {
+  const s = partstat.toLowerCase();
+  return STATES.has(s) ? s : "needs-action";
+};
+
 export function GuestList({ attendees, mine = [] }: { attendees: Attendee[]; mine?: { email: string; answer: InvitationAnswer | null }[] }) {
   const partstat: Record<InvitationAnswer, string> = { accepted: "ACCEPTED", tentative: "TENTATIVE", declined: "DECLINED" };
   const ours = new Map(mine.map((m) => [lower(m.email), m.answer]));
   return (
     <ul className="invitation-guests">
-      {attendees.map((a) => {
+      {attendees.map((a, i) => {
         const own = ours.has(lower(a.email));
         const answer = ours.get(lower(a.email));
         const shown = answer ? { ...a, partstat: partstat[answer] } : a;
         const named = !!a.name && a.name !== a.email;
         return (
-          <li key={a.email} className={`guest guest-${shown.partstat.toLowerCase()}${own ? " guest-me" : ""}`}>
+          <li key={`${i}-${a.email}`} className={`guest guest-${stateClass(shown.partstat)}${own ? " guest-me" : ""}`}>
             <Avatar name={a.name || a.email} size={24} color="colorful" />
             <span className="guest-who">
               <span className="guest-name">

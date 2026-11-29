@@ -16,6 +16,8 @@ import {
 } from "@fluentui/react-components";
 import {
   Archive20Regular,
+  CalendarLtr20Filled,
+  CalendarLtr20Regular,
   ArrowForward20Regular,
   ArrowReply20Regular,
   ArrowReplyAll20Regular,
@@ -27,9 +29,12 @@ import {
   MailRead20Regular,
   MailUnread20Regular,
   MoreHorizontal20Regular,
+  Print20Regular,
+  Tag20Regular,
+  Clock20Regular,
   WindowNew20Regular,
 } from "@fluentui/react-icons";
-import { Fragment } from "react";
+import { Fragment, type ReactNode } from "react";
 import type { Account, Folder } from "../types";
 import { FolderIcon } from "./FolderIcon";
 import { t } from "../i18n";
@@ -55,6 +60,22 @@ interface Props {
   onPopOut?: () => void;
   /** Icônes seules (libellés en info-bulle), pour l'en-tête du message. */
   compact?: boolean;
+  /**
+   * « Imprimer » (lot IM) : fourni par le volet de lecture quand un message y
+   * est affiché ; `canPrint` faux tant que son corps n'est pas prêt.
+   */
+  onPrint?: () => void;
+  canPrint?: boolean;
+  /** Contenu du menu « Étiqueter » (lot ET) ; absent : pas d'entrée. */
+  labelMenu?: ReactNode;
+  /** Contenu du menu « Plus tard » (lot PT) ; absent : pas d'entrée. */
+  laterMenu?: ReactNode;
+  /**
+   * Bouton de la colonne Agenda (lot AG), tout à droite ; absent dans la
+   * fenêtre d'un message.
+   */
+  onToggleAgenda?: () => void;
+  agendaShown?: boolean;
 }
 
 interface Item {
@@ -66,6 +87,8 @@ interface Item {
   /** Début d'un groupe : petit espace avant. */
   group?: boolean;
   move?: boolean;
+  /** Menu ouvert par l'entrée (« Étiqueter »). */
+  submenu?: ReactNode;
 }
 
 /** Dossiers de tous les comptes, pour « Déplacer ». */
@@ -98,7 +121,7 @@ function MoveList({ accounts, folders, onMove }: Pick<Props, "accounts" | "folde
 function OverflowEntry({ item, p }: { item: Item; p: Props }) {
   const visible = useIsOverflowItemVisible(item.id);
   if (visible) return null;
-  if (item.move) {
+  if (item.move || item.submenu) {
     return (
       <Menu>
         <MenuTrigger disableButtonEnhancement>
@@ -106,9 +129,7 @@ function OverflowEntry({ item, p }: { item: Item; p: Props }) {
             {item.label}
           </MenuItem>
         </MenuTrigger>
-        <MenuPopover>
-          <MoveList accounts={p.accounts} folders={p.folders} onMove={p.onMove} />
-        </MenuPopover>
+        <MenuPopover>{item.submenu ?? <MoveList accounts={p.accounts} folders={p.folders} onMove={p.onMove} />}</MenuPopover>
       </Menu>
     );
   }
@@ -167,25 +188,35 @@ export function ActionBar(p: Props) {
       disabled: none,
       onClick: p.onToggleFlag,
     },
+    ...(p.labelMenu ? [{ id: "label", label: t("Étiqueter"), icon: <Tag20Regular />, disabled: none, submenu: p.labelMenu }] : []),
+    ...(p.laterMenu ? [{ id: "later", label: t("Plus tard"), icon: <Clock20Regular />, disabled: none, submenu: p.laterMenu }] : []),
+    ...(p.onPrint
+      ? [{ id: "print", label: t("Imprimer"), icon: <Print20Regular />, disabled: !p.canPrint, onClick: p.onPrint, group: true }]
+      : []),
   ];
 
   return (
     // Place réservée hors débordement : « Plus » et, à droite, « Fenêtre ».
-    <Overflow padding={p.compact ? (p.onPopOut ? 90 : 44) : p.onPopOut ? 130 : 64}>
+    // La colonne Agenda ajoute un bouton d'icône seule (44 px).
+    <Overflow padding={(p.compact ? (p.onPopOut ? 90 : 44) : p.onPopOut ? 130 : 64) + (p.onToggleAgenda ? 44 : 0)}>
       <Toolbar className={p.compact ? "actionbar compact" : "actionbar"} aria-label={t("Actions sur la sélection")}>
         {items.map((item) => (
           <OverflowItem key={item.id} id={item.id}>
-            {item.move ? (
+            {item.move || item.submenu ? (
               <div className={item.group ? "action-wrap group" : "action-wrap"}>
                 <Menu positioning="below-start">
                   <MenuTrigger disableButtonEnhancement>
-                    <ToolbarButton className="action-btn" icon={item.icon} disabled={item.disabled} title={t("Déplacer vers")}>
+                    <ToolbarButton
+                      className="action-btn"
+                      icon={item.icon}
+                      disabled={item.disabled}
+                      title={item.move ? t("Déplacer vers") : item.label}
+                      aria-label={item.move ? undefined : item.label}
+                    >
                       {p.compact ? null : item.label}
                     </ToolbarButton>
                   </MenuTrigger>
-                  <MenuPopover>
-                    <MoveList accounts={p.accounts} folders={p.folders} onMove={p.onMove} />
-                  </MenuPopover>
+                  <MenuPopover>{item.submenu ?? <MoveList accounts={p.accounts} folders={p.folders} onMove={p.onMove} />}</MenuPopover>
                 </Menu>
               </div>
             ) : (
@@ -215,6 +246,16 @@ export function ActionBar(p: Props) {
           >
             {p.compact ? null : t("Fenêtre")}
           </ToolbarButton>
+        )}
+        {p.onToggleAgenda && (
+          <ToolbarButton
+            className={p.agendaShown ? "action-btn agenda-toggle active" : "action-btn agenda-toggle"}
+            icon={p.agendaShown ? <CalendarLtr20Filled /> : <CalendarLtr20Regular />}
+            onClick={p.onToggleAgenda}
+            aria-pressed={p.agendaShown === true}
+            aria-label={t("Agenda de la semaine")}
+            title={p.agendaShown ? t("Masquer l'agenda de la semaine") : t("Afficher l'agenda de la semaine")}
+          />
         )}
       </Toolbar>
     </Overflow>

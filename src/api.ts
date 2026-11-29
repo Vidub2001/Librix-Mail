@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { Account, AccountConfig, AttachmentInput, CalEvent, Contact, CorrespondentInfo, Detected, Draft, DraftContent, FlushReport, FolderConversations, FolderListing, FolderRole, ImportReport, Invitation, InvitationAnswer, Message, MessageSummary, MoveReport, NewVersion, PimCollection, PimSyncReport, PrefetchReport, RecipientCheck, RestoreReport, ReturnedMessage, SavedDraft, ScheduledItem, SearchReport, Security, SigningAccount, SmimeIdentity, Suggestion, TestReport, UpdateChannel } from "./types";
+import type { Account, AccountConfig, AttachmentInput, CalEvent, Contact, CorrespondentInfo, Detected, Draft, DraftContent, FlushReport, FolderConversations, FolderListing, FolderRole, ImportReport, Invitation, InvitationAnswer, Message, MessageSummary, MoveReport, NewVersion, PimCollection, PimSyncReport, PrefetchReport, RecipientCheck, RestoreReport, ReturnedMessage, SavedDraft, ScheduledItem, SearchReport, Security, SigningAccount, SmimeIdentity, Suggestion, Task, TestReport, UpdateChannel } from "./types";
 import type { ListSync } from "./lists";
 import type * as Mock from "./mock";
 
@@ -24,7 +24,7 @@ const mock = new Proxy({} as LazyMock, {
       loadMock().then((m) => (m as unknown as Record<string, (...a: unknown[]) => unknown>)[name](...args)),
 });
 /** Refus d'une commande réservée à l'application, dans l'aperçu navigateur. */
-const desktopOnly = (): Promise<never> => loadMock().then((m) => Promise.reject(m.desktopOnly));
+const desktopOnly = (): Promise<never> => loadMock().then((m) => Promise.reject(new m.MockError(m.desktopOnly)));
 
 /**
  * Dans la fenêtre Tauri, on appelle le backend Rust.
@@ -36,6 +36,17 @@ const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window
 // l'utilisateur (ouvrir une rédaction) n'attende pas son téléchargement et
 // garde le droit d'ouvrir une fenêtre.
 if (!inTauri) void loadMock();
+
+/** Rendez-vous, tâche ou contact changé dans cette fenêtre (lot AG). */
+export const PIM_CHANGED = "librix:pim-changed";
+
+/** Signale le changement une fois l'écriture réussie : la fenêtre relit ce qui l'affiche. */
+function pimChanged<T>(p: Promise<T>): Promise<T> {
+  return p.then((value) => {
+    window.dispatchEvent(new Event(PIM_CHANGED));
+    return value;
+  });
+}
 
 export const api = {
   listAccounts: (): Promise<Account[]> =>
@@ -89,6 +100,18 @@ export const api = {
   setFlagged: (ids: number[], flagged: boolean): Promise<void> =>
     inTauri ? invoke("set_flagged", { ids, flagged }) : mock.setFlagged(ids, flagged),
 
+  /** Envoie l'accusé de lecture demandé par un message (lot AR) ; `automatic` : réglage « Toujours ». */
+  sendReceipt: (id: number, automatic: boolean): Promise<void> =>
+    inTauri ? invoke("send_receipt", { id, automatic }) : mock.sendReceipt(id),
+
+  /** Accusé refusé (« Ignorer »), noté pour ne plus être demandé (audit S10). */
+  dismissReceipt: (id: number): Promise<void> =>
+    inTauri ? invoke("dismiss_receipt", { id }) : mock.sendReceipt(id),
+
+  /** Pose ou retire une étiquette, par son mot-clé IMAP (lot ET). */
+  setLabel: (ids: number[], keyword: string, on: boolean): Promise<void> =>
+    inTauri ? invoke("set_label", { ids, keyword, on }) : mock.setLabel(ids, keyword, on),
+
   moveMessages: (ids: number[], targetFolderId: string): Promise<MoveReport> =>
     inTauri
       ? invoke("move_messages", { ids, targetFolderId })
@@ -131,7 +154,7 @@ export const api = {
 
   /** Nouveau dossier (sous `parentId` s'il est donné) ; renvoie l'arborescence à jour. */
   createFolder: (accountId: string, parentId: string | null, name: string): Promise<FolderListing> =>
-    inTauri ? invoke("create_folder", { accountId, parentId, name }) : desktopOnly(),
+    inTauri ? invoke("create_folder", { accountId, parentId, name }) : mock.createFolder(accountId, parentId, name),
 
   /** Renomme un dossier personnel ; renvoie l'arborescence à jour. */
   renameFolder: (folderId: string, name: string): Promise<FolderListing> =>
@@ -265,21 +288,32 @@ export const api = {
   pimSync: (): Promise<PimSyncReport> =>
     inTauri ? invoke("pim_sync") : Promise.resolve({ contacts: 0, events: 0, errors: [] }),
 
+  /** Mot de passe du compte envoyé ou non au site d'agenda trouvé (audit S17). */
+  answerDavSite: (accountId: string, site: string, accept: boolean): Promise<void> =>
+    inTauri ? invoke("answer_dav_site", { accountId, site, accept }) : Promise.resolve(),
+
   pimCollections: (): Promise<PimCollection[]> =>
     inTauri ? invoke("pim_collections") : mock.pimCollections(),
 
   contacts: (): Promise<Contact[]> => (inTauri ? invoke("contacts_list") : mock.contacts()),
 
   saveContact: (contact: Contact, collection: string): Promise<Contact> =>
-    inTauri ? invoke("contact_save", { contact, collection }) : mock.saveContact(contact, collection),
+    pimChanged(inTauri ? invoke("contact_save", { contact, collection }) : mock.saveContact(contact, collection)),
 
   events: (): Promise<CalEvent[]> => (inTauri ? invoke("events_list") : mock.events()),
 
+  /** Tâches de tous les agendas (lot TA). */
+  tasks: (): Promise<Task[]> => (inTauri ? invoke("tasks_list") : mock.tasks()),
+
+  /** Crée ou modifie une tâche ; la suppression passe par `pimDelete`. */
+  saveTask: (task: Task, collection: string): Promise<Task> =>
+    pimChanged(inTauri ? invoke("task_save", { task, collection }) : mock.saveTask(task, collection)),
+
   saveEvent: (event: CalEvent, collection: string, raw: string | null = null): Promise<CalEvent> =>
-    inTauri ? invoke("event_save", { event, collection, raw }) : mock.saveEvent(event, collection),
+    pimChanged(inTauri ? invoke("event_save", { event, collection, raw }) : mock.saveEvent(event, collection)),
 
   /** Supprime un contact, ou un rendez-vous (toute la série). */
-  pimDelete: (id: string): Promise<void> => (inTauri ? invoke("pim_delete", { id }) : mock.pimDelete(id)),
+  pimDelete: (id: string): Promise<void> => pimChanged(inTauri ? invoke("pim_delete", { id }) : mock.pimDelete(id)),
 
   /** Adresses proposées pendant la saisie d'un destinataire. */
   suggestAddresses: (query: string): Promise<Suggestion[]> =>
@@ -318,7 +352,7 @@ export const api = {
    * rendez-vous en cache ; `asAccount` : compte invité qui répond.
    */
   answerEvent: (id: string, answer: InvitationAnswer, send: boolean, when: string, asAccount?: string): Promise<void> =>
-    inTauri ? invoke("answer_event", { id, reply: { answer, send, when, asAccount: asAccount ?? null } }) : desktopOnly(),
+    pimChanged(inTauri ? invoke("answer_event", { id, reply: { answer, send, when, asAccount: asAccount ?? null } }) : desktopOnly()),
 
   /** Messages concernés par des actions en attente du réseau. */
   pendingCount: (): Promise<number> => (inTauri ? invoke("pending_count") : Promise.resolve(0)),
@@ -362,7 +396,7 @@ export const api = {
 
   /** Ouvre une adresse web dans le navigateur du système. */
   /** Mode portable : données à côté de l'exécutable, coffre protégé par un mot de passe maître. */
-  portableStatus: (): Promise<{ portable: boolean; hasVault: boolean; unlocked: boolean }> =>
+  portableStatus: (): Promise<{ portable: boolean; hasVault: boolean; unlocked: boolean; plainCache?: boolean }> =>
     inTauri ? invoke("portable_status") : Promise.resolve({ portable: false, hasVault: false, unlocked: true }),
   portableUnlock: (password: string): Promise<void> => (inTauri ? invoke("portable_unlock", { password }) : Promise.resolve()),
   portableChangePassword: (old: string, next: string): Promise<void> =>
@@ -450,4 +484,6 @@ export interface BackupInfo {
   created: number;
   accounts: { name: string; email: string }[];
   localItems: number;
+  /** Règles de tri reprises (audit S16). */
+  rules?: number;
 }

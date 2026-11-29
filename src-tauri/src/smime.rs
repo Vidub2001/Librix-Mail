@@ -26,6 +26,7 @@
 //!   réseau à chaque vérification et avant d'écrire chiffré. Seule l'autorité
 //!   apprend qu'on utilise ses certificats, jamais lesquels.
 
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, RwLock};
 
@@ -76,8 +77,11 @@ pub(crate) fn set_dir(dir: PathBuf) {
     // Listes des autorités des correspondants : rafraîchies au démarrage (lot G2c), lues
     // hors du chemin du démarrage.
     std::thread::spawn(|| {
+        // Correspondants vérifiés seulement (audit S18) : les adresses du certificat d'un
+        // inconnu ne sont jamais demandées.
         let urls: Vec<String> = read_correspondents()
             .values()
+            .filter(|c| c.verified)
             .filter_map(|c| mail_core::compose::base64_decode(&c.certificate).ok())
             .flat_map(|der| librix_smime::cert_crl_urls(&der))
             .collect();
@@ -95,10 +99,18 @@ fn revocations_dir() -> Option<PathBuf> {
     DIR.get().map(|d| d.join("revocations"))
 }
 
-/// Fichier de la liste téléchargée à `url`.
+/// Fichier de la liste téléchargée à `url`, nommé par l'empreinte SHA-256 de
+/// l'adresse : deux adresses ne partagent jamais un fichier (audit S18 ; avant,
+/// `crl-x.com` et `crl.x.com` donnaient le même nom).
 fn revocation_file(url: &str) -> Option<PathBuf> {
-    let name: String = url.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' }).take(150).collect();
-    revocations_dir().map(|d| d.join(format!("{name}.crl")))
+    revocations_dir().map(|d| d.join(format!("{}.crl", revocation_name(url))))
+}
+
+fn revocation_name(url: &str) -> String {
+    crate::crypto::sha256(url.as_bytes()).iter().fold(String::with_capacity(64), |mut s, b| {
+        let _ = write!(s, "{b:02x}");
+        s
+    })
 }
 
 /// Les listes de certificats révoqués gardées sur cet ordinateur.
@@ -192,6 +204,27 @@ fn download_revocations(url: &str) -> Result<(), String> {
     let temporary = file.with_extension("tmp");
     std::fs::write(&temporary, &response.body).map_err(|e| e.to_string())?;
     std::fs::rename(&temporary, &file).map_err(|e| e.to_string())
+}
+
+/// Écrit un fichier lisible par l'utilisateur seul (`0600` sous Unix), comme
+/// `accounts.json` : il nomme des correspondants (audit S14).
+fn write_private(file: &Path, data: &[u8]) -> Result<(), String> {
+    use std::io::Write as _;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(0o600);
+    }
+    let mut out = options.open(file).map_err(|e| e.to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        // Fichier déjà là, écrit par une version précédente : droits resserrés.
+        std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o600)).map_err(|e| e.to_string())?;
+    }
+    out.write_all(data).map_err(|e| e.to_string())
 }
 
 /// Dossier des autorités ajoutées par l'utilisateur, s'il est connu.
@@ -392,16 +425,21 @@ pub(crate) fn announced(header: &[u8]) -> bool {
     text.contains("multipart/signed") || text.contains("pkcs7-mime")
 }
 
-/// Message tel qu'il s'affiche : pour un message signé « opaque », ses
-/// en-têtes, sans ceux qui décrivent la partie `pkcs7-mime`, suivis du
-/// contenu que la signature porte ; `None` pour tout autre message.
-pub(crate) fn opaque_content(raw: &[u8]) -> Option<Vec<u8>> {
+/// Message tel qu'il s'affiche quand une signature S/MIME le couvre en entier :
+/// ses en-têtes, sans ceux qui décrivent la partie signée, suivis du contenu
+/// même que la signature couvre — celui que porte la signature (« opaque »),
+/// ou la partie découpée par `signed_parts` pour une signature détachée (audit
+/// S19 : le texte affiché vient des octets vérifiés, jamais d'un second
+/// découpage du message). `None` pour tout autre message.
+pub(crate) fn signed_content(raw: &[u8]) -> Option<Vec<u8>> {
     let parts = librix_smime::signed_parts(raw)?;
-    if parts.kind != SignedKind::SmimeOpaque || !parts.whole {
+    if !parts.whole {
         return None;
     }
-    let inner = librix_smime::ber::signed_content(&parts.signature)?;
-    Some(with_content(raw, &inner))
+    match parts.kind {
+        SignedKind::SmimeOpaque => Some(with_content(raw, &librix_smime::ber::signed_content(&parts.signature)?)),
+        SignedKind::SmimeDetached => Some(with_content(raw, &parts.content)),
+    }
 }
 
 /// Le message `raw` avec `inner` pour contenu : ses en-têtes, sans ceux qui
@@ -493,10 +531,9 @@ pub(crate) fn decrypt(accounts: &[AccountConfig], account_id: &str, raw: &[u8]) 
         }
     }
     if !tried {
-        return Err(tr!(
-            "Ce message est chiffré : importez votre certificat (fichier .p12) dans Paramètres, sur la fiche du compte, pour le lire."
-        )
-        .into());
+        return Err(
+            tr!("Ce message est chiffré : importez votre certificat (fichier .p12) dans Paramètres › Sécurité pour le lire.").into()
+        );
     }
     Err(decrypt_reason(failure.unwrap_or(librix_smime::DecryptError::Failed)))
 }
@@ -571,7 +608,7 @@ fn write_stored(account_id: &str, stored: &Stored) -> Result<(), String> {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
     let json = serde_json::to_vec_pretty(stored).map_err(|e| e.to_string())?;
-    std::fs::write(&file, json).map_err(|e| e.to_string())
+    write_private(&file, &json)
 }
 
 /// Entrée du trousseau qui garde la clé privée d'un compte.
@@ -780,7 +817,7 @@ fn write_correspondents(all: &Correspondents) -> Result<(), String> {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
     let json = serde_json::to_vec_pretty(all).map_err(|e| e.to_string())?;
-    std::fs::write(&file, json).map_err(|e| e.to_string())
+    write_private(&file, &json)
 }
 
 /// Adresse seule, en minuscules (`Nom <a@b.fr>` → `a@b.fr`).
@@ -957,6 +994,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn s18_fichier_de_liste_par_empreinte_de_l_adresse() {
+        let a = revocation_name("http://crl-x.com/a.crl");
+        let b = revocation_name("http://crl.x.com/a.crl");
+        assert_ne!(a, b, "deux adresses, deux fichiers");
+        assert_eq!(a.len(), 64);
+        assert!(a.chars().all(|c| c.is_ascii_hexdigit()));
+    }
+
+    #[test]
     fn s4_certificat_illisible_distingue_de_l_absence() {
         let stored = || Stored { certificates: vec!["MIIB".into()], sign_by_default: true };
         let ready = signer_of("a", Some(&stored()), true).expect("certificat lu");
@@ -981,7 +1027,11 @@ mod tests {
         assert!(matches!(s.why, Some("unknownIssuer" | "noAuthorities")), "{:?}", s.why);
         assert_eq!(s.addresses, ["alice@smime.example"]);
         assert!(s.whole);
-        assert_eq!(opaque_content(DETACHED), None, "contenu lisible tel quel");
+        // Audit S19 : le texte affiché est la partie vérifiée, sans la signature.
+        let shown = String::from_utf8(signed_content(DETACHED).expect("partie signée")).expect("ASCII");
+        assert!(shown.contains("Hello Bob"), "{shown}");
+        assert!(!shown.contains("multipart/signed"), "{shown}");
+        assert!(!shown.contains("pkcs7-signature"), "{shown}");
         let changed: Vec<u8> = String::from_utf8_lossy(DETACHED).replace("Hello Bob", "Hello Eve").into_bytes();
         assert_eq!(check(&changed, NOW).expect("message signé").verdict, "changed");
     }
@@ -1018,7 +1068,7 @@ mod tests {
     #[test]
     fn signature_opaque_affichee_par_son_contenu() {
         assert_eq!(check(OPAQUE, NOW).expect("message signé").addresses, ["alice@smime.example"]);
-        let shown = String::from_utf8(opaque_content(OPAQUE).expect("contenu de la signature")).expect("ASCII");
+        let shown = String::from_utf8(signed_content(OPAQUE).expect("contenu de la signature")).expect("ASCII");
         assert!(
             shown.starts_with("To: bob@smime.example\r\nFrom: alice@smime.example\r\nSubject: Opaque minutes\r\nMIME-Version: 1.0\r\n"),
             "en-têtes du message gardés : {shown}"
@@ -1045,6 +1095,6 @@ mod tests {
         assert!(is_signature_part("Application/PKCS7-Signature; name=smime.p7s"));
         assert!(is_signature_part("application/x-pkcs7-signature"));
         assert!(!is_signature_part("application/pdf"));
-        assert_eq!(opaque_content(b"Content-Type: text/plain\r\n\r\nx"), None);
+        assert_eq!(signed_content(b"Content-Type: text/plain\r\n\r\nx"), None);
     }
 }

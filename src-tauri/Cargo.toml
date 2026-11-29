@@ -1,6 +1,6 @@
 [package]
 name = "librixmail"
-version = "0.4.2"
+version = "0.5.0"
 description = "Client mail multi-comptes IMAP, avec agenda et contacts"
 edition = "2021"
 # Version minimale de Rust : celle qu'exige mail-parser 1.0.
@@ -66,6 +66,10 @@ keyring = { version = "3", features = ["sync-secret-service", "crypto-rust"] }
 # libayatana-appindicator, déclarée obsolète (lot S3) : même version que celle
 # de Tauri, dont l'option `ksni` est alors retenue (tray-icon 0.25 et plus).
 tray-icon = { version = "0.25", default-features = false, features = ["ksni"] }
+# Icône de la zone de notification servie directement (lot TR), pour s'y
+# passer de nom D-Bus dans le Flatpak et le Snap : même version et même
+# moteur (async-io) que dans tray-icon, plus l'interface bloquante.
+ksni = { version = "0.3", default-features = false, features = ["async-io", "blocking"] }
 # Notifications (org.freedesktop.Notifications) et ouverture des fichiers par
 # le portail du bureau dans Flatpak et Snap (lot PK1) : même version que celle
 # de ksni, déjà dans l'application.

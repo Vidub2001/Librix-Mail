@@ -5,7 +5,7 @@ import { Button, Checkbox, Popover, PopoverSurface, PopoverTrigger } from "@flue
 import { Add20Regular, ArrowClockwise20Regular, ChevronLeft20Regular, ChevronRight20Regular } from "@fluentui/react-icons";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api";
-import { addDays, atMinute, minuteOfDay, occurrences, weekNumber, weekStart, type Occurrence } from "../calendar";
+import { addDays, atMinute, busyDays as busyDaysIn, minuteOfDay, occurrences, weekNumber, weekStart, type Occurrence } from "../calendar";
 import type { Account, CalEvent, PimCollection } from "../types";
 import { EventDialog, type EventDraft } from "./EventDialog";
 import { EventSheet } from "./EventSheet";
@@ -15,6 +15,16 @@ import { MiniMonths } from "./MiniMonths";
 import { colorName } from "../colors";
 import { locale, t } from "../i18n";
 import { LibrixSpinner } from "./LibrixSpinner";
+import { TasksPanel } from "./TasksPanel";
+import { holdsEvents } from "../tasks";
+import {
+  PALETTE,
+  calendarColor,
+  defaultColors,
+  loadCalendarPrefs,
+  saveCalendarPrefs,
+  type CalendarPrefs,
+} from "../calendar-prefs";
 
 interface Props {
   accounts: Account[];
@@ -22,17 +32,14 @@ interface Props {
   version: number;
   syncing: boolean;
   onSync: () => void;
+  /** Jour à afficher à l'ouverture (clic dans la colonne Agenda, lot AG) ; sinon aujourd'hui. */
+  startDay?: number;
 }
 
-type Mode = "week" | "month" | "year";
 
 /** Hauteur d'une heure selon l'échelle : chaque case reste assez haute pour être visée. */
 const hourHeight = (scale: number) => (scale >= 30 ? 48 : scale === 15 ? 80 : 108);
 const DAY_MS = 86_400_000;
-const PALETTE = [
-  "#1e88e5", "#0f6cbd", "#00838f", "#2e7d32", "#7cb342", "#f9a825",
-  "#ef6c00", "#c62828", "#ad1457", "#6a1b9a", "#4e342e", "#6b7280",
-];
 
 const dayName = new Intl.DateTimeFormat(locale(), { weekday: "long" });
 const monthName = new Intl.DateTimeFormat(locale(), { month: "long" });
@@ -47,32 +54,6 @@ const WEEKDAY_NAMES = (() => {
 })();
 /** Noms des jours dans l'ordre de la semaine choisie. */
 const weekdays = (first: number) => Array.from({ length: 7 }, (_, i) => WEEKDAY_NAMES[(first + i) % 7]);
-
-// ------------------------------------------------------------------ réglages d'affichage
-
-const PREFS_KEY = "librix.calendars";
-
-interface Prefs {
-  hidden: string[];
-  colors: Record<string, string>;
-  mode: Mode;
-}
-
-function loadPrefs(): Prefs {
-  try {
-    return { hidden: [], colors: {}, mode: "week", ...(JSON.parse(localStorage.getItem(PREFS_KEY) ?? "{}") as Partial<Prefs>) };
-  } catch {
-    return { hidden: [], colors: {}, mode: "week" };
-  }
-}
-
-function savePrefs(p: Prefs) {
-  try {
-    localStorage.setItem(PREFS_KEY, JSON.stringify(p));
-  } catch {
-    // stockage indisponible : réglage valable pour cette session
-  }
-}
 
 // ------------------------------------------------------------------ outils
 
@@ -115,7 +96,7 @@ function layout(items: Occurrence[]): { o: Occurrence; col: number; cols: number
 
 // ------------------------------------------------------------------ vue
 
-export function CalendarView({ accounts, notify, version, syncing, onSync }: Props) {
+export function CalendarView({ accounts, notify, version, syncing, onSync, startDay }: Props) {
   // Formats, premier jour, échelle, numéros de semaine (Paramètres › Agenda).
   const general = useGeneral();
   const firstDay = general.weekStart;
@@ -123,8 +104,8 @@ export function CalendarView({ accounts, notify, version, syncing, onSync }: Pro
   const HOUR_PX = hourHeight(scale);
   const WEEKDAYS = weekdays(firstDay);
   const weekNo = (t: number) => weekNumber(t, firstDay, general.firstWeek);
-  const [prefs, setPrefs] = useState<Prefs>(loadPrefs);
-  const [cursor, setCursor] = useState(() => startOfDay(Date.now()));
+  const [prefs, setPrefs] = useState<CalendarPrefs>(loadCalendarPrefs);
+  const [cursor, setCursor] = useState(() => startOfDay(startDay ?? Date.now()));
   const [events, setEvents] = useState<CalEvent[] | null>(null);
   const [calendars, setCalendars] = useState<PimCollection[]>([]);
   const [dialog, setDialog] = useState<EventDraft | null>(null);
@@ -139,10 +120,10 @@ export function CalendarView({ accounts, notify, version, syncing, onSync }: Pro
   // Créneau en cours de sélection à la souris (vue semaine), en minutes depuis minuit.
   const [drag, setDrag] = useState<{ day: number; anchor: number; from: number; to: number } | null>(null);
 
-  const updatePrefs = (patch: Partial<Prefs>) =>
+  const updatePrefs = (patch: Partial<CalendarPrefs>) =>
     setPrefs((p) => {
       const next = { ...p, ...patch };
-      savePrefs(next);
+      saveCalendarPrefs(next);
       return next;
     });
 
@@ -152,7 +133,8 @@ export function CalendarView({ accounts, notify, version, syncing, onSync }: Pro
     // second refus), mais plus affichées, comme dans Thunderbird (lot H1b).
     const emails = accounts.map((a) => a.email);
     setEvents(list.filter((e) => !allDeclined(e, emails)));
-    setCalendars(collections.filter((c) => c.kind === "calendar"));
+    // Listes de tâches seules (lot TA) : pas proposées pour les rendez-vous.
+    setCalendars(collections.filter((c) => c.kind === "calendar" && holdsEvents(c)));
   };
 
   useEffect(() => {
@@ -172,36 +154,9 @@ export function CalendarView({ accounts, notify, version, syncing, onSync }: Pro
   }, [mode, events === null, HOUR_PX]);
 
   const accountName = (id: string) => (id === "local" ? t("Sur cet ordinateur") : (accounts.find((a) => a.id === id)?.name ?? id));
-  /**
-   * Couleur par défaut de chaque agenda : celle du serveur si aucun autre agenda
-   * ne l'a déjà, sinon la première couleur libre de la palette (deux comptes
-   * Mailo renvoient la même). Les couleurs choisies à la main restent prioritaires.
-   */
-  const defaults = useMemo(() => {
-    const rank = (id: string) => (id === "local" ? Number.MAX_SAFE_INTEGER : accounts.findIndex((a) => a.id === id));
-    const ordered = calendars
-      .map((c, i) => ({ c, i }))
-      .sort((x, y) => rank(x.c.account) - rank(y.c.account) || x.i - y.i)
-      .map((x) => x.c);
-    const norm = (color: string) => color.trim().toLowerCase();
-    const used = new Set(Object.values(prefs.colors).map(norm));
-    const out: Record<string, string> = {};
-    for (const c of ordered) {
-      if (prefs.colors[c.url]) continue;
-      let color = c.color && /^#[0-9a-f]{6}$/i.test(c.color) ? c.color : "";
-      if (!color || used.has(norm(color))) {
-        color =
-          PALETTE.find((p) => !used.has(norm(p)) && p !== "#6b7280") ??
-          PALETTE[Object.keys(out).length % PALETTE.length];
-      }
-      used.add(norm(color));
-      out[c.url] = color;
-    }
-    return out;
-  }, [calendars, accounts, prefs.colors]);
+  const defaults = useMemo(() => defaultColors(calendars, accounts, prefs.colors), [calendars, accounts, prefs.colors]);
 
-  const colorFor = (url: string, account: string) =>
-    prefs.colors[url] || defaults[url] || accounts.find((a) => a.id === account)?.color || "#1e88e5";
+  const colorFor = (url: string, account: string) => calendarColor(url, account, prefs.colors, defaults, accounts);
   const colorOf = (o: Occurrence) => colorFor(o.event.calendar, o.event.source);
 
   // Période affichée.
@@ -233,13 +188,9 @@ export function CalendarView({ accounts, notify, version, syncing, onSync }: Pro
   const miniFirst = addMonths(firstOfMonth(now), miniOffset);
   const miniMonths = [0, 1, 2].map((i) => addMonths(miniFirst, i));
   const busyDays = useMemo(() => {
-    const set = new Set<string>();
     const start = weekStart(miniFirst, firstDay);
     const end = addDays(weekStart(addMonths(miniFirst, 3), firstDay), 7);
-    for (const o of occurrences((events ?? []).filter((e) => !hidden.has(e.calendar)), start, end)) {
-      for (let d = startOfDay(o.start); d < o.end; d = addDays(d, 1)) set.add(new Date(d).toDateString());
-    }
-    return set;
+    return busyDaysIn(occurrences((events ?? []).filter((e) => !hidden.has(e.calendar)), start, end), start, end);
   }, [events, hidden, miniFirst, firstDay]);
 
   const move = (n: number) => {
@@ -362,6 +313,7 @@ export function CalendarView({ accounts, notify, version, syncing, onSync }: Pro
           })}
         </div>
       ))}
+      <TasksPanel accounts={accounts} version={version} notify={notify} />
     </aside>
   );
 

@@ -32,6 +32,9 @@ pub enum SearchKey {
     Text(&'static str, String),
     /// Mot-clé suivi d'une date IMAP (`16-Nov-2026`) : `BEFORE`, `SINCE`.
     Date(&'static str, String),
+    /// `KEYWORD <mot-clé>` : messages qui portent ce mot-clé (étiquette).
+    /// Seuls les caractères permis dans un mot-clé (`atom-char`) passent.
+    Keyword(String),
     /// `NOT <critère>`.
     Not(Box<SearchKey>),
     /// `OR <critère> <critère>`.
@@ -45,7 +48,7 @@ impl SearchKey {
             Self::Text(_, value) => needs_literal(value),
             Self::Not(k) => k.needs_utf8(),
             Self::Or(a, b) => a.needs_utf8() || b.needs_utf8(),
-            Self::Flag(_) | Self::Date(..) => false,
+            Self::Flag(_) | Self::Date(..) | Self::Keyword(_) => false,
         }
     }
 
@@ -57,6 +60,11 @@ impl SearchKey {
             Self::Flag(name) => line.push_str(&atom(name)),
             Self::Date(name, date) => {
                 let _ = write!(line, "{} {}", atom(name), atom(date));
+            }
+            Self::Keyword(word) => {
+                let keyword: String =
+                    word.chars().filter(|c| c.is_ascii_graphic() && !matches!(c, '(' | ')' | '{' | '%' | '*' | '"' | '\\' | ']')).collect();
+                let _ = write!(line, "KEYWORD {keyword}");
             }
             Self::Text(name, value) => {
                 let _ = write!(line, "{} ", atom(name));
@@ -157,6 +165,39 @@ pub struct SelectInfo {
     pub highest_modseq: Option<u64>,
     /// `NOMODSEQ` : le dossier ne gère pas les numéros de modification.
     pub no_modseq: bool,
+    /// `PERMANENTFLAGS` : drapeaux que le serveur garde d'une session à
+    /// l'autre (`\*` : tout mot-clé nouveau) ; `None` s'il ne l'annonce pas,
+    /// et tous sont alors gardés (RFC 3501 § 7.1).
+    pub permanent_flags: Option<Vec<String>>,
+}
+
+impl SelectInfo {
+    /// Le serveur garde-t-il `flag` sur ce dossier ? Un drapeau système
+    /// (`\Seen`…) l'est toujours ; un mot-clé, s'il est annoncé ou si le
+    /// dossier accepte les mots-clés nouveaux (`\*`).
+    #[must_use]
+    pub fn keeps(&self, flag: &str) -> bool {
+        keeps_flag(self.permanent_flags.as_deref(), flag)
+    }
+}
+
+fn keeps_flag(permanent: Option<&[String]>, flag: &str) -> bool {
+    match permanent {
+        _ if flag.starts_with('\\') => true,
+        None => true,
+        Some(list) => list.iter().any(|f| f == "\\*" || f.eq_ignore_ascii_case(flag)),
+    }
+}
+
+/// Liste de `[PERMANENTFLAGS (\Seen \*)]`, ou `None` pour un autre code.
+fn permanent_flags(code: Option<&str>) -> Option<Vec<String>> {
+    let code = code?.trim();
+    let (name, rest) = code.split_once(char::is_whitespace)?;
+    if !name.eq_ignore_ascii_case("PERMANENTFLAGS") {
+        return None;
+    }
+    let inner = rest.trim().strip_prefix('(')?.strip_suffix(')')?;
+    Some(inner.split_whitespace().map(str::to_string).collect())
 }
 
 /// Ensemble d'UID reçu du serveur (`1:5,9`), gardé sous forme d'intervalles :
@@ -414,6 +455,8 @@ pub struct Client<S> {
     selected: Option<String>,
     /// `UIDVALIDITY` du dossier sélectionné, tel que `SELECT` l'a annoncé.
     selected_validity: Option<u32>,
+    /// `PERMANENTFLAGS` du dossier sélectionné (voir [`SelectInfo::permanent_flags`]).
+    selected_permanent: Option<Vec<String>>,
     /// Extensions activées par `ENABLE` (en majuscules).
     enabled: Vec<String>,
     /// `ENABLE` déjà tenté (une seule fois par session).
@@ -470,6 +513,7 @@ impl<S: Read + Write> Client<S> {
             capabilities: Vec::new(),
             selected: None,
             selected_validity: None,
+            selected_permanent: None,
             enabled: Vec::new(),
             enable_tried: false,
             has_selected: false,
@@ -584,6 +628,13 @@ impl<S: Read + Write> Client<S> {
     #[must_use]
     pub fn selected_uid_validity(&self) -> Option<u32> {
         self.selected_validity
+    }
+
+    /// Le serveur garde-t-il `flag` sur le dossier sélectionné
+    /// ([`SelectInfo::keeps`]) ? Vrai sans dossier sélectionné.
+    #[must_use]
+    pub fn keeps_flag(&self, flag: &str) -> bool {
+        keeps_flag(self.selected_permanent.as_deref(), flag)
     }
 
     /// Alertes du serveur (`[ALERT]`) reçues depuis le dernier relevé : quota
@@ -889,6 +940,7 @@ impl<S: Read + Write> Client<S> {
         if self.selected.as_deref() == Some(from) {
             self.selected = None;
             self.selected_validity = None;
+            self.selected_permanent = None;
         }
         Ok(())
     }
@@ -1001,6 +1053,7 @@ impl<S: Read + Write> Client<S> {
     pub fn select(&mut self, mailbox: &str) -> Result<SelectInfo> {
         self.selected = None;
         self.selected_validity = None;
+        self.selected_permanent = None;
         let out = self.run(&format!("SELECT {}", quote(mailbox)))?;
         let mut info = SelectInfo::default();
         for r in &out.data {
@@ -1021,6 +1074,9 @@ impl<S: Read + Write> Client<S> {
                     if code.as_deref().is_some_and(|c| c.trim().eq_ignore_ascii_case("NOMODSEQ")) {
                         info.no_modseq = true;
                     }
+                    if let Some(flags) = permanent_flags(code.as_deref()) {
+                        info.permanent_flags = Some(flags);
+                    }
                 }
                 _ => {}
             }
@@ -1028,6 +1084,7 @@ impl<S: Read + Write> Client<S> {
         info.read_only = out.code.as_deref().is_some_and(|c| c.eq_ignore_ascii_case("READ-ONLY"));
         self.selected = Some(mailbox.to_string());
         self.selected_validity = info.uid_validity;
+        self.selected_permanent.clone_from(&info.permanent_flags);
         self.has_selected = true;
         Ok(info)
     }
@@ -1446,6 +1503,10 @@ mod tests {
         let (mut c, sent) = scripted("* SEARCH\r\nF0001 OK done\r\n");
         c.uid_search_keys(&[SearchKey::Date("BEFORE", "1-Nov-2026\r\nX LOGOUT".into())]).unwrap();
         assert_eq!(String::from_utf8_lossy(&sent.borrow()), "F0001 UID SEARCH BEFORE 1-Nov-2026XLOGOUT\r\n");
+        // Lot ET : mot-clé, sans espace ni fin de ligne qui ouvrirait une autre commande.
+        let (mut c, sent) = scripted("* SEARCH 3\r\nF0001 OK done\r\n");
+        assert_eq!(c.uid_search_keys(&[SearchKey::Keyword("$label1) \r\nX LOGOUT".into())]).unwrap(), vec![3]);
+        assert_eq!(String::from_utf8_lossy(&sent.borrow()), "F0001 UID SEARCH KEYWORD $label1XLOGOUT\r\n");
         let (mut c, sent) = scripted("* SEARCH\r\nF0001 OK done\r\n");
         c.uid_search_keys(&[]).unwrap();
         assert_eq!(String::from_utf8_lossy(&sent.borrow()), "F0001 UID SEARCH ALL\r\n");
@@ -1516,6 +1577,29 @@ mod tests {
         let info = c.select("Archives").unwrap();
         assert_eq!(info.highest_modseq, None);
         assert!(info.no_modseq);
+    }
+
+    #[test]
+    fn b9_mots_cles_gardes_par_le_serveur() {
+        // Sans PERMANENTFLAGS : tout est gardé (RFC 3501 § 7.1).
+        let (mut c, _) = scripted("* 0 EXISTS\r\nF0001 OK done\r\n");
+        let info = c.select("INBOX").unwrap();
+        assert_eq!(info.permanent_flags, None);
+        assert!(info.keeps("$label1") && c.keeps_flag("$label1"));
+        // Mots-clés nouveaux acceptés.
+        let (mut c, _) = scripted("* OK [PERMANENTFLAGS (\\Seen \\Flagged \\*)] ok\r\nF0001 OK done\r\n");
+        c.select("INBOX").unwrap();
+        assert!(c.keeps_flag("$librix-later-1"));
+        // Mots-clés refusés, sauf ceux annoncés ; drapeaux système toujours gardés.
+        let (mut c, _) = scripted("* OK [PERMANENTFLAGS (\\Seen \\Deleted $Label1)] ok\r\nF0001 OK done\r\n");
+        let info = c.select("INBOX").unwrap();
+        assert_eq!(info.permanent_flags.as_deref(), Some(&["\\Seen".to_string(), "\\Deleted".into(), "$Label1".into()][..]));
+        assert!(c.keeps_flag("$label1"), "casse ignorée");
+        assert!(!c.keeps_flag("$librix-later-1") && !c.keeps_flag("$MDNSent"));
+        assert!(c.keeps_flag("\\Seen") && c.keeps_flag("\\Answered"));
+        assert_eq!(permanent_flags(Some("PERMANENTFLAGS ()")), Some(Vec::new()));
+        assert_eq!(permanent_flags(Some("UIDNEXT 4")), None);
+        assert_eq!(permanent_flags(Some("PERMANENTFLAGS")), None);
     }
 
     #[test]

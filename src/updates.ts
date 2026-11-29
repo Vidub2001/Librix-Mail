@@ -61,6 +61,30 @@ export function skipVersion(version: string) {
 }
 
 /**
+ * Vérifications planifiées : un premier essai peu après le démarrage, puis
+ * toutes les heures (une journée écoulée, application jamais fermée). Rend
+ * de quoi les arrêter ; une réponse arrivée après l'arrêt est ignorée.
+ */
+export function watchUpdates(onFound: (found: NewVersion) => void, check: () => Promise<NewVersion | null>): () => void {
+  let alive = true;
+  const run = async () => {
+    try {
+      const result = await checkOnce(Date.now(), check);
+      if (alive && result) onFound(result);
+    } catch {
+      // hors ligne, ou GitHub indisponible : nouvel essai à l'heure suivante
+    }
+  };
+  const first = setTimeout(run, FIRST_DELAY_MS);
+  const timer = setInterval(run, TICK_MS);
+  return () => {
+    alive = false;
+    clearTimeout(first);
+    clearInterval(timer);
+  };
+}
+
+/**
  * Version plus récente à proposer (null : rien), `later` pour fermer, et
  * `skip` pour ne plus signaler celle-ci.
  */
@@ -72,22 +96,7 @@ export function useUpdateCheck(): { found: NewVersion | null; later: () => void;
       setFound(null);
       return;
     }
-    let alive = true;
-    const run = async () => {
-      try {
-        const result = await checkOnce(Date.now(), api.checkUpdate);
-        if (alive && result) setFound(result);
-      } catch {
-        // hors ligne, ou GitHub indisponible : nouvel essai à l'heure suivante
-      }
-    };
-    const first = window.setTimeout(run, FIRST_DELAY_MS);
-    const timer = window.setInterval(run, TICK_MS);
-    return () => {
-      alive = false;
-      window.clearTimeout(first);
-      window.clearInterval(timer);
-    };
+    return watchUpdates(setFound, api.checkUpdate);
   }, [checkUpdates]);
   return {
     found,

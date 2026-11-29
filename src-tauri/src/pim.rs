@@ -12,12 +12,14 @@ use serde::{Deserialize, Serialize};
 use crate::cache::{Cache, CollectedAddress, PimCollection, PimItem};
 use crate::config::{AccountConfig, AuthMethod};
 use crate::dav::{self, Auth, Kind, Scope};
-use crate::pimfmt::{self, Contact, Event};
+use crate::pimfmt::{self, Contact, Event, Task};
 use crate::router::{lock_cache, AccountError};
 
 pub(crate) const LOCAL: &str = "local";
 pub(crate) const LOCAL_BOOK: &str = "local:contacts";
 pub(crate) const LOCAL_CALENDAR: &str = "local:calendar";
+/// Type des éléments de tâches dans le cache (lot TA), rangés dans les agendas.
+pub(crate) const TASKS: &str = "tasks";
 
 #[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -25,6 +27,8 @@ pub(crate) struct SyncReport {
     pub contacts: u32,
     pub events: u32,
     pub errors: Vec<AccountError>,
+    /// Sites d'agenda à faire accepter par l'utilisateur (audit S17).
+    pub questions: Vec<SiteQuestion>,
 }
 
 /// Adresse proposée en saisissant un destinataire.
@@ -97,13 +101,47 @@ fn auth_for(c: &AccountConfig) -> Result<Option<Auth>, String> {
     if c.imap.password.is_empty() {
         return Ok(None);
     }
-    // Le mot de passe ne va qu'aux serveurs du compte : domaine de l'adresse,
-    // adresses saisies dans les réglages ou fournisseur connu.
-    let hints = [start_hint(c, Kind::Calendar).0, start_hint(c, Kind::Contacts).0];
-    let mut trusted: Vec<&str> = hints.iter().map(String::as_str).filter(|h| *h != "-").collect();
-    trusted.push(c.email.as_str());
-    let scope = Scope::new(&trusted);
+    let scope = Scope::new(&password_sites(c).iter().map(String::as_str).collect::<Vec<_>>());
     Ok(Some(Auth::Basic { user: c.imap.username.trim().to_string(), password: c.imap.password.clone(), scope }))
+}
+
+/// Où le mot de passe IMAP peut partir pour l'agenda et les contacts (audit
+/// S17) : le site du serveur IMAP, les adresses saisies dans la fiche du
+/// compte, le fournisseur connu s'il est aussi celui de la messagerie, et le
+/// site accepté par l'utilisateur. Le domaine de l'adresse n'en fait partie
+/// que s'il est celui du serveur IMAP : son site web peut être ailleurs.
+fn password_sites(c: &AccountConfig) -> Vec<String> {
+    let mut sites = vec![c.imap.host.trim().to_string()];
+    for given in [c.dav_url.trim(), c.card_url.trim()] {
+        if !given.is_empty() && given != "-" {
+            sites.push(given.replace("{email}", c.email.trim()));
+        }
+    }
+    let host = c.imap.host.trim().to_ascii_lowercase();
+    for kind in [Kind::Calendar, Kind::Contacts] {
+        if let Some(url) =
+            known_provider(c, kind).filter(|url| crate::http::split_url(url).is_ok_and(|(_, h, _, _)| dav::same_site(&h, &host)))
+        {
+            sites.push(url);
+        }
+    }
+    let domain = c.email.trim().rsplit('@').next().unwrap_or("");
+    if dav::same_site(domain, &host) {
+        sites.push(domain.to_string());
+    }
+    if let Some(accepted) = c.dav_site.strip_prefix('+').filter(|s| !s.trim().is_empty()) {
+        sites.push(accepted.trim().to_string());
+    }
+    sites
+}
+
+/// Demande de confiance (audit S17) : la recherche automatique de l'agenda a
+/// trouvé un site hors de ceux du compte, qui demande le mot de passe.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct SiteQuestion {
+    pub account_id: String,
+    pub site: String,
 }
 
 /// Adresse Google du compte (identifiant IMAP, sinon adresse d'envoi).
@@ -145,7 +183,21 @@ fn required_remote(c: &AccountConfig) -> Result<Remote, String> {
 
 fn delete_remote(remote: &Remote, item: &PimItem) -> Result<(), String> {
     match remote {
-        Remote::Dav(auth) => dav::delete(&item.url, auth, &item.etag),
+        Remote::Dav(auth) => {
+            if dav::delete_checked(&item.url, auth, &item.etag)? {
+                return Ok(());
+            }
+            // Version refusée (412) : comme à l'enregistrement, mailo peut
+            // garder une autre version que celle rendue. Inchangé depuis la
+            // version en cache (même texte, fins de ligne mises à part),
+            // l'élément est supprimé sur la version du serveur.
+            let (server_etag, server_body) = dav::reread(&item.url, auth)?;
+            let lines = |text: &str| text.lines().map(str::trim_end).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n");
+            if lines(&server_body) != lines(&item.raw) {
+                return Err(tr!("Modifié ailleurs entre-temps : synchronisez puis recommencez.").into());
+            }
+            dav::delete(&item.url, auth, &server_etag)
+        }
         Remote::O365(token) => crate::o365::delete(token, &item.url, &item.etag),
     }
 }
@@ -209,14 +261,49 @@ pub(crate) fn forget_account(cache: &Arc<Mutex<Cache>>, account: &str) -> Result
     Ok(())
 }
 
+/// Carnets, agendas et tâches d'un compte qui n'est plus configuré (retiré
+/// par une version précédente, ou dont le ménage a échoué) : oubliés à la
+/// synchronisation suivante. Ils restaient affichés sous l'identifiant du
+/// compte (`imap…`), et ses agendas étaient proposés pour les tâches.
+fn forget_unknown_accounts(cache: &Arc<Mutex<Cache>>, configs: &[AccountConfig]) {
+    // Aucun compte : fichier des comptes illisible, ou version portable pas
+    // encore déverrouillée. Rien n'est oublié (audit B11) : ce ménage ne se
+    // fait qu'avec une liste de comptes lue.
+    if configs.is_empty() {
+        return;
+    }
+    let known: BTreeSet<&str> = configs.iter().map(|c| c.id.as_str()).collect();
+    let collections = match lock_cache(cache).pim_collections() {
+        Ok(list) => list,
+        Err(e) => {
+            crate::diag::report(&e);
+            return;
+        }
+    };
+    let orphans: BTreeSet<String> =
+        collections.into_iter().map(|c| c.account).filter(|a| a != LOCAL && !known.contains(a.as_str())).collect();
+    for account in orphans {
+        if let Err(e) = forget_account(cache, &account) {
+            crate::diag::report(&e);
+        }
+    }
+}
+
 /// Le carnet et l'agenda « Sur cet ordinateur » existent toujours.
 pub(crate) fn ensure_local(cache: &Arc<Mutex<Cache>>) {
     let mut c = lock_cache(cache);
     let existing = c.pim_collections().unwrap_or_default();
     for (kind, url, name) in [("contacts", LOCAL_BOOK, "Sur cet ordinateur"), ("calendar", LOCAL_CALENDAR, "Sur cet ordinateur")] {
         if !existing.iter().any(|x| x.url == url) {
-            let col =
-                PimCollection { account: LOCAL.into(), url: url.into(), kind: kind.into(), name: name.into(), color: "#6b7280".into() };
+            let col = PimCollection {
+                account: LOCAL.into(),
+                url: url.into(),
+                kind: kind.into(),
+                name: name.into(),
+                color: "#6b7280".into(),
+                // Agenda local : rendez-vous et tâches (lot TA).
+                components: String::new(),
+            };
             if let Err(e) = c.pim_set_collections(LOCAL, kind, &[col]) {
                 crate::diag::report(&e);
             }
@@ -229,9 +316,18 @@ pub(crate) fn ensure_local(cache: &Arc<Mutex<Cache>>) {
 /// Relit carnets et agendas de tous les comptes compatibles.
 pub(crate) fn sync_all(cache: &Arc<Mutex<Cache>>, configs: &[AccountConfig]) -> SyncReport {
     ensure_local(cache);
+    forget_unknown_accounts(cache, configs);
     let mut report = SyncReport::default();
     for c in configs {
-        match sync_account(cache, c) {
+        dav::take_withheld();
+        let result = sync_account(cache, c);
+        // Pas encore demandé : un site qui veut le mot de passe hors de ceux du compte.
+        if c.dav_site.is_empty() {
+            if let Some(site) = dav::take_withheld().into_iter().next() {
+                report.questions.push(SiteQuestion { account_id: c.id.clone(), site });
+            }
+        }
+        match result {
             Ok((contacts, events)) => {
                 report.contacts += contacts;
                 report.events += events;
@@ -289,7 +385,7 @@ fn sync_kind(cache: &Arc<Mutex<Cache>>, c: &AccountConfig, auth: &Auth, kind: Ki
             .pim_collections()?
             .into_iter()
             .filter(|col| col.account == c.id && col.kind == kind.as_str())
-            .map(|col| dav::Collection { url: col.url, name: col.name, color: col.color, kind })
+            .map(|col| dav::Collection { url: col.url, name: col.name, color: col.color, kind, components: col.components })
             .collect();
         if !known.is_empty() {
             if let Ok(found) = sync_collections(cache, c, auth, kind, &known) {
@@ -314,6 +410,7 @@ fn sync_kind(cache: &Arc<Mutex<Cache>>, c: &AccountConfig, auth: &Auth, kind: Ki
             kind: kind.as_str().into(),
             name: col.name.clone(),
             color: col.color.chars().take(7).collect(),
+            components: col.components.clone(),
         })
         .collect();
     lock_cache(cache).pim_set_collections(&c.id, kind.as_str(), &stored)?;
@@ -342,9 +439,12 @@ fn sync_collections(
     let to = utc_stamp(now() + 2 * 365 * 86_400);
     let mut counts = (0u32, 0u32);
     let mut cached: HashMap<String, PimItem> = HashMap::new();
+    let mut cached_tasks: HashMap<String, PimItem> = HashMap::new();
     for (item_kind, collection, item) in lock_cache(cache).pim_items_of(&c.id)? {
         if item_kind == kind.as_str() {
             cached.insert(format!("{collection}\n{}", item.url), item);
+        } else if kind == Kind::Calendar && item_kind == TASKS {
+            cached_tasks.insert(format!("{collection}\n{}", item.url), item);
         }
     }
     for col in collections {
@@ -353,6 +453,8 @@ fn sync_collections(
             cached.iter().filter_map(|(key, item)| key.strip_prefix(&prefix).map(|url| (url.to_owned(), item.etag.clone()))).collect();
         let fetched = match kind {
             Kind::Contacts => dav::fetch_contacts(&col.url, auth, &known)?,
+            // Liste de tâches seulement : pas de rendez-vous à demander.
+            Kind::Calendar if !dav::accepts(&col.components, "VEVENT") => dav::Fetched::default(),
             Kind::Calendar => dav::fetch_events(&col.url, auth, &from, &to, &known)?,
         };
         let mut rows: Vec<PimItem> = fetched
@@ -391,8 +493,48 @@ fn sync_collections(
             }
         }
         lock_cache(cache).pim_replace_items(&c.id, kind.as_str(), &col.url, &rows)?;
+        if kind == Kind::Calendar && dav::accepts(&col.components, "VTODO") {
+            sync_tasks(cache, c, auth, col, &mut cached_tasks);
+        }
     }
     Ok(counts)
+}
+
+/// Tâches d'un agenda (lot TA). Un serveur qui refuse la demande (agenda
+/// sans tâches malgré tout) n'empêche pas la synchronisation des rendez-vous :
+/// l'erreur est notée dans le journal, les tâches en cache restent.
+fn sync_tasks(cache: &Arc<Mutex<Cache>>, c: &AccountConfig, auth: &Auth, col: &dav::Collection, cached: &mut HashMap<String, PimItem>) {
+    let prefix = format!("{}\n", col.url);
+    let known: HashMap<String, String> =
+        cached.iter().filter_map(|(key, item)| key.strip_prefix(&prefix).map(|url| (url.to_owned(), item.etag.clone()))).collect();
+    let fetched = match dav::fetch_tasks(&col.url, auth, &known) {
+        Ok(fetched) => fetched,
+        Err(e) => {
+            crate::diag::report(&format_args!("tâches de {} : {e}", col.name));
+            return;
+        }
+    };
+    let mut rows: Vec<PimItem> = fetched
+        .changed
+        .into_iter()
+        .filter_map(|item| {
+            let id = item_id(TASKS, &c.id, &item.url);
+            let mut tasks = pimfmt::parse_todos(&item.data);
+            if tasks.is_empty() {
+                return None;
+            }
+            for t in &mut tasks {
+                t.id.clone_from(&id);
+                t.source.clone_from(&c.id);
+                t.calendar.clone_from(&col.url);
+            }
+            Some(PimItem { id, url: item.url, etag: item.etag, raw: item.data, data: json(&tasks) })
+        })
+        .collect();
+    rows.extend(fetched.unchanged.iter().filter_map(|url| cached.remove(&format!("{prefix}{url}"))));
+    if let Err(e) = lock_cache(cache).pim_replace_items(&c.id, TASKS, &col.url, &rows) {
+        crate::diag::report(&e);
+    }
 }
 
 /// Nombre de rendez-vous d'un élément d'agenda (liste JSON d'`Event`).
@@ -419,6 +561,11 @@ pub(crate) fn contacts(cache: &Arc<Mutex<Cache>>) -> Result<Vec<Contact>, String
     let mut list: Vec<Contact> = lock_cache(cache).pim_data("contacts")?.iter().filter_map(|d| serde_json::from_str(d).ok()).collect();
     list.sort_by_key(|c| c.name.to_lowercase());
     Ok(list)
+}
+
+/// Tâches de tous les agendas (lot TA).
+pub(crate) fn tasks(cache: &Arc<Mutex<Cache>>) -> Result<Vec<Task>, String> {
+    Ok(lock_cache(cache).pim_data(TASKS)?.iter().filter_map(|d| serde_json::from_str::<Vec<Task>>(d).ok()).flatten().collect())
 }
 
 pub(crate) fn events(cache: &Arc<Mutex<Cache>>) -> Result<Vec<Event>, String> {
@@ -614,6 +761,17 @@ struct Payload<'a> {
     o365: &'a dyn Fn(Option<&str>) -> Result<crate::json::Json, String>,
 }
 
+/// Identifiant d'un élément en cache : `compte|adresse`, et `compte|todo|adresse`
+/// pour les tâches (audit B13) : un fichier qui porte un rendez-vous et une tâche
+/// (interdit par la RFC 4791, vu sur des serveurs peu stricts) donne deux lignes.
+fn item_id(kind: &str, account: &str, url: &str) -> String {
+    if kind == TASKS {
+        format!("{account}|todo|{url}")
+    } else {
+        format!("{account}|{url}")
+    }
+}
+
 /// Écrit un élément dans `collection` (création ou remplacement), sur le
 /// serveur s'il y a lieu ; retire l'ancienne version si elle change de collection.
 #[expect(clippy::too_many_arguments, reason = "point d'écriture commun aux contacts et aux rendez-vous, sur tous les types de serveurs")]
@@ -640,7 +798,7 @@ fn store(
     let (new_id, url, etag, body) = match &remote {
         None => (format!("{LOCAL}|{uid}"), String::new(), String::new(), (payload.text)(raw_before.as_deref())),
         Some(Remote::Dav(auth)) => {
-            let body = (payload.text)(raw_before.as_deref());
+            let mut body = (payload.text)(raw_before.as_deref());
             let (url, etag) = if let (Some((_, _, item)), true) = (&existing, same_place) {
                 (item.url.clone(), item.etag.clone())
             } else {
@@ -652,8 +810,23 @@ fn store(
             let own = existing.is_none() && uid.ends_with("@librixmail");
             let new_etag = if own {
                 dav::put_own(&url, auth, payload.content_type, &body)?
+            } else if !same_place {
+                dav::put(&url, auth, payload.content_type, &body, &etag, true)?
+            } else if let Some(tag) = dav::put_checked(&url, auth, payload.content_type, &body, &etag)? {
+                tag
             } else {
-                dav::put(&url, auth, payload.content_type, &body, &etag, !same_place)?
+                // Version refusée (412). Certains serveurs (mailo) rendent à
+                // l'enregistrement une version qui n'est pas celle qu'ils
+                // gardent : l'élément est relu, et s'il n'a pas changé depuis
+                // la version en cache, personne ne l'a modifié ailleurs ; il
+                // est réécrit sur la version du serveur. Sinon, le refus reste.
+                let (server_etag, server_body) = dav::reread(&url, auth)?;
+                let unchanged = existing.as_ref().is_some_and(|(_, _, item)| data(&item.id, &server_body) == item.data);
+                if !unchanged {
+                    return Err(tr!("Modifié ailleurs entre-temps : synchronisez puis recommencez.").into());
+                }
+                body = (payload.text)(Some(&server_body));
+                dav::put(&url, auth, payload.content_type, &body, &server_etag, false)?
             };
             // Sans version en réponse, le serveur a modifié l'élément en
             // l'enregistrant (RFC 4791 §5.3.4) : il est relu, sinon la version
@@ -661,13 +834,13 @@ fn store(
             // (relecture du 12 novembre, n° 30). Relecture impossible : la
             // version enregistrée est gardée, sans contrôle au prochain envoi.
             let (new_etag, body) = if new_etag.is_empty() { dav::reread(&url, auth).unwrap_or((new_etag, body)) } else { (new_etag, body) };
-            (format!("{account}|{url}"), url, new_etag, body)
+            (item_id(kind, &account, &url), url, new_etag, body)
         }
         Some(Remote::O365(token)) => {
             let fields = (payload.o365)(if same_place { raw_before.as_deref() } else { None })?;
             let target = existing.as_ref().filter(|_| same_place).map(|(_, _, item)| item);
             let (url, etag, raw) = crate::o365::put(token, kind, collection, target, &fields)?;
-            (format!("{account}|{url}"), url, etag, raw)
+            (item_id(kind, &account, &url), url, etag, raw)
         }
     };
 
@@ -803,6 +976,53 @@ pub(crate) fn save_event(
     event.source = account;
     event.calendar = collection.to_string();
     Ok(event)
+}
+
+/// Enregistre une tâche dans l'agenda `collection` (lot TA) : création ou
+/// modification (titre, échéance, notes, priorité, terminée ou non), le reste
+/// de la tâche d'origine gardé tel quel.
+///
+/// # Errors
+///
+/// Agenda inconnu, compte Outlook.com (tâches non prises en charge), ou
+/// erreur du serveur.
+pub(crate) fn save_task(cache: &Arc<Mutex<Cache>>, configs: &[AccountConfig], mut task: Task, collection: &str) -> Result<Task, String> {
+    if task.uid.is_empty() {
+        task.uid = new_uid();
+    }
+    let account = collection_account(cache, collection)?;
+    let stamp = utc_stamp(now());
+    let template = task.clone();
+    let id = store(
+        cache,
+        configs,
+        TASKS,
+        &task.id,
+        collection,
+        &task.uid,
+        Payload {
+            extension: "ics",
+            content_type: "text/calendar",
+            text: &|before| pimfmt::write_vtodo(&template, before, &stamp),
+            o365: &|_| Err(tr!("Les tâches d'Outlook.com ne sont pas encore prises en charge.").into()),
+        },
+        |id, body| {
+            let mut tasks = pimfmt::parse_todos(body);
+            if tasks.is_empty() {
+                tasks = vec![template.clone()];
+            }
+            for t in &mut tasks {
+                t.id = id.to_string();
+                t.source.clone_from(&account);
+                t.calendar = collection.to_string();
+            }
+            json(&tasks)
+        },
+    )?;
+    task.id = id;
+    task.source = account;
+    task.calendar = collection.to_string();
+    Ok(task)
 }
 
 // ------------------------------------------------------------------ import et export (lot E8b)
@@ -1108,6 +1328,46 @@ mod tests {
     }
 
     #[test]
+    fn ta_agendas_d_un_compte_retire_oublies() {
+        let cache = Arc::new(Mutex::new(Cache::in_memory().unwrap()));
+        let collection = |account: &str, url: &str| crate::cache::PimCollection {
+            account: account.into(),
+            url: url.into(),
+            kind: "calendar".into(),
+            name: "Calendar".into(),
+            color: String::new(),
+            components: String::new(),
+        };
+        {
+            let mut c = lock_cache(&cache);
+            c.pim_set_collections("pro", "calendar", &[collection("pro", "https://d/pro/")]).unwrap();
+            c.pim_set_collections("imap17", "calendar", &[collection("imap17", "https://d/ancien/")]).unwrap();
+            let item = PimItem {
+                id: "imap17|t".into(),
+                url: "https://d/ancien/t.ics".into(),
+                etag: String::new(),
+                raw: String::new(),
+                data: "[]".into(),
+            };
+            c.pim_put(TASKS, "imap17", "https://d/ancien/", &item).unwrap();
+        }
+        ensure_local(&cache);
+        let configs: Vec<AccountConfig> = vec![serde_json::from_value(serde_json::json!({
+            "id": "pro", "name": "Pro", "email": "moi@example.fr", "color": "#000",
+            "imap": { "host": "127.0.0.1", "port": 993, "security": "auto", "auth": "normal", "username": "moi", "password": "" },
+            "smtp": { "host": "127.0.0.1", "port": 465, "security": "auto", "auth": "normal", "username": "moi", "password": "" },
+        }))
+        .expect("compte de test")];
+        // Audit B11 : sans liste de comptes (fichier illisible, coffre fermé), rien n'est oublié.
+        forget_unknown_accounts(&cache, &[]);
+        assert!(lock_cache(&cache).pim_get("imap17|t").unwrap().is_some(), "liste vide : rien d'oublié");
+        forget_unknown_accounts(&cache, &configs);
+        let accounts: BTreeSet<String> = lock_cache(&cache).pim_collections().unwrap().into_iter().map(|c| c.account).collect();
+        assert_eq!(accounts, BTreeSet::from(["local".to_string(), "pro".to_string()]), "compte retiré oublié, local gardé");
+        assert!(lock_cache(&cache).pim_get("imap17|t").unwrap().is_none(), "ses tâches aussi");
+    }
+
+    #[test]
     fn a9_deplacement_interrompu_sans_doublon() {
         // A9 : un contact du carnet « pro » déplacé vers « Sur cet ordinateur » ;
         // la suppression de l'ancien échoue (serveur injoignable), puis on réessaie.
@@ -1123,6 +1383,7 @@ mod tests {
             kind: "contacts".into(),
             name: "Contacts".into(),
             color: String::new(),
+            components: String::new(),
         };
         {
             let mut c = lock_cache(&cache);
@@ -1298,5 +1559,43 @@ mod tests {
             answer_event(&cache, &configs, "local|r1", crate::imip::PartStat::Accepted, false, Some("autre")).is_err(),
             "compte absent des invités"
         );
+    }
+    #[test]
+    fn s17_mot_de_passe_reserve_aux_sites_du_compte() {
+        let account = |email: &str, imap: &str, dav: &str, site: &str| -> AccountConfig {
+            serde_json::from_value(serde_json::json!({
+                "id": "a", "name": "a", "email": email, "color": "#000", "davUrl": dav, "davSite": site,
+                "imap": { "host": imap, "port": 993, "security": "auto", "auth": "normal", "username": "moi", "password": "x" },
+                "smtp": { "host": imap, "port": 465, "security": "auto", "auth": "normal", "username": "moi", "password": "" },
+            }))
+            .expect("compte de test")
+        };
+        let scope = |c: &AccountConfig| Scope::new(&password_sites(c).iter().map(String::as_str).collect::<Vec<_>>());
+        // Messagerie chez un hébergeur, site web du domaine ailleurs : le site web ne reçoit rien.
+        let c = account("moi@exemple.fr", "imap.hebergeur.net", "", "");
+        assert!(!scope(&c).allows("https://exemple.fr/.well-known/caldav"));
+        assert!(scope(&c).allows("https://dav.hebergeur.net/"));
+        // Domaine de l'adresse servi par le même site que l'IMAP : accepté.
+        let c = account("moi@exemple.fr", "imap.exemple.fr", "", "");
+        assert!(scope(&c).allows("https://exemple.fr/.well-known/caldav"));
+        // Site accepté par l'utilisateur ; un refus n'ouvre rien.
+        let c = account("moi@exemple.fr", "imap.hebergeur.net", "", "+exemple.fr");
+        assert!(scope(&c).allows("https://dav.exemple.fr/"));
+        let c = account("moi@exemple.fr", "imap.hebergeur.net", "", "-exemple.fr");
+        assert!(!scope(&c).allows("https://dav.exemple.fr/"));
+        // Adresse saisie : acceptée telle quelle.
+        let c = account("moi@exemple.fr", "imap.hebergeur.net", "https://agenda.autre.example/dav/", "");
+        assert!(scope(&c).allows("https://agenda.autre.example/dav/cal/"));
+        // Adresse Mailo, messagerie ailleurs : les serveurs de Mailo ne reçoivent rien d'office.
+        let c = account("moi@mailo.com", "imap.hebergeur.net", "", "");
+        assert!(!scope(&c).allows("https://caldav.mailo.com/calendar/moi@mailo.com/1"));
+        let c = account("moi@mailo.com", "mail.mailo.com", "", "");
+        assert!(scope(&c).allows("https://caldav.mailo.com/calendar/moi@mailo.com/1"));
+    }
+    #[test]
+    fn b13_rendez_vous_et_tache_du_meme_fichier_distincts() {
+        let url = "https://dav.example.fr/cal/a.ics";
+        assert_eq!(item_id("calendar", "pro", url), format!("pro|{url}"));
+        assert_ne!(item_id(TASKS, "pro", url), item_id("calendar", "pro", url));
     }
 }

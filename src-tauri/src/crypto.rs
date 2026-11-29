@@ -349,6 +349,24 @@ pub(crate) struct SealKey {
     mac: [u8; 32],
 }
 
+/// Clés effacées de la mémoire quand le coffre se ferme (audit S14) :
+/// remplies de zéros, et `black_box` empêche le compilateur d'omettre
+/// l'écriture d'une valeur qui ne sera plus lue.
+impl Drop for SealKey {
+    fn drop(&mut self) {
+        self.enc.fill(0);
+        self.mac.fill(0);
+        std::hint::black_box((&self.enc, &self.mac));
+    }
+}
+
+/// Efface `text` de la mémoire avant de le rendre (voir [`SealKey`]).
+pub(crate) fn wipe(text: &mut String) {
+    let mut bytes = std::mem::take(text).into_bytes();
+    bytes.fill(0);
+    std::hint::black_box(&bytes);
+}
+
 impl SealKey {
     /// Nouveau sel, clés tirées de `password`.
     ///

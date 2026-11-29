@@ -80,6 +80,12 @@ pub struct AccountConfig {
     /// (Mailo…). Vide : le même que `dav_url` ; `-` : contacts désactivés.
     #[serde(default)]
     pub card_url: String,
+    /// Site de l'agenda trouvé par la recherche automatique hors du serveur
+    /// IMAP (audit S17), et la réponse de l'utilisateur : `+exemple.fr` (le
+    /// mot de passe du compte peut y être envoyé), `-exemple.fr` (refusé).
+    /// Vide : pas encore demandé.
+    #[serde(default)]
+    pub dav_site: String,
     /// Contenu des messages téléchargé d'avance pour la lecture hors connexion
     /// (lot J11b, demande du 18 novembre 2026). Désactivé, pour une très grosse
     /// boîte ou un réseau limité : les en-têtes restent complétés, le contenu
@@ -94,7 +100,33 @@ fn default_true() -> bool {
 
 impl AccountConfig {
     /// Contrôles de base avant toute tentative de connexion.
+    ///
+    /// # Errors
+    ///
+    /// Le texte à montrer : champ manquant, mot de passe absent, ou une
+    /// erreur de [`AccountConfig::validate_shape`].
     pub fn validate(&self) -> Result<(), String> {
+        self.validate_shape()?;
+        let check = |label: &str, s: &ServerConfig| -> Result<(), String> {
+            if s.auth != AuthMethod::OAuth2 && s.password.is_empty() {
+                return Err(tr!("{label} : identifiant et mot de passe requis", label = label));
+            }
+            Ok(())
+        };
+        check(tr!("Serveur entrant (IMAP)"), &self.imap)?;
+        check(tr!("Serveur sortant (SMTP)"), &self.effective_smtp())
+    }
+
+    /// Contrôles qui ne dépendent pas des mots de passe : aussi pour un compte
+    /// lu dans une sauvegarde, dont les mots de passe sont à part (audit S15,
+    /// S16). Serveurs, port, identifiant, certificat épinglé, connexion `OAuth2`
+    /// réservée aux serveurs de Google et de Microsoft, en connexion chiffrée,
+    /// et adresse d'envoi sans caractère qui sortirait de `MAIL FROM:<…>`.
+    ///
+    /// # Errors
+    ///
+    /// Le texte à montrer à l'utilisateur.
+    pub fn validate_shape(&self) -> Result<(), String> {
         let check = |label: &str, s: &ServerConfig| -> Result<(), String> {
             if s.host.trim().is_empty() {
                 return Err(tr!("{label} : le nom du serveur est vide", label = label));
@@ -105,8 +137,20 @@ impl AccountConfig {
             if s.username.trim().is_empty() {
                 return Err(tr!("{label} : identifiant requis", label = label));
             }
-            if s.auth != AuthMethod::OAuth2 && s.password.is_empty() {
-                return Err(tr!("{label} : identifiant et mot de passe requis", label = label));
+            if s.auth == AuthMethod::OAuth2 {
+                // Le jeton d'une adresse ne part que chez son fournisseur (audit S15).
+                if !crate::google::is_google_host(&s.host) && !crate::transport::is_microsoft_host(&s.host) {
+                    return Err(tr!(
+                        "{label} : la connexion par le fournisseur (OAuth2) n'est possible qu'avec les serveurs de Google ou de Microsoft.",
+                        label = label
+                    ));
+                }
+                if s.security == Security::Unencrypted {
+                    return Err(tr!(
+                        "{label} : choisissez SSL/TLS ou STARTTLS pour une connexion par le fournisseur (OAuth2)",
+                        label = label
+                    ));
+                }
             }
             if !s.pinned_cert.is_empty() {
                 // Certificat épinglé : jamais une exception TLS générale (lot I3).
@@ -128,9 +172,33 @@ impl AccountConfig {
         if self.name.trim().is_empty() || !self.email.contains('@') {
             return Err(tr!("Nom du compte et adresse e-mail requis").into());
         }
+        // Adresse d'enveloppe (`MAIL FROM:<…>`) : rien qui en sortirait (audit S14).
+        if self.email.trim().chars().any(|c| c.is_whitespace() || c.is_control() || matches!(c, '<' | '>' | '"' | ',' | ';')) {
+            return Err(tr!("Adresse e-mail invalide : {email}", email = self.email.trim()));
+        }
         check(tr!("Serveur entrant (IMAP)"), &self.imap)?;
         // Avec « mêmes identifiants », ce sont ceux de l'IMAP qui comptent.
         check(tr!("Serveur sortant (SMTP)"), &self.effective_smtp())
+    }
+
+    /// Lieux où part le mot de passe IMAP en dehors de la messagerie :
+    /// serveurs d'agenda et de contacts saisis, domaine de l'adresse (recherche
+    /// automatique) et site accepté par l'utilisateur (audit S17).
+    fn pim_destinations(&self) -> [String; 4] {
+        let domain = self.email.trim().rsplit('@').next().unwrap_or("").to_ascii_lowercase();
+        let accepted = self.dav_site.strip_prefix('+').unwrap_or("").to_ascii_lowercase();
+        [self.dav_url.trim().to_ascii_lowercase(), self.card_url.trim().to_ascii_lowercase(), domain, accepted]
+    }
+
+    /// Le mot de passe IMAP enregistré pour `previous` peut-il resservir pour
+    /// ce compte ? Mêmes serveurs IMAP et SMTP (voir [`same_server`]) **et**
+    /// mêmes destinations pour l'agenda et les contacts (audit S17) : sinon,
+    /// une fiche modifiée ou une sauvegarde fabriquée l'enverrait ailleurs.
+    #[must_use]
+    pub fn same_password_destinations(&self, previous: &AccountConfig) -> bool {
+        same_server(&previous.imap, &self.imap)
+            && same_server(&previous.effective_smtp(), &self.effective_smtp())
+            && previous.pim_destinations() == self.pim_destinations()
     }
 
     /// Identifiants SMTP effectifs (copiés de l'IMAP si demandé).
@@ -187,10 +255,100 @@ pub(crate) fn save(path: &Path, accounts: &[AccountConfig]) -> Result<(), String
 /// Même serveur et même identifiant : un mot de passe enregistré peut resservir
 /// (hôte, port, identifiant et certificat épinglé inchangés). Un autre certificat
 /// de Proton Mail Bridge peut être celui d'un autre programme à l'écoute sur le
-/// même port (lot I3) : le mot de passe de Bridge est alors redemandé.
+/// même port (lot I3) : le mot de passe de Bridge est alors redemandé. Passer
+/// d'une connexion chiffrée à « aucun chiffrement » le redemande aussi : il
+/// partirait en clair (audit S17).
 pub(crate) fn same_server(a: &ServerConfig, b: &ServerConfig) -> bool {
     a.host.trim().eq_ignore_ascii_case(b.host.trim())
         && a.port == b.port
         && a.username == b.username
         && a.pinned_cert.trim().eq_ignore_ascii_case(b.pinned_cert.trim())
+        && (b.security != Security::Unencrypted || a.security == Security::Unencrypted)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn server(host: &str) -> ServerConfig {
+        ServerConfig {
+            host: host.into(),
+            port: 993,
+            security: Security::SslTls,
+            auth: AuthMethod::Normal,
+            username: "moi".into(),
+            password: "secret".into(),
+            pinned_cert: String::new(),
+        }
+    }
+
+    fn account() -> AccountConfig {
+        AccountConfig {
+            id: "a".into(),
+            name: "Moi".into(),
+            email: "moi@exemple.fr".into(),
+            display_name: String::new(),
+            color: String::new(),
+            imap: server("imap.exemple.fr"),
+            smtp: server("smtp.exemple.fr"),
+            smtp_same_credentials: true,
+            oauth_client_id: String::new(),
+            dav_url: String::new(),
+            card_url: String::new(),
+            dav_site: String::new(),
+            offline_bodies: true,
+        }
+    }
+
+    #[test]
+    fn s15_oauth_reserve_a_google_et_microsoft() {
+        let mut c = account();
+        c.imap.auth = AuthMethod::OAuth2;
+        assert!(c.validate_shape().is_err(), "OAuth2 vers un autre serveur");
+        c.imap.host = "outlook.office365.com".into();
+        c.smtp.host = "smtp-mail.outlook.com".into();
+        assert!(c.validate_shape().is_ok());
+        c.imap.security = Security::Unencrypted;
+        assert!(c.validate_shape().is_err(), "jeton en clair");
+        c.imap.security = Security::SslTls;
+        c.imap.host = "imap.gmail.com".into();
+        assert!(c.validate_shape().is_ok());
+    }
+
+    #[test]
+    fn s14_adresse_d_envoi_sans_caractere_de_commande() {
+        let mut c = account();
+        assert!(c.validate_shape().is_ok());
+        for bad in ["moi@exemple.fr> X", "moi@exemple.fr\r\nRCPT", "<moi@exemple.fr>", "a,b@exemple.fr"] {
+            c.email = bad.into();
+            assert!(c.validate_shape().is_err(), "{bad:?} accepté");
+        }
+    }
+
+    #[test]
+    fn s17_mot_de_passe_garde_seulement_pour_les_memes_destinations() {
+        let before = account();
+        let mut after = account();
+        assert!(after.same_password_destinations(&before));
+        after.dav_url = "https://autre.example/dav/".into();
+        assert!(!after.same_password_destinations(&before), "adresse de l'agenda changée");
+        let mut after = account();
+        after.card_url = "https://autre.example/card/".into();
+        assert!(!after.same_password_destinations(&before), "adresse des contacts changée");
+        let mut after = account();
+        after.email = "moi@autre.example".into();
+        assert!(!after.same_password_destinations(&before), "domaine de l'adresse changé");
+        let mut after = account();
+        after.dav_site = "+autre.example".into();
+        assert!(!after.same_password_destinations(&before), "site accepté ajouté");
+        let mut after = account();
+        after.dav_site = "-autre.example".into();
+        assert!(after.same_password_destinations(&before), "un refus n'envoie rien");
+        let mut after = account();
+        after.imap.security = Security::Unencrypted;
+        assert!(!after.same_password_destinations(&before), "chiffrement retiré");
+        let mut after = account();
+        after.imap.security = Security::StartTls;
+        assert!(after.same_password_destinations(&before), "autre chiffrement");
+    }
 }

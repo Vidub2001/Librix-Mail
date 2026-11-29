@@ -120,6 +120,55 @@ export function ConfirmDialog(p: {
   );
 }
 
+/**
+ * Question à deux réponses, chacune gardée (audit S17 : site de l'agenda trouvé
+ * hors du serveur de messagerie). Fermer sans répondre ne garde rien : la
+ * question reviendra.
+ */
+export function AnswerDialog(p: {
+  title: string;
+  message: string;
+  yes: string;
+  no: string;
+  onAnswer: (yes: boolean) => Promise<void>;
+  onClose: () => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const answer = async (yes: boolean) => {
+    setBusy(true);
+    setError(null);
+    try {
+      await p.onAnswer(yes);
+      p.onClose();
+    } catch (e) {
+      setError(String(e));
+      setBusy(false);
+    }
+  };
+  return (
+    <Dialog open onOpenChange={(_, d) => !d.open && !busy && p.onClose()}>
+      <DialogSurface className="small-dialog">
+        <DialogBody>
+          <DialogTitle>{p.title}</DialogTitle>
+          <DialogContent>
+            <p className="dialog-text">{p.message}</p>
+            {error && <p className="dialog-error">{error}</p>}
+          </DialogContent>
+          <DialogActions>
+            <Button appearance="primary" disabled={busy} onClick={() => void answer(true)}>
+              {p.yes}
+            </Button>
+            <Button disabled={busy} onClick={() => void answer(false)}>
+              {p.no}
+            </Button>
+          </DialogActions>
+        </DialogBody>
+      </DialogSurface>
+    </Dialog>
+  );
+}
+
 /** Choix d'une destination dans une liste (déplacer un dossier). */
 export function ChoiceDialog(p: {
   title: string;

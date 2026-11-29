@@ -71,5 +71,9 @@ snapcraft status librixmail
 snapcraft release librixmail <révision> stable
 ```
 
+La première révision (0.4.2) a été retenue pour relecture humaine : le Snap Store refuse par défaut
+le slot D-Bus de l'instance unique (« deny-connection »). Le job affiche alors un avertissement ; la
+révision passe sur edge une fois acceptée (`snapcraft status librixmail`).
+
 Connexions automatiques (trousseau, instance unique) : demandées sur le forum snapcraft, catégorie
 « store-requests ». En attendant, `snap connect` à la main (voir plus haut).

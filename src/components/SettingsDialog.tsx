@@ -6,6 +6,7 @@ import { AgendaSection } from "./AgendaSection";
 import { RulesSection } from "./RulesSection";
 import { SecuritySection } from "./SecuritySection";
 import { TemplatesSection } from "./TemplatesSection";
+import { LabelsSection } from "./LabelsSection";
 import type { Rule } from "../rules";
 import {
   Button,
@@ -40,6 +41,7 @@ import {
   Info20Regular,
   Mail20Regular,
   MailTemplate20Regular,
+  Tag20Regular,
   MoreHorizontal20Regular,
   PersonMail20Regular,
   Settings20Regular,
@@ -125,7 +127,7 @@ type Notify = (title: string, body?: string, intent?: "success" | "error" | "inf
 
 // ------------------------------------------------------------------ fenêtre
 
-type Section = "accounts" | "general" | "mail" | "templates" | "security" | "rules" | "agenda" | "backup" | "about";
+type Section = "accounts" | "general" | "mail" | "templates" | "labels" | "security" | "rules" | "agenda" | "backup" | "about";
 
 interface Props {
   open: boolean;
@@ -153,6 +155,7 @@ export function SettingsDialog({ open, onClose, accounts, onChanged, notify, the
     { id: "general", label: t("Général"), icon: <Settings20Regular />, ready: true },
     { id: "mail", label: t("Courrier"), icon: <Mail20Regular />, ready: true },
     { id: "templates", label: t("Modèles"), icon: <MailTemplate20Regular />, ready: true },
+    { id: "labels", label: t("Étiquettes"), icon: <Tag20Regular />, ready: true },
     { id: "security", label: t("Sécurité"), icon: <ShieldLock20Regular />, ready: true },
     { id: "rules", label: t("Règles"), icon: <Filter20Regular />, ready: true },
     { id: "agenda", label: t("Agenda"), icon: <CalendarLtr20Regular />, ready: true },
@@ -199,6 +202,7 @@ export function SettingsDialog({ open, onClose, accounts, onChanged, notify, the
             {section === "backup" && <BackupSection accountCount={accounts.length} />}
             {section === "mail" && <MailSection accounts={accounts} />}
             {section === "templates" && <TemplatesSection accounts={accounts} />}
+            {section === "labels" && <LabelsSection />}
             {section === "security" && <SecuritySection accounts={accounts} />}
             {section === "accounts" && (
               <AccountsSection open={open} accounts={accounts} onChanged={onChanged} notify={notify} />
@@ -616,6 +620,26 @@ function MailSection({ accounts }: { accounts: Account[] }) {
             <span className="muted settings-hint">{t("Le message attend ce délai, avec un bouton « Annuler », avant de partir.")}</span>
           </div>
         </fieldset>
+        <fieldset className="account-fieldset">
+          <legend>{t("Accusés de lecture")}</legend>
+          {/* Lot AR : réponse aux demandes d'accusé des expéditeurs. */}
+          <div className="inline-setting">
+            <label htmlFor="mail-receipts">{t("Quand un expéditeur demande un accusé de lecture")}</label>
+            <Select
+              id="mail-receipts"
+              value={settings.receipts}
+              onChange={(_, d) => update({ receipts: d.value as MailSettings["receipts"] })}
+              className="mail-sync-select"
+            >
+              <option value="ask">{t("Demander à chaque fois")}</option>
+              <option value="never">{t("Ne jamais l'envoyer")}</option>
+              <option value="always">{t("Toujours l'envoyer")}</option>
+            </Select>
+          </div>
+          <span className="muted settings-hint">
+            {t("« Toujours » demande quand même si l'adresse n'est pas celle de l'expéditeur, ou si le message ne vous était pas adressé directement.")}
+          </span>
+        </fieldset>
       </div>
     </div>
   );
@@ -934,6 +958,9 @@ function AccountForm({
     setForm((f) => {
       const current = f[kind];
       const next = { ...current, ...patch };
+      // Empreinte épinglée : seulement pour un serveur sur cet ordinateur
+      // (Bridge) ; le backend refuserait l'enregistrement (audit 0.5.0, B14).
+      if (patch.host !== undefined && !isLoopback(patch.host)) next.pinnedCert = "";
       // Changement de chiffrement : le port suit, s'il était sur une valeur par défaut.
       if (patch.security && Object.values(DEFAULT_PORTS[kind]).includes(current.port)) {
         next.port = DEFAULT_PORTS[kind][patch.security];
@@ -1290,7 +1317,10 @@ function AccountForm({
               value={form.imap.pinnedCert ?? ""}
               onRead={(fingerprint) => {
                 updateServer("imap", { pinnedCert: fingerprint });
-                updateServer("smtp", { pinnedCert: fingerprint });
+                // Le serveur d'envoi ne reçoit l'empreinte que s'il est lui aussi
+                // sur cet ordinateur : le backend refuse une empreinte ailleurs
+                // (audit 0.5.0, B14).
+                if (isLoopback(form.smtp.host)) updateServer("smtp", { pinnedCert: fingerprint });
               }}
             />
           </fieldset>

@@ -16,7 +16,9 @@ import {
   ACTIONS,
   ATTACHMENT_OPS,
   FIELDS,
+  LABEL_OPS,
   TEXT_OPS,
+  actionReady,
   folderLabel,
   newRule,
   ruleReady,
@@ -28,6 +30,8 @@ import {
   type RuleCondition,
 } from "../rules";
 import type { Account, Folder } from "../types";
+import { loadLabels } from "../settings";
+import type { LabelView } from "../labels";
 
 interface Props {
   accounts: Account[];
@@ -59,6 +63,10 @@ export function RulesSection({ accounts, notify, initialRule = null }: Props) {
     return f ? folderLabel(f, folders, accountName) : t("(dossier introuvable)");
   };
 
+  /** Étiquettes définies (lot ET) : nom affiché d'un mot-clé. */
+  const labels = useMemo(loadLabels, []);
+  const labelName = (key: string | undefined) => labels.find((l) => l.key.toLowerCase() === key?.toLowerCase())?.name ?? key ?? "";
+
   /** Résumé lisible d'une règle. */
   const summary = (r: Rule) => {
     const conds = r.conditions
@@ -66,12 +74,21 @@ export function RulesSection({ accounts, notify, initialRule = null }: Props) {
       .map((c) => {
         const field = FIELDS.find((f) => f.value === c.field)?.label.toLowerCase() ?? "";
         if (c.field === "attachment") return c.op === "no" ? t("pièce jointe absente") : t("pièce jointe présente");
+        if (c.field === "label") {
+          return c.op === "no"
+            ? t("sans l'étiquette « {name} »", { name: labelName(c.value) })
+            : t("avec l'étiquette « {name} »", { name: labelName(c.value) });
+        }
         return t("{field} {op} « {value} »", { field, op: TEXT_OPS.find((o) => o.value === c.op)?.label ?? "", value: c.value.trim() });
       })
       .join(r.match === "all" ? ` ${t("et")} ` : ` ${t("ou")} `);
     const acts = r.actions
       .map((a) =>
-        a.type === "move" ? t("déplacer vers {folder}", { folder: labelOf(a.folderId) }) : (ACTIONS.find((x) => x.value === a.type)?.label.toLowerCase() ?? ""),
+        a.type === "move"
+          ? t("déplacer vers {folder}", { folder: labelOf(a.folderId) })
+          : a.type === "label"
+            ? t("étiqueter « {name} »", { name: labelName(a.label) })
+            : (ACTIONS.find((x) => x.value === a.type)?.label.toLowerCase() ?? ""),
       )
       .join(", ");
     return t("Si {conditions} → {actions}", { conditions: conds || "…", actions: acts || "…" });
@@ -262,6 +279,7 @@ function RuleEditor({
   onCancel: () => void;
   onSave: (r: Rule) => void;
 }) {
+  const labels: LabelView[] = useMemo(loadLabels, []);
   const [r, setR] = useState<Rule>(rule);
   const [error, setError] = useState<string | null>(null);
   const set = (patch: Partial<Rule>) => setR((cur) => ({ ...cur, ...patch }));
@@ -271,10 +289,20 @@ function RuleEditor({
 
   const save = () => {
     const conditions = r.conditions.filter((c) => c.field === "attachment" || c.value.trim() !== "");
-    const actions = r.actions.filter((a) => a.type !== "move" || !!a.folderId);
+    const actions = r.actions.filter(actionReady);
     if (conditions.length === 0) return setError(t("Indiquez au moins une condition (avec une valeur)."));
     if (actions.length === 0) return setError(t("Choisissez au moins une action (et le dossier de destination)."));
-    const name = r.name.trim() || conditions.map((c) => (c.field === "attachment" ? t("pièce jointe") : c.value.trim())).join(", ");
+    const name =
+      r.name.trim() ||
+      conditions
+        .map((c) =>
+          c.field === "attachment"
+            ? t("pièce jointe")
+            : c.field === "label"
+              ? (labels.find((l) => l.key.toLowerCase() === c.value.toLowerCase())?.name ?? c.value)
+              : c.value.trim(),
+        )
+        .join(", ");
     onSave({ ...r, name, conditions, actions });
   };
 
@@ -314,7 +342,12 @@ function RuleEditor({
                 value={c.field}
                 onChange={(_, d) => {
                   const field = d.value as RuleCondition["field"];
-                  setCondition(i, { field, op: field === "attachment" ? "yes" : c.op === "yes" || c.op === "no" ? "contains" : c.op });
+                  const yesNo = field === "attachment" || field === "label";
+                  setCondition(i, {
+                    field,
+                    op: yesNo ? "yes" : c.op === "yes" || c.op === "no" ? "contains" : c.op,
+                    value: field === "label" ? (labels[0]?.key ?? "") : c.field === "label" ? "" : c.value,
+                  });
                 }}
                 aria-label={t("Champ")}
               >
@@ -325,7 +358,7 @@ function RuleEditor({
                 ))}
               </Select>
               <Select value={c.op} onChange={(_, d) => setCondition(i, { op: d.value as RuleCondition["op"] })} aria-label={t("Opérateur")}>
-                {(c.field === "attachment" ? ATTACHMENT_OPS : TEXT_OPS).map((o) => (
+                {(c.field === "attachment" ? ATTACHMENT_OPS : c.field === "label" ? LABEL_OPS : TEXT_OPS).map((o) => (
                   <option key={o.value} value={o.value}>
                     {o.label}
                   </option>
@@ -333,6 +366,14 @@ function RuleEditor({
               </Select>
               {c.field === "attachment" ? (
                 <span />
+              ) : c.field === "label" ? (
+                <Select value={c.value} onChange={(_, d) => setCondition(i, { value: d.value })} aria-label={t("Étiquette")}>
+                  {labels.map((l) => (
+                    <option key={l.key} value={l.key}>
+                      {l.name}
+                    </option>
+                  ))}
+                </Select>
               ) : (
                 <Input value={c.value} onChange={(_, d) => setCondition(i, { value: d.value })} placeholder={t("texte")} aria-label={t("Valeur")} />
               )}
@@ -365,7 +406,13 @@ function RuleEditor({
             <div key={i} className="rule-line actions">
               <Select
                 value={a.type}
-                onChange={(_, d) => setAction(i, { type: d.value as RuleAction["type"], folderId: a.folderId ?? "" })}
+                onChange={(_, d) =>
+                  setAction(i, {
+                    type: d.value as RuleAction["type"],
+                    folderId: a.folderId ?? "",
+                    label: d.value === "label" ? (a.label ?? labels[0]?.key ?? "") : a.label,
+                  })
+                }
                 aria-label={t("Action")}
               >
                 {ACTIONS.map((x) => (
@@ -382,6 +429,14 @@ function RuleEditor({
                   onChange={(id) => setAction(i, { folderId: id })}
                   placeholder={t("Choisir un dossier…")}
                 />
+              ) : a.type === "label" ? (
+                <Select value={a.label ?? ""} onChange={(_, d) => setAction(i, { label: d.value })} aria-label={t("Étiquette")}>
+                  {labels.map((l) => (
+                    <option key={l.key} value={l.key}>
+                      {l.name}
+                    </option>
+                  ))}
+                </Select>
               ) : (
                 <span />
               )}

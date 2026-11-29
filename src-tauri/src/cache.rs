@@ -13,6 +13,7 @@ use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use mail_core::keywords;
 use mail_core::search::SearchQuery;
 use mail_core::{Account, AttachmentInfo, Flags, Folder, FolderRole, Message, MessageId, MessageSummary};
 use rusqlite::{params, Connection, OptionalExtension};
@@ -65,6 +66,8 @@ CREATE TABLE IF NOT EXISTS messages (
     flagged     INTEGER NOT NULL,
     answered    INTEGER NOT NULL,
     attachments INTEGER NOT NULL,
+    -- Mots-clés IMAP (lot ET), séparés par une espace, en minuscules.
+    keywords    TEXT    NOT NULL DEFAULT '',
     -- En-têtes de discussion (lot U1) ; NULL : pas encore lus sur le serveur.
     message_id  TEXT,
     parents     TEXT,
@@ -121,6 +124,8 @@ CREATE TABLE IF NOT EXISTS pim_collections (
     kind    TEXT NOT NULL,
     name    TEXT NOT NULL,
     color   TEXT NOT NULL,
+    -- Lot TA : types d'éléments d'un agenda (VEVENT, VTODO) ; vide : inconnus.
+    components TEXT NOT NULL DEFAULT '',
     PRIMARY KEY (account, url)
 );
 
@@ -195,6 +200,16 @@ CREATE TABLE IF NOT EXISTS trash_origins (
     mailbox    TEXT    NOT NULL,
     deleted_at INTEGER NOT NULL,
     PRIMARY KEY (account, message_id, mailbox)
+);
+
+-- Accusés de lecture envoyés ou refusés (audit S10), par compte et
+-- `Message-ID` : jamais un second accusé, même si le serveur ne garde pas le
+-- mot-clé `$MDNSent` ; `at` en secondes, pour oublier les plus anciens.
+CREATE TABLE IF NOT EXISTS receipts_done (
+    account    TEXT    NOT NULL,
+    message_id TEXT    NOT NULL,
+    at         INTEGER NOT NULL,
+    PRIMARY KEY (account, message_id)
 );
 
 CREATE TABLE IF NOT EXISTS accounts (
@@ -273,6 +288,9 @@ pub struct PimCollection {
     pub kind: String,
     pub name: String,
     pub color: String,
+    /// Agenda : types d'éléments acceptés (`VEVENT VTODO`, lot TA) ; vide :
+    /// inconnu, rendez-vous et tâches tentés.
+    pub components: String,
 }
 
 /// Contact ou ressource d'agenda en cache.
@@ -296,7 +314,8 @@ pub struct ImapRef {
 }
 
 /// Colonnes ajoutées à `bodies` après la première version (migration automatique).
-const BODY_EXTRA_COLUMNS: [&str; 8] = ["to_list", "cc_list", "reply_to", "message_id", "refs", "files", "signature", "sender_check"];
+const BODY_EXTRA_COLUMNS: [&str; 10] =
+    ["to_list", "cc_list", "reply_to", "message_id", "refs", "files", "signature", "sender_check", "receipt_to", "receipt_check"];
 
 /// Colonne `signature` d'un message examiné et non signé en S/MIME ; vide :
 /// pas encore examiné (corps gardé avant le lot D1).
@@ -331,6 +350,10 @@ pub struct BodyExtra {
     /// Expéditeur non authentifié par le serveur de réception (lot G1) : vide,
     /// ou la raison (`authres::DMARC_FAIL`, `authres::SPF_FAIL`).
     pub sender_check: String,
+    /// Accusé de lecture demandé (lot AR) : adresse, et raison d'être prudent
+    /// (voir `mdn::request`).
+    pub receipt_to: String,
+    pub receipt_check: String,
 }
 
 fn join(list: &[String]) -> String {
@@ -528,6 +551,31 @@ fn profile_key() -> Option<CacheKey> {
     }
 }
 
+/// Cache du profil ouvert sans chiffrement, faute de trousseau utilisable.
+static PLAIN_PROFILE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Vrai si le cache du profil a été ouvert en clair (trousseau indisponible).
+pub(crate) fn profile_is_plain() -> bool {
+    PLAIN_PROFILE.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Retire les caches mis de côté par une ouverture précédente
+/// (`cache.sqlite-illisible-…`) ; une erreur est seulement notée.
+fn forget_older_asides(path: &Path) {
+    let (Some(dir), Some(name)) = (path.parent(), path.file_name().and_then(|n| n.to_str())) else { return };
+    let prefix = format!("{name}-illisible-");
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for entry in entries.flatten() {
+        let is_aside = entry.file_name().to_str().is_some_and(|n| n.starts_with(&prefix));
+        let is_file = entry.file_type().is_ok_and(|t| t.is_file());
+        if is_aside && is_file {
+            if let Err(e) = std::fs::remove_file(entry.path()) {
+                crate::diag::report(&tr!("ancien cache non retiré : {e}", e = e));
+            }
+        }
+    }
+}
+
 /// Ouvre le cache du profil (lot G4) : chiffré par `SQLCipher`, clé dans le
 /// trousseau (dans le coffre en mode portable, lot G4b) ; un cache encore en
 /// clair est chiffré au passage. Sans trousseau utilisable, le cache reste en
@@ -538,13 +586,21 @@ fn profile_key() -> Option<CacheKey> {
 /// # Errors
 /// Fichier inutilisable (disque, droits) : l'appelant se replie sur un cache en mémoire.
 pub(crate) fn open_profile(path: &Path) -> Res<Cache> {
-    let Some(key) = profile_key() else { return Cache::open(path) };
+    let Some(key) = profile_key() else {
+        // Dit à l'écran au démarrage, pas seulement dans le journal (audit 0.5.0).
+        PLAIN_PROFILE.store(true, std::sync::atomic::Ordering::Relaxed);
+        return Cache::open(path);
+    };
+    PLAIN_PROFILE.store(false, std::sync::atomic::Ordering::Relaxed);
     match Cache::open_encrypted(path, &key) {
         Ok(cache) => Ok(cache),
         Err(OpenError::Failed(e)) => Err(e),
         Err(OpenError::Unreadable) => {
             let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
             let aside = sibling(path, &format!("-illisible-{stamp}"));
+            // Ménage (audit 0.5.0) : seul le dernier cache mis de côté est
+            // gardé ; les précédents sont chiffrés par des clés perdues.
+            forget_older_asides(path);
             std::fs::rename(path, &aside).map_err(|e| tr!("chiffrement du cache local : {e}", e = e))?;
             for suffix in ["-wal", "-shm"] {
                 remove_if_present(&sibling(path, suffix))?;
@@ -914,6 +970,25 @@ impl Cache {
                 conn.execute_batch(&format!("ALTER TABLE messages ADD COLUMN {column} TEXT")).map_err(sql)?;
             }
         }
+        // Lot ET : mots-clés (étiquettes). Les drapeaux de tous les dossiers
+        // sont relus une fois (CONDSTORE oublié), pour retrouver les
+        // étiquettes posées avant par Thunderbird ou un autre logiciel.
+        if !message_columns.iter().any(|c| c == "keywords") {
+            conn.execute_batch(
+                "ALTER TABLE messages ADD COLUMN keywords TEXT NOT NULL DEFAULT '';
+                 UPDATE folder_state SET highestmodseq = NULL;",
+            )
+            .map_err(sql)?;
+        }
+        // Lot TA : types d'éléments des agendas (rendez-vous, tâches).
+        let collection_columns: Vec<String> = {
+            let mut stmt = conn.prepare("PRAGMA table_info(pim_collections)").map_err(sql)?;
+            let rows = stmt.query_map(params![], |r| r.get::<_, String>(1)).map_err(sql)?;
+            rows.collect::<Result<Vec<_>, _>>().map_err(sql)?
+        };
+        if !collection_columns.iter().any(|c| c == "components") {
+            conn.execute_batch("ALTER TABLE pim_collections ADD COLUMN components TEXT NOT NULL DEFAULT ''").map_err(sql)?;
+        }
         if !folder_columns.iter().any(|c| c == "subscribed") {
             conn.execute_batch("ALTER TABLE folders ADD COLUMN subscribed INTEGER NOT NULL DEFAULT 1").map_err(sql)?;
         }
@@ -1043,6 +1118,9 @@ impl Cache {
             "trash_origins",
             "collected_addresses",
             "scheduled_sends",
+            "receipts_done",
+            // Réponses aux invitations du compte (audit S14).
+            "invitation_answers",
         ] {
             tx.execute(&format!("DELETE FROM {table} WHERE account = ?1"), params![account]).map_err(sql)?;
         }
@@ -1322,13 +1400,13 @@ impl Cache {
                     // Lot U1 : en-têtes de discussion inconnus (NULL) : ceux déjà en cache restent.
                     "INSERT INTO messages
                        (account, path, uid, from_name, from_email, subject, preview, date,
-                        seen, flagged, answered, attachments, message_id, parents, recipients)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)
+                        seen, flagged, answered, attachments, message_id, parents, recipients, keywords)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
                      ON CONFLICT (account, path, uid) DO UPDATE SET
                        from_name = excluded.from_name, from_email = excluded.from_email,
                        subject = excluded.subject, preview = excluded.preview, date = excluded.date,
                        seen = excluded.seen, flagged = excluded.flagged, answered = excluded.answered,
-                       attachments = excluded.attachments,
+                       keywords = excluded.keywords, attachments = excluded.attachments,
                        message_id = COALESCE(excluded.message_id, messages.message_id),
                        parents = COALESCE(excluded.parents, messages.parents),
                        recipients = COALESCE(excluded.recipients, messages.recipients)",
@@ -1351,7 +1429,8 @@ impl Cache {
                         h.has_attachments,
                         h.thread.as_ref().map(|t| t.message_id.as_str()),
                         h.thread.as_ref().map(|t| t.parents.join(" ")),
-                        h.thread.as_ref().map(|t| t.recipients.join(" "))
+                        h.thread.as_ref().map(|t| t.recipients.join(" ")),
+                        keywords::join(&h.flags.keywords)
                     ])
                     .map_err(sql)?;
             }
@@ -1445,13 +1524,14 @@ impl Cache {
         {
             let mut update = tx
                 .prepare_cached(
-                    "UPDATE messages SET seen = ?4, flagged = ?5, answered = ?6
+                    "UPDATE messages SET seen = ?4, flagged = ?5, answered = ?6, keywords = ?7
                      WHERE account = ?1 AND path = ?2 AND uid = ?3
-                       AND (seen IS NOT ?4 OR flagged IS NOT ?5 OR answered IS NOT ?6)",
+                       AND (seen IS NOT ?4 OR flagged IS NOT ?5 OR answered IS NOT ?6 OR keywords IS NOT ?7)",
                 )
                 .map_err(sql)?;
             for (uid, f) in flags {
-                changed += update.execute(params![account, path, uid, f.seen, f.flagged, f.answered]).map_err(sql)?;
+                changed +=
+                    update.execute(params![account, path, uid, f.seen, f.flagged, f.answered, keywords::join(&f.keywords)]).map_err(sql)?;
             }
         }
         tx.commit().map_err(sql)?;
@@ -1461,8 +1541,8 @@ impl Cache {
         Ok(())
     }
 
-    /// Pose ou retire un flag localement (`\Seen`, `\Answered` ou
-    /// `\Flagged`) ; un autre (`$Forwarded`…) n'est pas gardé dans le cache.
+    /// Pose ou retire un flag localement : `\Seen`, `\Answered`, `\Flagged`,
+    /// ou un mot-clé (lot ET) ; un autre drapeau système n'est pas gardé.
     pub fn set_flag(&mut self, account: &str, path: &str, uid: u32, flag: &str, on: bool) -> Res<()> {
         let column = if flag.eq_ignore_ascii_case("\\Seen") {
             "seen"
@@ -1470,6 +1550,8 @@ impl Cache {
             "answered"
         } else if flag.eq_ignore_ascii_case("\\Flagged") {
             "flagged"
+        } else if keywords::is_keyword(flag) {
+            return self.set_keyword(account, path, uid, flag, on);
         } else {
             return Ok(());
         };
@@ -1483,6 +1565,36 @@ impl Cache {
         if changed > 0 {
             self.revisions.touch(account, path);
         }
+        Ok(())
+    }
+
+    /// Ajoute ou retire un mot-clé d'un message du cache.
+    fn set_keyword(&mut self, account: &str, path: &str, uid: u32, keyword: &str, on: bool) -> Res<()> {
+        let stored: Option<String> = self
+            .conn
+            .query_row("SELECT keywords FROM messages WHERE account = ?1 AND path = ?2 AND uid = ?3", params![account, path, uid], |r| {
+                r.get(0)
+            })
+            .optional()
+            .map_err(sql)?;
+        let Some(stored) = stored else { return Ok(()) };
+        let mut list = keywords::split(&stored);
+        if keywords::contains(&list, keyword) == on {
+            return Ok(());
+        }
+        if on {
+            list.push(keyword.to_string());
+        } else {
+            list.retain(|k| !k.eq_ignore_ascii_case(keyword));
+        }
+        let list = keywords::normalize(list.iter().map(String::as_str));
+        self.conn
+            .execute(
+                "UPDATE messages SET keywords = ?4 WHERE account = ?1 AND path = ?2 AND uid = ?3",
+                params![account, path, uid, keywords::join(&list)],
+            )
+            .map_err(sql)?;
+        self.revisions.touch(account, path);
         Ok(())
     }
 
@@ -1538,7 +1650,7 @@ impl Cache {
     pub fn header(&self, account: &str, path: &str, uid: u32) -> Res<Option<Header>> {
         self.conn
             .query_row(
-                "SELECT uid, from_name, from_email, subject, preview, date, seen, flagged, answered, attachments
+                "SELECT uid, from_name, from_email, subject, preview, date, seen, flagged, answered, attachments, keywords
                  FROM messages WHERE account = ?1 AND path = ?2 AND uid = ?3",
                 params![account, path, uid],
                 |r| {
@@ -1549,7 +1661,12 @@ impl Cache {
                         subject: r.get(3)?,
                         preview: r.get(4)?,
                         date: r.get(5)?,
-                        flags: Flags { seen: r.get(6)?, flagged: r.get(7)?, answered: r.get(8)? },
+                        flags: Flags {
+                            seen: r.get(6)?,
+                            flagged: r.get(7)?,
+                            answered: r.get(8)?,
+                            keywords: keywords::split(&r.get::<_, String>(10)?),
+                        },
                         has_attachments: r.get(9)?,
                         thread: None,
                     })
@@ -1598,7 +1715,7 @@ impl Cache {
             let mut stmt = self
                 .conn
                 .prepare(
-                    "SELECT uid, from_name, from_email, subject, preview, date, seen, flagged, answered, attachments
+                    "SELECT uid, from_name, from_email, subject, preview, date, seen, flagged, answered, attachments, keywords
                      FROM messages WHERE account = ?1 AND path = ?2 ORDER BY date DESC, uid DESC",
                 )
                 .map_err(sql)?;
@@ -1611,7 +1728,12 @@ impl Cache {
                         subject: r.get(3)?,
                         preview: r.get(4)?,
                         date: r.get(5)?,
-                        flags: Flags { seen: r.get(6)?, flagged: r.get(7)?, answered: r.get(8)? },
+                        flags: Flags {
+                            seen: r.get(6)?,
+                            flagged: r.get(7)?,
+                            answered: r.get(8)?,
+                            keywords: keywords::split(&r.get::<_, String>(10)?),
+                        },
                         has_attachments: r.get(9)?,
                         thread: None,
                     })
@@ -1676,6 +1798,8 @@ impl Cache {
             },
             encryption: String::new(),
             sender_check: extra.sender_check,
+            receipt_to: extra.receipt_to,
+            receipt_check: extra.receipt_check,
         }))
     }
 
@@ -1733,13 +1857,17 @@ impl Cache {
         if query.attachment {
             add("m.attachments = ?", 1_i64.into(), &mut values);
         }
+        // Étiquettes (lot ET) : mot-clé entier, entre espaces.
+        for label in &query.labels {
+            add("instr(lower(' ' || m.keywords || ' '), ?) > 0", format!(" {} ", label.to_ascii_lowercase()).into(), &mut values);
+        }
         if conditions.is_empty() {
             return Ok(Vec::new());
         }
         values.push(i64::try_from(limit).unwrap_or(i64::MAX).into());
         let sql_text = format!(
             "SELECT m.account, m.path, m.uid, m.from_name, m.from_email, m.subject, m.preview, m.date, m.seen, m.flagged,
-                    m.answered, m.attachments
+                    m.answered, m.attachments, m.keywords
              FROM messages m WHERE {} ORDER BY m.date DESC LIMIT ?{}",
             conditions.join(" AND "),
             values.len()
@@ -1758,7 +1886,12 @@ impl Cache {
                             subject: r.get(5)?,
                             preview: r.get(6)?,
                             date: r.get(7)?,
-                            flags: Flags { seen: r.get(8)?, flagged: r.get(9)?, answered: r.get(10)? },
+                            flags: Flags {
+                                seen: r.get(8)?,
+                                flagged: r.get(9)?,
+                                answered: r.get(10)?,
+                                keywords: keywords::split(&r.get::<_, String>(12)?),
+                            },
                             has_attachments: r.get(11)?,
                             thread: None,
                         },
@@ -2041,6 +2174,25 @@ impl Cache {
         tx.commit().map_err(sql)
     }
 
+    /// Note l'accusé de lecture du message `message_id` comme envoyé ou refusé
+    /// (audit S10) ; les notes de plus de deux ans sont oubliées.
+    pub fn receipt_done_put(&mut self, account: &str, message_id: &str, now: i64) -> Res<()> {
+        let tx = self.conn.savepoint().map_err(sql)?;
+        tx.execute("INSERT OR REPLACE INTO receipts_done (account, message_id, at) VALUES (?1, ?2, ?3)", params![account, message_id, now])
+            .map_err(sql)?;
+        tx.execute("DELETE FROM receipts_done WHERE at < ?1", params![now.saturating_sub(2 * 365 * 86_400)]).map_err(sql)?;
+        tx.commit().map_err(sql)
+    }
+
+    /// L'accusé de ce message est-il déjà envoyé ou refusé ?
+    pub fn receipt_done(&self, account: &str, message_id: &str) -> Res<bool> {
+        self.conn
+            .query_row("SELECT 1 FROM receipts_done WHERE account = ?1 AND message_id = ?2", params![account, message_id], |_| Ok(()))
+            .optional()
+            .map(|found| found.is_some())
+            .map_err(sql)
+    }
+
     /// Copies de secours restantes : (clé, copie).
     pub fn backups(&self) -> Res<Vec<(String, String)>> {
         let mut stmt = self.conn.prepare("SELECT key, data FROM draft_backups ORDER BY key").map_err(sql)?;
@@ -2075,8 +2227,8 @@ impl Cache {
         tx.execute("DELETE FROM pim_collections WHERE account = ?1 AND kind = ?2", params![account, kind]).map_err(sql)?;
         for c in list {
             tx.execute(
-                "INSERT OR REPLACE INTO pim_collections (account, url, kind, name, color) VALUES (?1, ?2, ?3, ?4, ?5)",
-                params![account, c.url, kind, c.name, c.color],
+                "INSERT OR REPLACE INTO pim_collections (account, url, kind, name, color, components) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![account, c.url, kind, c.name, c.color, c.components],
             )
             .map_err(sql)?;
         }
@@ -2087,6 +2239,15 @@ impl Cache {
             params![account, kind],
         )
         .map_err(sql)?;
+        // Tâches (lot TA) : rangées dans les agendas, sous leur propre type.
+        if kind == "calendar" {
+            tx.execute(
+                "DELETE FROM pim_items WHERE account = ?1 AND kind = 'tasks'
+                 AND collection NOT IN (SELECT url FROM pim_collections WHERE account = ?1 AND kind = 'calendar')",
+                params![account],
+            )
+            .map_err(sql)?;
+        }
         tx.commit().map_err(sql)
     }
 
@@ -2141,11 +2302,20 @@ impl Cache {
     }
 
     pub fn pim_collections(&self) -> Res<Vec<PimCollection>> {
-        let mut stmt =
-            self.conn.prepare("SELECT account, url, kind, name, color FROM pim_collections ORDER BY account, name").map_err(sql)?;
+        let mut stmt = self
+            .conn
+            .prepare("SELECT account, url, kind, name, color, components FROM pim_collections ORDER BY account, name")
+            .map_err(sql)?;
         let rows = stmt
             .query_map(params![], |r| {
-                Ok(PimCollection { account: r.get(0)?, url: r.get(1)?, kind: r.get(2)?, name: r.get(3)?, color: r.get(4)? })
+                Ok(PimCollection {
+                    account: r.get(0)?,
+                    url: r.get(1)?,
+                    kind: r.get(2)?,
+                    name: r.get(3)?,
+                    color: r.get(4)?,
+                    components: r.get(5)?,
+                })
             })
             .map_err(sql)?;
         rows.collect::<Result<Vec<_>, _>>().map_err(sql)
@@ -2309,7 +2479,8 @@ impl Cache {
     fn body_extra(&self, account: &str, path: &str, uid: u32) -> Res<BodyExtra> {
         self.conn
             .query_row(
-                "SELECT to_list, cc_list, reply_to, message_id, refs, files, images, signature, sender_check FROM bodies
+                "SELECT to_list, cc_list, reply_to, message_id, refs, files, images, signature, sender_check, receipt_to, receipt_check
+                 FROM bodies
                  WHERE account = ?1 AND path = ?2 AND uid = ?3",
                 params![account, path, uid],
                 |r| {
@@ -2328,6 +2499,8 @@ impl Cache {
                         signature: r.get(7)?,
                         ciphertext: Vec::new(),
                         sender_check: r.get(8)?,
+                        receipt_to: r.get(9)?,
+                        receipt_check: r.get(10)?,
                     })
                 },
             )
@@ -2360,8 +2533,9 @@ impl Cache {
         self.conn
             .execute(
                 "INSERT OR REPLACE INTO bodies
-                   (account, path, uid, to_addr, html, to_list, cc_list, reply_to, message_id, refs, files, signature, ciphertext, sender_check)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+                   (account, path, uid, to_addr, html, to_list, cc_list, reply_to, message_id, refs, files, signature, ciphertext, sender_check,
+                    receipt_to, receipt_check)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
                 params![
                     account,
                     path,
@@ -2376,7 +2550,9 @@ impl Cache {
                     serde_json::to_string(&extra.attachments).unwrap_or_else(|_| "[]".into()),
                     extra.signature,
                     (!extra.ciphertext.is_empty()).then_some(&extra.ciphertext),
-                    extra.sender_check
+                    extra.sender_check,
+                    extra.receipt_to,
+                    extra.receipt_check
                 ],
             )
             .map_err(sql)?;
@@ -2415,7 +2591,7 @@ mod tests {
             subject: format!("Sujet {uid}"),
             preview: "Bonjour".into(),
             date,
-            flags: Flags { seen, flagged: false, answered: false },
+            flags: Flags { seen, ..Flags::default() },
             has_attachments: uid == 2,
             thread: None,
         }
@@ -2525,7 +2701,7 @@ mod tests {
 
         // Rien de neuf : la version ne bouge pas (synchronisation sans nouvelles).
         c.upsert_headers("a", "INBOX", &[]).unwrap();
-        c.update_flags("a", "INBOX", &[(1, Flags { seen: false, flagged: false, answered: false })]).unwrap();
+        c.update_flags("a", "INBOX", &[(1, Flags { seen: false, flagged: false, answered: false, keywords: Vec::new() })]).unwrap();
         c.delete_messages("a", "INBOX", &[]).unwrap();
         c.set_flag("a", "INBOX", 1, "\\Seen", false).unwrap();
         assert_eq!(c.revision("a", "INBOX"), after_new, "aucune écriture réelle");
@@ -2706,7 +2882,7 @@ mod tests {
         let id3 = list[0].id;
         assert_eq!(c.list("a", "INBOX").unwrap()[0].id, id3, "identifiant stable");
 
-        c.update_flags("a", "INBOX", &[(3, Flags { seen: true, flagged: true, answered: false })]).unwrap();
+        c.update_flags("a", "INBOX", &[(3, Flags { seen: true, flagged: true, answered: false, keywords: Vec::new() })]).unwrap();
         assert_eq!(c.is_seen("a", "INBOX", 3).unwrap(), Some(true));
 
         // UID 2 supprimé sur le serveur.
@@ -2724,9 +2900,17 @@ mod tests {
             signature: UNSIGNED.into(),
             ciphertext: Vec::new(),
             sender_check: "dmarc".into(),
+            receipt_to: "marie@x.fr".into(),
+            receipt_check: "return-path".into(),
         };
         c.save_body("a", "INBOX", 3, "moi@x", "<p>corps</p>", &extra).unwrap();
         assert_eq!(c.message(id3).unwrap().unwrap().sender_check, "dmarc", "lot G1 : gardé avec le corps");
+        let kept = c.message(id3).unwrap().unwrap();
+        assert_eq!(
+            (kept.receipt_to.as_str(), kept.receipt_check.as_str()),
+            ("marie@x.fr", "return-path"),
+            "lot AR : demande d'accusé gardée"
+        );
         assert_eq!(c.body("a", "INBOX", 3).unwrap().unwrap().1, "<p>corps</p>");
         let m = c.message(id3).unwrap().expect("lisible hors ligne");
         assert_eq!((m.summary.subject.as_str(), m.to.as_str()), ("Sujet 3", "moi@x"));
@@ -2782,6 +2966,7 @@ mod tests {
             kind: "contacts".into(),
             name: "Contacts".into(),
             color: String::new(),
+            components: String::new(),
         };
         c.pim_set_collections("a", "contacts", std::slice::from_ref(&book)).unwrap();
         let item =
@@ -3051,6 +3236,41 @@ mod tests {
     }
 
     #[test]
+    fn et_etiquettes_gardees_posees_et_cherchees() {
+        let mut c = Cache::in_memory().unwrap();
+        let mut tagged = header(1, 10, false);
+        tagged.flags.keywords = vec!["$label1".into(), "travail".into()];
+        c.upsert_headers("a", "INBOX", &[tagged, header(2, 20, false)]).unwrap();
+        assert_eq!(c.header("a", "INBOX", 1).unwrap().unwrap().flags.keywords, ["$label1", "travail"]);
+        assert!(c.list("a", "INBOX").unwrap().iter().any(|m| m.flags.keywords == ["$label1", "travail"]));
+
+        // Posée et retirée localement, casse ignorée, sans doublon.
+        c.set_flag("a", "INBOX", 2, "$Label4", true).unwrap();
+        c.set_flag("a", "INBOX", 2, "$label4", true).unwrap();
+        assert_eq!(c.header("a", "INBOX", 2).unwrap().unwrap().flags.keywords, ["$Label4"]);
+        c.set_flag("a", "INBOX", 1, "Travail", false).unwrap();
+        assert_eq!(c.header("a", "INBOX", 1).unwrap().unwrap().flags.keywords, ["$label1"]);
+        // Drapeau système inconnu : rien.
+        c.set_flag("a", "INBOX", 1, "\\Draft", true).unwrap();
+        assert_eq!(c.header("a", "INBOX", 1).unwrap().unwrap().flags.keywords, ["$label1"]);
+
+        // Recherche : mot-clé entier seulement.
+        let uids = |c: &mut Cache, text: &str| -> Vec<u32> {
+            let mut found: Vec<u32> = c.search(&SearchQuery::parse(text).unwrap(), 10).unwrap().iter().map(|m| m.uid).collect();
+            found.sort_unstable();
+            found
+        };
+        assert_eq!(uids(&mut c, "étiquette:$label1"), [1]);
+        assert_eq!(uids(&mut c, "étiquette:$label"), Vec::<u32>::new());
+        assert_eq!(uids(&mut c, "label:$LABEL4"), [2]);
+
+        // Relues sur le serveur : remplacées.
+        let flags = Flags { keywords: vec!["$label2".into()], ..Flags::default() };
+        c.update_flags("a", "INBOX", &[(1, flags)]).unwrap();
+        assert_eq!(c.header("a", "INBOX", 1).unwrap().unwrap().flags.keywords, ["$label2"]);
+    }
+
+    #[test]
     fn uidvalidity_reset() {
         let mut c = Cache::in_memory().unwrap();
         assert_eq!(c.uid_validity("a", "INBOX").unwrap(), None);
@@ -3271,5 +3491,18 @@ mod tests {
         assert!(c.scheduled_take(tot).unwrap().is_none(), "jamais rendu deux fois");
         c.delete_account("a1").unwrap();
         assert!(c.scheduled_all().unwrap().is_empty(), "compte retiré : ses messages programmés aussi");
+    }
+    #[test]
+    fn s10_accuses_de_lecture_notes() {
+        let mut c = Cache::in_memory().unwrap();
+        assert!(!c.receipt_done("a1", "<m@x.fr>").unwrap());
+        c.receipt_done_put("a1", "<m@x.fr>", 1_000_000_000).unwrap();
+        assert!(c.receipt_done("a1", "<m@x.fr>").unwrap());
+        assert!(!c.receipt_done("a2", "<m@x.fr>").unwrap(), "par compte");
+        // Les notes de plus de deux ans sont oubliées.
+        c.receipt_done_put("a1", "<n@x.fr>", 1_000_000_000 + 3 * 365 * 86_400).unwrap();
+        assert!(!c.receipt_done("a1", "<m@x.fr>").unwrap());
+        c.delete_account("a1").unwrap();
+        assert!(!c.receipt_done("a1", "<n@x.fr>").unwrap(), "compte retiré");
     }
 }

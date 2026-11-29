@@ -25,6 +25,7 @@ import {
   ChevronDown16Regular,
   Delete20Regular,
   Dismiss16Regular,
+  MailCheckmark20Regular,
   LockClosed20Regular,
   Save20Regular,
   Send20Regular,
@@ -182,6 +183,8 @@ export function Compose({ init, accounts, onSend, onDiscard, onSchedule }: Props
   const [sign, setSign] = useState(false);
   /** « Chiffrer » enfoncé (lot D3b), et destinataires sans certificat connu. */
   const [encrypt, setEncrypt] = useState(init.encrypt ?? false);
+  /** Accusé de lecture demandé (lot AR). */
+  const [readReceipt, setReadReceipt] = useState(false);
   const [unencryptable, setUnencryptable] = useState<string[]>([]);
   /** Destinataires dont le certificat vient d'une autorité inconnue (lot D4). */
   const [unverified, setUnverified] = useState<string[]>([]);
@@ -196,7 +199,7 @@ export function Compose({ init, accounts, onSend, onDiscard, onSchedule }: Props
   const allowPlainRef = useRef(allowPlain);
   allowPlainRef.current = allowPlain;
   const unavailableText = certificateUnreadable
-    ? t("Ce message doit partir chiffré, mais le certificat de ce compte est illisible. Réimportez-le dans Paramètres, sur la fiche du compte, ou désactivez « Chiffrer » pour l'envoyer en clair.")
+    ? t("Ce message doit partir chiffré, mais le certificat de ce compte est illisible. Réimportez-le dans Paramètres › Sécurité, ou désactivez « Chiffrer » pour l'envoyer en clair.")
     : t("Ce message doit partir chiffré, mais le certificat de ce compte n'est pas disponible. Choisissez un compte qui a un certificat, ou désactivez « Chiffrer » pour l'envoyer en clair.");
   const unavailableRef = useRef(unavailableText);
   unavailableRef.current = unavailableText;
@@ -315,6 +318,7 @@ export function Compose({ init, accounts, onSend, onDiscard, onSchedule }: Props
       references: init.references,
       sendKey: sendKey.current,
       ...secureFlags(sign, encrypt, canSign),
+      readReceipt,
     };
     const attachments: AttachmentInput[] = files.map(({ key, size, ...input }) => {
       void key;
@@ -773,6 +777,16 @@ export function Compose({ init, accounts, onSend, onDiscard, onSchedule }: Props
             {t("Signer")}
           </ToggleButton>
         )}
+        <ToggleButton
+          appearance="subtle"
+          checked={readReceipt}
+          icon={<MailCheckmark20Regular />}
+          disabled={sending}
+          onClick={() => setReadReceipt((on) => !on)}
+          title={t("Demander au destinataire un accusé de lecture : il est libre de l'envoyer ou non.")}
+        >
+          {t("Accusé de lecture")}
+        </ToggleButton>
         {(canSign || encrypt) && (
           <ToggleButton
             appearance="subtle"
@@ -817,7 +831,7 @@ export function Compose({ init, accounts, onSend, onDiscard, onSchedule }: Props
         <MessageBar intent="warning" className="compose-error">
           <MessageBarBody>
             {t(
-              "Certificat d'une autorité inconnue pour : {addresses}. Avant d'écrire des informations sensibles, vérifiez avec eux son empreinte (Paramètres › Courrier).",
+              "Certificat d'une autorité inconnue pour : {addresses}. Avant d'écrire des informations sensibles, vérifiez avec eux son empreinte (Paramètres › Sécurité).",
               { addresses: unverified.join(", ") },
             )}
           </MessageBarBody>

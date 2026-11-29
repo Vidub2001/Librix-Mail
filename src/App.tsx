@@ -9,18 +9,24 @@ import {
   useToastController,
 } from "@fluentui/react-components";
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
-import { ChoiceDialog, ConfirmDialog, NewFolderDialog, PromptDialog } from "./components/Dialogs";
+import { AnswerDialog, ChoiceDialog, ConfirmDialog, NewFolderDialog, PromptDialog } from "./components/Dialogs";
 import { MovePicker } from "./components/MovePicker";
 import { rememberMoveTarget } from "./move-targets";
 import { ReconnectBar } from "./components/ReconnectBar";
 import { listen } from "@tauri-apps/api/event";
 import { api, runningInTauri } from "./api";
 import { backups, clearBackup } from "./drafts";
-import { useMailSettings } from "./settings";
+import { loadLabels, useMailSettings } from "./settings";
+import { labelSearch, labelsOf } from "./labels";
+import { LabelChips, LabelMenuList, LabelPanel, labelState } from "./components/Labels";
 import { conversationsIn, useGeneral } from "./general";
 import { mergeConversations, threadRows, withConversations } from "./conversations";
 import { useReminders } from "./reminders";
-import { announceArrivals, newRule, runInboxRules, type Rule } from "./rules";
+import { announceArrivals, exemptFromRules, newRule, runInboxRules, type Rule } from "./rules";
+import { returnDue, snooze, type LaterDeps } from "./later";
+import { MDN_SENT, RECEIPT_ASK, receiptAction } from "./receipts";
+import { ReceiptBar } from "./components/ReceiptBar";
+import { LaterDialog, LaterMenuList, LaterPanel } from "./components/Later";
 import { answerInvitation, applyInvitation, eventWhen } from "./invitation";
 import { announceInvitations, newInvitations } from "./invites";
 import { failedInit, newDraft, replyDraft } from "./compose";
@@ -38,9 +44,12 @@ import { longDate } from "./format";
 import { MessageList, type FilterMode, type SortMode } from "./components/MessageList";
 import { NavRail } from "./components/NavRail";
 import { ReadingPane } from "./components/ReadingPane";
-import { pickById, whenAccepted, withFlag } from "./selection";
+import { pickById, whenAccepted, withFlag, withKeyword } from "./selection";
 import { useUpdateCheck } from "./updates";
 import { UpdateDialog } from "./components/UpdateDialog";
+import { AgendaColumn } from "./components/AgendaColumn";
+import { loadAgendaShown, saveAgendaShown } from "./agenda";
+import { PIM_CHANGED } from "./api";
 import { ShortcutsDialog } from "./components/ShortcutsDialog";
 import { shortcutFor, type ShortcutId } from "./shortcuts";
 import type {
@@ -244,6 +253,23 @@ function Shell({ theme }: { theme: ReturnType<typeof useThemeMode> }) {
   );
 
   const fail = useCallback((e: unknown) => notify(t("Erreur"), String(e), "error"), [notify]);
+
+  // Trousseau du système indisponible : le cache local est en clair sur le
+  // disque. Dit une fois au démarrage, pas seulement dans le journal (audit 0.5.0).
+  useEffect(() => {
+    api
+      .portableStatus()
+      .then((st) => {
+        if (st.plainCache) {
+          notify(
+            t("Cache local non chiffré"),
+            t("Le trousseau du système ne répond pas : les messages gardés sur cet ordinateur ne sont pas chiffrés. Vérifiez le trousseau, puis relancez Librix Mail."),
+            "error",
+          );
+        }
+      })
+      .catch(() => {});
+  }, [notify]);
 
   /** Fenêtre de saisie ou de confirmation en cours (dossiers). */
   const [dialog, setDialog] = useState<JSX.Element | null>(null);
@@ -555,6 +581,57 @@ function Shell({ theme }: { theme: ReturnType<typeof useThemeMode> }) {
     if (failures.length > 0) notify(t("Règles : classement incomplet"), failures.slice(0, 3).join("\n"), "error");
   };
 
+  // « Me le rappeler plus tard » (lot PT) : dossier « Plus tard » de chaque
+  // compte, heure du retour dans un mot-clé caché du message.
+  const laterDeps: LaterDeps = {
+    folders: () => foldersRef.current,
+    list: (id) => api.listMessages(id),
+    move: (ids, target) => api.moveMessages(ids, target),
+    setLabel: (ids, key, on) => api.setLabel(ids, key, on),
+    setSeen: (ids, seen) => api.setSeen(ids, seen),
+    createFolder: async (accountId, name) => {
+      const listing = await api.createFolder(accountId, null, name);
+      setFolders(listing.folders);
+      foldersRef.current = listing.folders;
+      return listing.folders.find((f) => f.accountId === accountId && f.parentId === null && f.name === name);
+    },
+    exempt: exemptFromRules,
+  };
+  const laterDepsRef = useRef(laterDeps);
+  laterDepsRef.current = laterDeps;
+
+  // Retours à l'heure dite : vérifiés chaque minute dans le cache, et le dossier
+  // relu sur le serveur toutes les dix minutes (message mis de côté ailleurs).
+  useEffect(() => {
+    let tick = 0;
+    const check = async () => {
+      const deps = laterDepsRef.current;
+      const synced = tick++ % 10 === 0;
+      const { returned, failed } = await returnDue(
+        { ...deps, list: synced ? (id) => api.syncMessages(id) : deps.list },
+        Math.floor(Date.now() / 1000),
+      );
+      if (returned > 0) {
+        notify(
+          returned > 1 ? t("{n} messages sont revenus") : t("Un message est revenu"),
+          t("De retour dans la boîte de réception, non lus."),
+          "info",
+        );
+        void reloadFolders();
+        if (folderRef.current) void reloadMessages(folderRef.current);
+      }
+      const shown = failed.filter((f) => !isNetworkError(f));
+      if (shown.length > 0) notify(t("Retour des messages mis de côté incomplet"), shown.slice(0, 3).join("\n"), "error");
+    };
+    const first = window.setTimeout(check, 8_000);
+    const timer = window.setInterval(check, 60_000);
+    return () => {
+      window.clearTimeout(first);
+      window.clearInterval(timer);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   // « Appliquer maintenant » (Paramètres › Règles) : listes et compteurs à jour.
   useEffect(() => {
     const refresh = () => {
@@ -586,7 +663,10 @@ function Shell({ theme }: { theme: ReturnType<typeof useThemeMode> }) {
   }, [flushPending, runPrefetch]);
 
   // Synchronisation automatique (fréquence réglée dans Paramètres › Courrier), puis contenu des nouveaux messages.
-  const { syncMinutes } = useMailSettings();
+  const mailSettings = useMailSettings();
+  const { syncMinutes } = mailSettings;
+  /** Étiquettes définies (lot ET), dans l'ordre des Paramètres. */
+  const labelViews = useMemo(() => loadLabels(mailSettings), [mailSettings]);
   useEffect(() => {
     const timer = window.setInterval(async () => {
       await flushPending();
@@ -816,11 +896,13 @@ function Shell({ theme }: { theme: ReturnType<typeof useThemeMode> }) {
     setSearchQuery(q);
     setSearching(true);
     setSelectedIds([]);
+    // Étiquettes cherchées par leur nom : remplacé par leur mot-clé (lot ET).
+    const sent = labelSearch(q, labelViews);
     try {
-      const local = await api.searchLocal(q);
+      const local = await api.searchLocal(sent);
       if (seq !== searchSeq.current) return;
       setSearchResults(local);
-      const server = await api.searchMessages(q);
+      const server = await api.searchMessages(sent);
       if (seq !== searchSeq.current) return;
       const found = new Set(server.results.map((m) => m.id));
       setSearchResults([...server.results, ...local.filter((m) => !found.has(m.id))].sort((a, b) => b.date - a.date));
@@ -1079,6 +1161,27 @@ function Shell({ theme }: { theme: ReturnType<typeof useThemeMode> }) {
           for (const e of fresh.slice(0, 3)) notify(t("Nouvelle invitation : {title}", { title: e.summary || t("(sans titre)") }), eventWhen(e));
         })
         .catch(() => {});
+      // Agenda trouvé sur un autre site que la messagerie (audit S17) : une question, gardée.
+      const question = report.questions?.[0];
+      if (question) {
+        const account = accounts.find((a) => a.id === question.accountId);
+        setDialog(
+          <AnswerDialog
+            title={t("Agenda trouvé sur {site}", { site: question.site })}
+            message={t(
+              "La recherche de l'agenda et des contacts du compte « {account} » a trouvé {site}, qui n'est pas le serveur de sa messagerie. Lui envoyer le mot de passe du compte ? Répondez non si vous ne connaissez pas ce site.",
+              { account: account?.name ?? question.accountId, site: question.site },
+            )}
+            yes={t("Envoyer le mot de passe")}
+            no={t("Ne pas l'envoyer")}
+            onAnswer={async (yes) => {
+              await api.answerDavSite(question.accountId, question.site, yes);
+              if (yes) window.dispatchEvent(new Event("librix:pim-sync"));
+            }}
+            onClose={() => setDialog(null)}
+          />,
+        );
+      }
       const shown = report.errors.filter((e) => manual || !isNetworkError(e.message));
       if (shown.length > 0) {
         const name = (id: string) => accounts.find((a) => a.id === id)?.name ?? id;
@@ -1102,9 +1205,32 @@ function Shell({ theme }: { theme: ReturnType<typeof useThemeMode> }) {
     return () => window.removeEventListener("librix:pim-sync", again);
   }, []);
 
+  // Rendez-vous, tâche ou contact enregistré ou supprimé dans cette fenêtre
+  // (agenda, tâches, invitation) : tout ce qui les affiche est relu (lot AG).
+  useEffect(() => {
+    const changed = () => setPimVersion((v) => v + 1);
+    window.addEventListener(PIM_CHANGED, changed);
+    return () => window.removeEventListener(PIM_CHANGED, changed);
+  }, []);
+
   const openView = (next: "calendar" | "contacts") => {
+    setCalendarDay(null);
     setView(next);
     void syncPimRef.current();
+  };
+
+  // Colonne Agenda de la vue courrier (lot AG) : affichée ou non, choix gardé.
+  const [agendaShown, setAgendaShown] = useState(loadAgendaShown);
+  const toggleAgenda = () =>
+    setAgendaShown((shown) => {
+      saveAgendaShown(!shown);
+      return !shown;
+    });
+  /** Jour sur lequel ouvrir l'agenda (clic dans la colonne) ; null : aujourd'hui. */
+  const [calendarDay, setCalendarDay] = useState<number | null>(null);
+  const openCalendarDay = (day: number) => {
+    openView("calendar");
+    setCalendarDay(day);
   };
 
   /** Compte affiché seul (clic sur son avatar dans le bandeau), sinon tous. */
@@ -1223,6 +1349,80 @@ function Shell({ theme }: { theme: ReturnType<typeof useThemeMode> }) {
     );
   };
 
+  /** Pose ou retire une étiquette (lot ET) ; l'affichage suit si le backend accepte. */
+  const setLabel = async (ids: number[], key: string, on: boolean) => {
+    await whenAccepted(
+      api.setLabel(ids, key, on),
+      () => patchList((list) => withKeyword(list, ids, key, on)),
+      fail,
+      refreshPending,
+    );
+  };
+
+  /** Met les messages `ids` de côté jusqu'à `at` (secondes Unix), lot PT. */
+  const snoozeIds = async (ids: number[], at: number) => {
+    const chosen = new Set(ids);
+    const list = [...messages, ...(searchResults ?? [])].filter((m, i, all) => chosen.has(m.id) && all.findIndex((x) => x.id === m.id) === i);
+    if (list.length === 0) return;
+    hide(ids);
+    setSelectedIds([]);
+    setCurrent((c) => (c && ids.includes(c.id) ? null : c));
+    try {
+      const n = await snooze(laterDepsRef.current, list, at);
+      notify(
+        n > 1 ? t("{n} messages mis de côté", { n }) : t("Message mis de côté"),
+        t("Retour dans la boîte de réception : {when}", { when: longDate(at) }),
+      );
+    } catch (e) {
+      fail(e);
+    } finally {
+      hide(ids, false);
+      if (folderId) await reloadMessages(folderId);
+      void reloadFolders();
+    }
+  };
+  /** Fenêtre « Choisir la date et l'heure » du retour. */
+  const chooseLater = (ids: number[]) =>
+    setDialog(<LaterDialog onPick={(at) => void snoozeIds(ids, at)} onClose={() => setDialog(null)} />);
+
+  /** Clic droit › Me le rappeler plus tard : la sélection si le message en fait partie. */
+  const laterPanel = (m: MessageSummary, close: () => void) => {
+    const ids = selectionWith(m);
+    return <LaterPanel onPick={(at) => void snoozeIds(ids, at)} onChoose={() => chooseLater(ids)} close={close} />;
+  };
+
+  /** Retire toutes les étiquettes montrées des messages `ids` (les marques cachées restent). */
+  const clearLabels = async (ids: number[]) => {
+    const chosen = new Set(ids);
+    const keys = new Set(
+      [...messages, ...(searchResults ?? [])]
+        .filter((m) => chosen.has(m.id))
+        .flatMap((m) => labelsOf(m.flags.keywords, labelViews).map((l) => l.key)),
+    );
+    for (const key of keys) await setLabel(ids, key, false);
+  };
+
+  /** Mots-clés des messages `ids`, pour l'état des cases du menu « Étiqueter ». */
+  const keywordsOf = (ids: number[]) => {
+    const chosen = new Set(ids);
+    return [...messages, ...(searchResults ?? [])].filter((m) => chosen.has(m.id)).map((m) => m.flags.keywords);
+  };
+
+  /** Clic droit › Étiqueter : la sélection si le message en fait partie, sinon lui seul. */
+  const labelPanel = (m: MessageSummary, close: () => void) => {
+    const ids = selectionWith(m);
+    const lists = keywordsOf(ids);
+    return (
+      <LabelPanel
+        views={labelViews}
+        state={(key) => labelState(lists, key)}
+        onToggle={(key, on) => void setLabel(ids, key, on)}
+        onClear={() => void clearLabels(ids)}
+        close={close}
+      />
+    );
+  };
+
   const toggleFlag = async () => {
     await whenAccepted(
       api.setFlagged(actionIds, !allFlagged),
@@ -1262,6 +1462,17 @@ function Shell({ theme }: { theme: ReturnType<typeof useThemeMode> }) {
         search: () => document.querySelector<HTMLInputElement>(".list-search input")?.focus(),
         help: () => setShortcutsOpen(true),
       };
+      // Étiquettes au clavier (lot ET) : 1 à 9 dans l'ordre de la liste, 0 pour toutes les retirer.
+      if (id === "label" || id === "unlabel") {
+        if (!some) return;
+        e.preventDefault();
+        if (id === "unlabel") return void clearLabels(actionIds);
+        const view = labelViews[Number(e.key) - 1];
+        if (!view) return;
+        const lists = keywordsOf(actionIds);
+        void setLabel(actionIds, view.key, labelState(lists, view.key) !== true);
+        return;
+      }
       const action = run[id];
       if (!action) return;
       e.preventDefault();
@@ -1742,6 +1953,11 @@ function Shell({ theme }: { theme: ReturnType<typeof useThemeMode> }) {
         });
       return;
     }
+    if (e.type === "pim") {
+      // Invitation ajoutée ou acceptée dans la fenêtre d'un message (lot AG).
+      setPimVersion((v) => v + 1);
+      return;
+    }
     if (e.type === "draft") {
       // Brouillon enregistré depuis une fenêtre de rédaction : « Brouillons » affiché à jour.
       const shown = folderRef.current;
@@ -1844,6 +2060,46 @@ function Shell({ theme }: { theme: ReturnType<typeof useThemeMode> }) {
   }, [dispatchToast]);
 
   const openMessage = selectedIds.length === 1 ? current : null;
+  /** Colonne Agenda (lot AG), en dernière colonne de la grille. */
+  const agendaColumn = agendaShown ? " minmax(240px, 290px)" : "";
+
+  // Accusé de lecture demandé (lot AR) : bandeau, ou envoi d'office (« Toujours »).
+  const currentKeywords = current
+    ? ([...messages, ...(searchResults ?? [])].find((m) => m.id === current.id)?.flags.keywords ?? current.flags.keywords)
+    : undefined;
+  /** Accusés automatiques refusés par le backend (audit S9) : demandés à la place. */
+  const [receiptAsked, setReceiptAsked] = useState<ReadonlySet<number>>(new Set());
+  const computedReceipt = current
+    ? receiptAction(
+        current,
+        currentKeywords,
+        mailSettings.receipts ?? "ask",
+        accounts.find((a) => a.id === current.accountId)?.email ?? "",
+        folderById.get(current.folderId)?.role,
+      )
+    : "none";
+  const receipt = computedReceipt === "auto" && current && receiptAsked.has(current.id) ? "ask" : computedReceipt;
+  const answerReceipt = async (id: number, send: boolean, automatic = false) => {
+    try {
+      // Refus noté par le backend (audit S10) : la question n'est plus posée, même
+      // si le serveur ne garde pas `$MDNSent`.
+      if (send) await api.sendReceipt(id, automatic);
+      else await api.dismissReceipt(id);
+      patchList((list) => withKeyword(list, [id], MDN_SENT, true));
+      if (send && !automatic) notify(t("Accusé de lecture envoyé"));
+    } catch (e) {
+      // Envoi d'office refusé (expéditeur non authentifié, plafond atteint) : bandeau.
+      if (automatic && String(e).includes(RECEIPT_ASK)) setReceiptAsked((s) => new Set(s).add(id));
+      else fail(e);
+    }
+  };
+  const autoReceipts = useRef(new Set<number>());
+  useEffect(() => {
+    if (receipt !== "auto" || !current || autoReceipts.current.has(current.id)) return;
+    autoReceipts.current.add(current.id);
+    void answerReceipt(current.id, true, true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [receipt, current?.id]);
 
   return (
     <div className="shell">
@@ -1871,7 +2127,15 @@ function Shell({ theme }: { theme: ReturnType<typeof useThemeMode> }) {
       {view === "calendar" && (
         <main className="main">
           <Suspense fallback={<Loading />}>
-            <CalendarView accounts={accounts} notify={notify} version={pimVersion} syncing={pimSyncing} onSync={() => syncPim(true)} />
+            <CalendarView
+              key={calendarDay ?? "today"}
+              accounts={accounts}
+              notify={notify}
+              version={pimVersion}
+              syncing={pimSyncing}
+              onSync={() => syncPim(true)}
+              startDay={calendarDay ?? undefined}
+            />
           </Suspense>
         </main>
       )}
@@ -1892,16 +2156,16 @@ function Shell({ theme }: { theme: ReturnType<typeof useThemeMode> }) {
       )}
       <main className="main" hidden={view !== "mail"}>
         <div
-          className={`panes layout-${layout}`}
+          className={`panes layout-${layout}${agendaShown ? " with-agenda" : ""}`}
           style={
             layout === "right"
-              ? { gridTemplateColumns: `${widths.folder}px 5px minmax(260px, ${widths.list}px) 5px minmax(320px, 1fr)` }
+              ? { gridTemplateColumns: `${widths.folder}px 5px minmax(260px, ${widths.list}px) 5px minmax(320px, 1fr)${agendaColumn}` }
               : layout === "bottom"
                 ? {
-                    gridTemplateColumns: `${widths.folder}px 5px minmax(320px, 1fr)`,
+                    gridTemplateColumns: `${widths.folder}px 5px minmax(320px, 1fr)${agendaColumn}`,
                     gridTemplateRows: `minmax(120px, ${listHeight}px) 5px minmax(160px, 1fr)`,
                   }
-                : { gridTemplateColumns: `${widths.folder}px 5px minmax(320px, 1fr)` }
+                : { gridTemplateColumns: `${widths.folder}px 5px minmax(320px, 1fr)${agendaColumn}` }
           }
         >
           <FolderPane
@@ -2007,6 +2271,9 @@ function Shell({ theme }: { theme: ReturnType<typeof useThemeMode> }) {
             onQuickDelete={quickDelete}
             onMenuDelete={menuDelete}
             movePanel={movePanel}
+            labelPanel={labelPanel}
+            laterPanel={laterPanel}
+            labelViews={labelViews}
             onMenuRestore={menuRestore}
             restorable={(m) => inTrash(m.id)}
             onCreateRule={createRule}
@@ -2042,6 +2309,25 @@ function Shell({ theme }: { theme: ReturnType<typeof useThemeMode> }) {
                 )
               }
               message={current}
+              labels={
+                current && (
+                  <LabelChips
+                    keywords={[...messages, ...(searchResults ?? [])].find((m) => m.id === current.id)?.flags.keywords ?? current.flags.keywords}
+                    views={labelViews}
+                  />
+                )
+              }
+              receipt={
+                current &&
+                receipt === "ask" && (
+                  <ReceiptBar
+                    key={current.id}
+                    to={current.receiptTo ?? ""}
+                    check={current.receiptCheck}
+                    onAnswer={(send) => answerReceipt(current.id, send)}
+                  />
+                )
+              }
               loading={loadingMessage && !current}
               selectionCount={selectedIds.length}
               dark={theme.dark}
@@ -2060,6 +2346,17 @@ function Shell({ theme }: { theme: ReturnType<typeof useThemeMode> }) {
                   onMove={(id) => moveTo(id, actionIds)}
                   onToggleSeen={toggleSeen}
                   onToggleFlag={toggleFlag}
+                  labelMenu={
+                    <LabelMenuList
+                      views={labelViews}
+                      state={(key) => labelState(keywordsOf(actionIds), key)}
+                      onToggle={(key, on) => void setLabel(actionIds, key, on)}
+                      onClear={() => void clearLabels(actionIds)}
+                    />
+                  }
+                  laterMenu={<LaterMenuList onPick={(at) => void snoozeIds(actionIds, at)} onChoose={() => chooseLater(actionIds)} />}
+                  agendaShown={agendaShown}
+                  onToggleAgenda={toggleAgenda}
                   onPopOut={
                     openMessage
                       ? () =>
@@ -2092,6 +2389,15 @@ function Shell({ theme }: { theme: ReturnType<typeof useThemeMode> }) {
                   notify(t("Réponse non envoyée"), String(e), "error");
                 }
               }}
+            />
+          )}
+          {agendaShown && (
+            <AgendaColumn
+              accounts={accounts}
+              version={pimVersion}
+              notify={notify}
+              onOpenDay={openCalendarDay}
+              onClose={toggleAgenda}
             />
           )}
         </div>

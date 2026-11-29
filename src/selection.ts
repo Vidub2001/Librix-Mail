@@ -22,6 +22,20 @@ export function withFlag(
   return list.map((m) => (set.has(m.id) && m.flags[flag] !== value ? { ...m, flags: { ...m.flags, [flag]: value } } : m));
 }
 
+/** Étiquette posée ou retirée sur les messages `ids` (lot ET), casse ignorée. */
+export function withKeyword(list: readonly MessageSummary[], ids: Iterable<number>, keyword: string, on: boolean): MessageSummary[] {
+  const set = new Set(ids);
+  const low = keyword.toLowerCase();
+  return list.map((m) => {
+    if (!set.has(m.id)) return m;
+    const keywords = m.flags.keywords ?? [];
+    const has = keywords.some((k) => k.toLowerCase() === low);
+    if (has === on) return m;
+    const next = on ? [...keywords, keyword] : keywords.filter((k) => k.toLowerCase() !== low);
+    return { ...m, flags: { ...m.flags, keywords: next } };
+  });
+}
+
 /**
  * Lance `call` et n'applique `apply` (changement de l'affichage) que si le
  * backend a accepté (audit B3) ; sinon l'erreur va à `fail`. `always` passe

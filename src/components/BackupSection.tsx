@@ -284,6 +284,14 @@ export function BackupSection({ accountCount }: { accountCount: number }) {
                       : t("1 contact et rendez-vous « Sur cet ordinateur ».")}
                   </div>
                 )}
+                {(info.rules ?? 0) > 0 && (
+                  <div>
+                    {info.rules === 1
+                      ? t("1 règle de tri, appliquée au courrier dès l'import.")
+                      : t("{n} règles de tri, appliquées au courrier dès l'import.", { n: info.rules ?? 0 })}
+                  </div>
+                )}
+                <div>{t("Ne restaurez qu'une sauvegarde que vous avez faite vous-même : elle apporte ses comptes, ses règles et ses réglages.")}</div>
                 <div className="backup-warning">
                   {accountCount > 0
                     ? accountCount > 1

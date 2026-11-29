@@ -1,11 +1,15 @@
-// Paramètres › À propos : version, crédits et licences des composants tiers.
+// Paramètres › À propos : version, recherche d'une mise à jour (lot AG),
+// crédits et licences des composants tiers.
 import { Button, SearchBox, Spinner } from "@fluentui/react-components";
-import { ChevronDown16Regular, ChevronRight16Regular, Open16Regular } from "@fluentui/react-icons";
+import { ArrowSync16Regular, ChevronDown16Regular, ChevronRight16Regular, Open16Regular } from "@fluentui/react-icons";
 import { getVersion } from "@tauri-apps/api/app";
 import { useEffect, useMemo, useState } from "react";
 import { api, runningInTauri } from "../api";
 import logo from "../assets/logo.png";
 import { t } from "../i18n";
+import type { NewVersion, UpdateChannel } from "../types";
+import { skipVersion } from "../updates";
+import { UpdateDialog } from "./UpdateDialog";
 
 interface Pkg {
   name: string;
@@ -30,6 +34,66 @@ const CREDITS = [
   ["Fluent UI", t("composants et icônes (licence MIT)"), "https://react.fluentui.dev"],
   ["SQLite", t("cache local des messages"), "https://sqlite.org"],
 ] as const;
+
+/** Résultat de « Rechercher une mise à jour ». */
+type UpdateState =
+  | { kind: "idle" }
+  | { kind: "checking" }
+  | { kind: "current" }
+  | { kind: "found"; found: NewVersion }
+  | { kind: "error"; error: string };
+
+/**
+ * « Rechercher une mise à jour » : GitHub est interrogé tout de suite, même si
+ * le rappel quotidien est désactivé ou si cette version a été écartée.
+ * Installation par Flatpak ou Snap : le gestionnaire de logiciels s'en charge.
+ */
+function UpdateCheck() {
+  const [channel, setChannel] = useState<UpdateChannel | null>(null);
+  const [state, setState] = useState<UpdateState>({ kind: "idle" });
+  useEffect(() => {
+    api.updateChannel().then(setChannel, () => setChannel("github"));
+  }, []);
+  if (channel === null) return null;
+  if (channel !== "github") {
+    return <div className="muted about-update">{t("Mises à jour installées par le gestionnaire de logiciels du système.")}</div>;
+  }
+  const check = async () => {
+    setState({ kind: "checking" });
+    try {
+      const found = await api.checkUpdate();
+      setState(found && found.version ? { kind: "found", found } : { kind: "current" });
+    } catch (e) {
+      setState({ kind: "error", error: String(e) });
+    }
+  };
+  return (
+    <div className="about-update">
+      <Button size="small" icon={<ArrowSync16Regular />} disabled={state.kind === "checking"} onClick={() => void check()}>
+        {t("Rechercher une mise à jour")}
+      </Button>
+      <span className="muted" role="status">
+        {state.kind === "checking"
+          ? t("Recherche…")
+          : state.kind === "current"
+            ? t("Librix Mail est à jour.")
+            : state.kind === "error"
+              ? t("Recherche impossible : {error}", { error: state.error })
+              : ""}
+      </span>
+      {state.kind === "found" && (
+        <UpdateDialog
+          found={state.found}
+          onLater={() => setState({ kind: "idle" })}
+          onSkip={() => {
+            skipVersion(state.found.version);
+            setState({ kind: "idle" });
+          }}
+        />
+      )}
+    </div>
+  );
+}
 
 export function AboutSection() {
   const [version, setVersion] = useState<string | null>(null);
@@ -120,6 +184,7 @@ export function AboutSection() {
             <div className="muted">{t("Version {version}", { version: version ?? "…" })}</div>
             <div className="about-tagline">{t("Client de messagerie multi-comptes")}</div>
             <div className="muted about-copyright">{t("© {year} Fabrice Joffre. Tous droits réservés.", { year: new Date().getFullYear() })}</div>
+            <UpdateCheck />
           </div>
         </div>
 

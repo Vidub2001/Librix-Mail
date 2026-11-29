@@ -488,7 +488,8 @@ fn ensure_selected(s: &mut Session, mailbox: &str, known: Option<u32>) -> imap_l
 }
 
 fn flags_from(item: &FetchItem) -> Flags {
-    Flags { seen: item.has_flag("\\Seen"), flagged: item.has_flag("\\Flagged"), answered: item.has_flag("\\Answered") }
+    let list = item.flags();
+    Flags::from_imap(list.iter().map(String::as_str))
 }
 
 fn now() -> i64 {
@@ -1392,7 +1393,7 @@ fn body_record(raw: &[u8]) -> (mimeparse::Parsed, String, BodyExtra) {
     // Message chiffré (lot D3a) : rien en clair dans le cache, seulement le
     // message chiffré, déchiffré en mémoire à chaque ouverture (`Router::open`).
     let encrypted = smime::is_encrypted(raw);
-    let opened = if encrypted { None } else { smime::opaque_content(raw) };
+    let opened = if encrypted { None } else { smime::signed_content(raw) };
     let mut parsed = mimeparse::parse(opened.as_deref().unwrap_or(raw));
     let signature = if encrypted { cache::ENCRYPTED.to_string() } else { smime::column(raw, now()) };
     if encrypted {
@@ -1406,6 +1407,7 @@ fn body_record(raw: &[u8]) -> (mimeparse::Parsed, String, BodyExtra) {
     }
     let html = if encrypted { String::new() } else { mimeparse::display_html(&parsed) };
     let addresses = |name: &str| compose::header_value(raw, name).map_or_default(|v| compose::parse_address_list(&v));
+    let (receipt_to, receipt_check) = crate::mdn::request(raw);
     let extra = BodyExtra {
         to_list: addresses("To"),
         cc_list: addresses("Cc"),
@@ -1422,6 +1424,8 @@ fn body_record(raw: &[u8]) -> (mimeparse::Parsed, String, BodyExtra) {
         signature,
         ciphertext: if encrypted { raw.to_vec() } else { Vec::new() },
         sender_check: crate::authres::verdict(raw).to_owned(),
+        receipt_to,
+        receipt_check: receipt_check.to_owned(),
     };
     (parsed, html, extra)
 }
@@ -1710,7 +1714,7 @@ impl Router {
                 subject: summary.subject.clone(),
                 preview: summary.preview.clone(),
                 date: summary.date,
-                flags: summary.flags,
+                flags: summary.flags.clone(),
                 has_attachments: summary.has_attachments,
                 thread: None,
             };
@@ -1732,6 +1736,8 @@ impl Router {
             signature: if extra.signature == cache::UNSIGNED { String::new() } else { extra.signature },
             encryption: String::new(),
             sender_check: extra.sender_check,
+            receipt_to: extra.receipt_to,
+            receipt_check: extra.receipt_check,
         })
     }
 
@@ -1992,8 +1998,9 @@ impl Router {
             None
         };
         let raw = decrypted.as_deref().unwrap_or(raw);
-        // Pièces jointes d'un message signé « opaque » : dans sa signature (lot D1).
-        let opened = smime::opaque_content(raw);
+        // Pièces jointes d'un message signé : dans la partie que la signature couvre
+        // (lot D1 pour « opaque », audit S19 pour une signature détachée).
+        let opened = smime::signed_content(raw);
         mimeparse::attachment(opened.as_deref().unwrap_or(raw), index)
             .ok_or_else(|| MailError::NotFound(tr!("pièce jointe n° {index}", index = index)))
     }
@@ -2235,7 +2242,8 @@ impl Router {
         let mut refused_in_a_row = 0;
         for bytes in messages {
             let internal_date = crate::mimeparse::parse(&bytes).date.unwrap_or_else(now);
-            let raw = RawMessage { bytes, flags: Flags { seen: true, flagged: false, answered: false }, internal_date };
+            let raw =
+                RawMessage { bytes, flags: Flags { seen: true, flagged: false, answered: false, keywords: Vec::new() }, internal_date };
             match self.append(folder_id, &raw) {
                 Ok(_) => {
                     report.imported += 1;
@@ -2499,6 +2507,10 @@ impl Router {
         };
 
         let mut report = SendReport { recipients: u32::try_from(recipients.len()).unwrap_or(u32::MAX), saved_in: None, warning: None };
+        // Accusé de lecture (lot AR) : pas de copie dans « Éléments envoyés », comme Thunderbird.
+        if draft.disposition.is_some() {
+            return Ok(report);
+        }
         // Outlook.com range lui-même dans « Éléments envoyés » ce qui part par
         // son API comme par son serveur SMTP : une copie de plus ferait doublon
         // (relecture complète n° 28).
@@ -2622,7 +2634,7 @@ impl Router {
                     // Pas d'aperçu en clair pour un brouillon chiffré.
                     preview: if draft.encrypt { String::new() } else { mail_core::mime::preview(&draft.html, 140) },
                     date,
-                    flags: Flags { seen: true, flagged: false, answered: false },
+                    flags: Flags { seen: true, flagged: false, answered: false, keywords: Vec::new() },
                     has_attachments: !draft.attachments.is_empty(),
                     thread: None,
                 };
@@ -2978,7 +2990,20 @@ impl Router {
 
     // ------------------------------------------------------------ flags
 
-    /// Pose ou retire un flag (`\Seen`, `\Flagged`) sur le serveur, puis dans le cache.
+    /// Pose ou retire une étiquette (lot ET), par son mot-clé IMAP.
+    ///
+    /// # Errors
+    ///
+    /// Mot-clé invalide (il partirait tel quel dans `UID STORE`), ou erreur
+    /// de [`Router::set_flag`].
+    pub fn set_label(&self, ids: &[MessageId], keyword: &str, on: bool) -> Result<(), MailError> {
+        if !mail_core::keywords::is_keyword(keyword) {
+            return Err(MailError::Backend(tr!("Étiquette invalide : « {keyword} »", keyword = keyword)));
+        }
+        self.set_flag(ids, keyword, on)
+    }
+
+    /// Pose ou retire un flag (`\Seen`, `\Flagged`, ou un mot-clé) sur le serveur, puis dans le cache.
     pub fn set_flag(&self, ids: &[MessageId], flag: &str, on: bool) -> Result<(), MailError> {
         let mut groups: Vec<(String, String, Vec<u32>)> = Vec::new();
         for &id in ids {
@@ -2994,6 +3019,15 @@ impl Router {
             let known = self.known_validity(&account, &mailbox);
             let result = self.imap_account(&account)?.run(Lane::User, |s| {
                 ensure_selected(s, &mailbox, known)?;
+                // Un mot-clé que le dossier ne garde pas (`PERMANENTFLAGS` sans `\*`) :
+                // refusé plutôt que perdu à la synchronisation suivante (audit B9).
+                if on && !s.keeps_flag(flag) {
+                    return Err(imap_lite::Error::No(tr!(
+                        "Le serveur ne garde pas les étiquettes dans le dossier {mailbox} : « {flag} » n'est pas posée.",
+                        mailbox = mailbox,
+                        flag = flag
+                    )));
+                }
                 on_present(s, &mailbox, known, &uids, |s, uids| s.uid_store(uids, &op))
             });
             let mut uids = uids;
@@ -3146,21 +3180,20 @@ impl Router {
 
     pub fn append(&self, target: &str, raw: &RawMessage) -> mail_core::Result<MessageId> {
         let (account_id, mailbox) = Self::split_folder(target)?;
-        let mut flags = Vec::new();
-        if raw.flags.seen {
-            flags.push("\\Seen".to_string());
-        }
-        if raw.flags.flagged {
-            flags.push("\\Flagged".to_string());
-        }
-        if raw.flags.answered {
-            flags.push("\\Answered".to_string());
-        }
+        // Étiquettes comprises (lot ET) ; un serveur qui refuse les mots-clés
+        // reçoit le message sans elles plutôt que de bloquer le déplacement.
+        let flags = raw.flags.to_imap();
+        let system = Flags { keywords: Vec::new(), ..raw.flags.clone() }.to_imap();
         let date = Some(raw.internal_date).filter(|d| *d > 0).or(Some(now()));
         let mut attempts = 0;
         let uid = self
             .imap_account(&account_id)?
-            .run(Lane::User, |s| append_once(s, &mut attempts, &mailbox, &flags, date, &raw.bytes))
+            .run(Lane::User, |s| match append_once(s, &mut attempts, &mailbox, &flags, date, &raw.bytes) {
+                Err(imap_lite::Error::No(_) | imap_lite::Error::Bad(_)) if flags.len() > system.len() => {
+                    append_once(s, &mut attempts, &mailbox, &system, date, &raw.bytes)
+                }
+                other => other,
+            })
             .map_err(backend)?;
         let mut c = self.cache();
         Ok(match uid {
@@ -3370,6 +3403,7 @@ fn imap_search_keys(q: &SearchQuery) -> Vec<SearchKey> {
     if q.flagged {
         keys.push(SearchKey::Flag("FLAGGED"));
     }
+    keys.extend(q.labels.iter().map(|l| SearchKey::Keyword(l.clone())));
     keys
 }
 
@@ -3399,6 +3433,7 @@ mod tests {
         assert_eq!(keys[6], SearchKey::Date("SINCE", "1-Nov-2026".into()));
         assert_eq!(keys[7..], [SearchKey::Flag("UNSEEN"), SearchKey::Flag("FLAGGED")]);
         assert_eq!(imap_search_keys(&SearchQuery::parse("est:lu").unwrap()), [SearchKey::Flag("SEEN")]);
+        assert_eq!(imap_search_keys(&SearchQuery::parse("étiquette:$label2").unwrap()), [SearchKey::Keyword("$label2".into())]);
     }
     use std::collections::VecDeque;
     use std::io::{Read, Write};
@@ -4272,7 +4307,7 @@ mod tests {
         // Rien de mémorisé, serveur sans CONDSTORE, NOMODSEQ, autre UIDVALIDITY, MODSEQ en recul.
         assert_eq!(flag_plan(Some(7), None, &info, true, true), FlagPlan::Full);
         assert_eq!(flag_plan(Some(7), Some((500, Some(10))), &info, false, false), FlagPlan::Full);
-        let nomodseq = SelectInfo { no_modseq: true, highest_modseq: None, ..info };
+        let nomodseq = SelectInfo { no_modseq: true, highest_modseq: None, ..info.clone() };
         assert_eq!(flag_plan(Some(7), Some((500, Some(10))), &nomodseq, true, false), FlagPlan::Full);
         assert_eq!(flag_plan(Some(6), Some((500, Some(10))), &info, true, true), FlagPlan::Full);
         assert_eq!(flag_plan(None, Some((500, Some(10))), &info, true, true), FlagPlan::Full);
@@ -4454,6 +4489,7 @@ mod tests {
             oauth_client_id: String::new(),
             dav_url: String::new(),
             card_url: String::new(),
+            dav_site: String::new(),
             offline_bodies: true,
         }
     }

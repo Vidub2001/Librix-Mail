@@ -295,3 +295,14 @@ test("n° 1 : description des règles venues d'autres logiciels", () => {
   assert.equal(describeRecurrence("FREQ=MONTHLY;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=-1", "2026-11-30"), tr("Personnalisée"));
   assert.equal(describeRecurrence("FREQ=DAILY;BYDAY=MO,TU,WE,TH,FR", "2026-11-02"), describeRecurrence("FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR", "2026-11-02"));
 });
+
+test("jours occupés des mini-mois bornés à la période affichée (audit 0.5.0, B14)", async () => {
+  const { busyDays } = await import("../../src/calendar.ts");
+  const from = new Date(2026, 10, 1).getTime();
+  const to = new Date(2026, 11, 1).getTime();
+  const huge = { start: new Date(1900, 0, 1).getTime(), end: new Date(9999, 0, 1).getTime() };
+  // Sans borne : environ trois millions de jours parcourus et gardés.
+  assert.equal(busyDays([huge], from, to).size, 30);
+  const instantEvent = { start: new Date(2026, 10, 5, 10).getTime(), end: new Date(2026, 10, 5, 10).getTime() };
+  assert.deepEqual([...busyDays([instantEvent], from, to)], [new Date(2026, 10, 5).toDateString()]);
+});

@@ -120,6 +120,9 @@ pub(crate) enum WindowEvent {
         ids: Vec<u64>,
     },
     Draft,
+    /// L'agenda a changé depuis la fenêtre d'un message (invitation ajoutée ou
+    /// acceptée, lot AG) : la fenêtre principale relit agenda et colonne Agenda.
+    Pim,
     /// Une fenêtre de rédaction a confié son message au backend, qui l'envoie en
     /// arrière-plan (lot E1) ; le résultat arrive ensuite (`Sent` ou `SendFailed`).
     #[serde(rename_all = "camelCase")]
@@ -161,7 +164,7 @@ fn valid_event(event: &WindowEvent) -> bool {
             short(&report.saved_in) && short(&report.warning) && account_id.chars().count() <= MAX_EVENT_TEXT
         }
         WindowEvent::Moved { ids } | WindowEvent::Flags { ids } => ids.len() <= MAX_EVENT_IDS,
-        WindowEvent::Draft => true,
+        WindowEvent::Draft | WindowEvent::Pim => true,
         WindowEvent::Sending { account_id, held } => {
             // Délai borné comme celui du backend (lot W1) : l'avis « Envoi dans … »
             // d'une fenêtre de rédaction ne reste pas affiché des heures.
@@ -396,6 +399,19 @@ fn grant(label: &str, ids: Vec<u64>) {
     }
 }
 
+/// Messages qu'une fenêtre peut confier à la rédaction qu'elle ouvre : la
+/// fenêtre principale les choisit ; une fenêtre de message ne confie que le
+/// sien (audit 0.5.0), même si elle en déclare d'autres.
+fn granted_sources(from: &str, sources: Vec<u64>) -> Vec<u64> {
+    match from.strip_prefix("message-") {
+        None => sources,
+        Some(own) => {
+            let own: Option<u64> = own.parse().ok();
+            sources.into_iter().filter(|id| Some(*id) == own).collect()
+        }
+    }
+}
+
 /// Événement envoyé à la fenêtre d'où vient un lien réécrit.
 const LINK_EVENT: &str = "librix-link";
 
@@ -480,7 +496,7 @@ pub(crate) async fn open_window(
     }
     remember_boot(&label, WindowBoot { settings, init: init.filter(|_| label.starts_with("compose-")) });
     if label.starts_with("compose-") {
-        grant(&label, sources.unwrap_or_default());
+        grant(&label, granted_sources(from, sources.unwrap_or_default()));
     }
     let mut builder = WebviewWindowBuilder::new(&app, label.clone(), WebviewUrl::App(url.into()))
         .on_new_window(on_new_window(app.clone(), label))
@@ -498,7 +514,17 @@ pub(crate) async fn open_window(
 
 #[cfg(test)]
 mod tests {
-    use super::{allowed_window, boot_settings, forget, grant, may_reuse, remember_boot, take_boot, valid_event, WindowBoot, WindowEvent};
+    use super::{
+        allowed_window, boot_settings, forget, grant, granted_sources, may_reuse, remember_boot, take_boot, valid_event, WindowBoot,
+        WindowEvent,
+    };
+
+    #[test]
+    fn fenetre_de_message_ne_confie_que_son_message() {
+        assert_eq!(granted_sources("main", vec![3, 9]), vec![3, 9]);
+        assert_eq!(granted_sources("message-9", vec![3, 9, 12]), vec![9]);
+        assert_eq!(granted_sources("message-9", vec![3]), Vec::<u64>::new());
+    }
 
     #[test]
     fn b8_fenetre_fermee_oubliee() {
@@ -563,6 +589,9 @@ mod tests {
         assert!(valid_event(&serde_json::from_str(&held(30)).unwrap()), "30 s acceptées");
         assert!(!valid_event(&serde_json::from_str(&held(31)).unwrap()), "au-delà, refusé");
         assert!(valid_event(&serde_json::from_str(r#"{"type":"sending","accountId":"a"}"#).unwrap()), "envoi immédiat, sans délai");
+        // Lot AG : agenda changé dans la fenêtre d'un message.
+        assert_eq!(serde_json::from_str::<WindowEvent>(r#"{"type":"pim"}"#).unwrap(), WindowEvent::Pim);
+        assert!(valid_event(&WindowEvent::Pim));
     }
 
     #[test]

@@ -29,11 +29,10 @@ finish-args:
   - --talk-name=org.freedesktop.Notifications
   # Mots de passe et clés dans le trousseau (Secret Service).
   - --talk-name=org.freedesktop.secrets
-  # Zone de notification (StatusNotifierItem par ksni). tray-icon 0.25 réserve
-  # le nom org.kde.StatusNotifierItem-<pid>-<n>, et le pid vaut 2 dans le bac à
-  # sable : à retirer quand tray-icon s'en passera (disable_dbus_name).
+  # Zone de notification (StatusNotifierItem par ksni, src-tauri/src/tray/sni.rs) :
+  # dans le bac à sable, l'icône s'enregistre sous le nom unique de sa
+  # connexion, sans réserver de nom (lot TR).
   - --talk-name=org.kde.StatusNotifierWatcher
-  - --own-name=org.kde.StatusNotifierItem-2-1
 
 modules:
   # Rust 1.100 (version minimale du projet) : l'extension rust-stable de

@@ -144,6 +144,8 @@ impl MemoryStore {
             signature: String::new(),
             encryption: String::new(),
             sender_check: String::new(),
+            receipt_to: String::new(),
+            receipt_check: String::new(),
         })
     }
 
@@ -170,7 +172,7 @@ fn summary(id: MessageId, m: &StoredMessage, account_id: &str) -> MessageSummary
         subject: m.parsed.subject.clone(),
         preview: mime::preview(&m.parsed.body_html, 140),
         date: m.raw.internal_date,
-        flags: m.raw.flags,
+        flags: m.raw.flags.clone(),
         has_attachments: m.parsed.has_attachments,
         uid: 0,
     }

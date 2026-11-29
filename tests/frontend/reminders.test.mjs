@@ -3,7 +3,8 @@
 import { test } from "node:test";
 import { t } from "../../src/i18n.ts";
 import assert from "node:assert/strict";
-import { due, missed, ReminderState, saveFired } from "../../src/reminders.ts";
+import { due, missed, ReminderState, ReminderWatch, saveFired, whenText } from "../../src/reminders.ts";
+import { formatDate, formatTime } from "../../src/general.ts";
 
 const event = (fields) => ({
   id: "cal|1",
@@ -136,4 +137,80 @@ test("B2 : au-delà de cinq rappels manqués, les autres sont comptés", () => {
   assert.equal(lines.length, 6, "cinq rendez-vous, puis le reste");
   assert.ok(lines[0].startsWith("r0 · "), `le plus ancien d'abord : ${lines[0]}`);
   assert.equal(lines[5], t("et {n} autres", { n: 2 }));
+});
+
+const occurrence = (start, allDay = false) => ({ start, end: start + 3600_000, allDay, event: event({}) });
+
+test("B2 : moment du rendez-vous en clair, journées entières et autres jours", () => {
+  const now = at(12, 10);
+  const time = (h, m = 0) => formatTime(at(12, h, m));
+  const date = (d) => formatDate(at(d, 0));
+  assert.equal(whenText(occurrence(at(12, 0), true), now), t("aujourd'hui, toute la journée"));
+  assert.equal(whenText(occurrence(at(13, 0), true), now), t("demain, toute la journée"));
+  assert.equal(whenText(occurrence(at(20, 0), true), now), t("le {date}, toute la journée", { date: date(20) }));
+  const today = (h, m) => t("aujourd'hui à {time}", { time: time(h, m) });
+  assert.equal(whenText(occurrence(at(12, 10, 30)), now), t("{when} (dans {n} min)", { when: today(10, 30), n: 30 }));
+  assert.equal(whenText(occurrence(at(12, 9, 50)), now), t("{when} (commencé)", { when: today(9, 50) }));
+  assert.equal(whenText(occurrence(at(12, 18)), now), today(18, 0));
+  assert.equal(whenText(occurrence(at(13, 9)), now), t("demain à {time}", { time: time(9) }));
+  assert.equal(whenText(occurrence(at(20, 9)), now), t("le {date} à {time}", { date: date(20), time: time(9) }));
+});
+
+test("B2 : stockage indisponible, rappels gardés en mémoire pour la session", (ctx) => {
+  ctx.mock.timers.enable({ apis: ["Date"], now: at(12, 11, 50) });
+  const saved = globalThis.localStorage;
+  globalThis.localStorage = {
+    getItem: () => {
+      throw new Error("stockage refusé");
+    },
+    setItem: () => {
+      throw new Error("stockage refusé");
+    },
+  };
+  try {
+    const state = new ReminderState();
+    assert.deepEqual(state.fired, {});
+    assert.equal(state.lastAlive, null);
+    const events = [timed("midi", 12, 12)];
+    assert.equal(state.pass(events, at(12, 11, 50)).length, 1, "rappel montré");
+    assert.equal(state.pass(events, at(12, 11, 51)).length, 0, "pas deux fois, même sans stockage");
+  } finally {
+    globalThis.localStorage = saved;
+  }
+});
+
+test("B2 : agendas relus puis vérifiés, toutes les 5 min et toutes les 30 s, rien après l'arrêt", async (ctx) => {
+  localStorage.removeItem("librix.reminders.fired");
+  localStorage.removeItem("librix.reminders.alive");
+  ctx.mock.timers.enable({ apis: ["setInterval", "Date"], now: at(12, 11, 50) });
+  let loads = 0;
+  let events = [];
+  const shown = [];
+  const watch = new ReminderWatch(
+    () => {
+      loads += 1;
+      return loads === 2 ? Promise.reject(new Error("agenda illisible")) : Promise.resolve(events);
+    },
+    (notice) => shown.push(notice.title),
+  );
+  const unfollow = watch.follow();
+  const untick = watch.tick();
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.deepEqual(shown, [], "agenda vide au départ");
+  events = [timed("midi", 12, 12)];
+  ctx.mock.timers.tick(5 * 60_000);
+  await Promise.resolve();
+  assert.equal(loads, 2, "relu au bout de 5 min (échec gardé sans casser)");
+  ctx.mock.timers.tick(5 * 60_000);
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(loads, 3);
+  ctx.mock.timers.tick(30_000);
+  assert.deepEqual(shown, [t("Rappel : {title}", { title: "midi" })], "vérifié toutes les 30 s");
+  unfollow();
+  untick();
+  ctx.mock.timers.tick(60 * 60_000);
+  assert.equal(loads, 3, "plus de relecture après l'arrêt");
+  assert.equal(shown.length, 1, "pas de nouveau rappel");
 });

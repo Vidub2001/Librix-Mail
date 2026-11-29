@@ -10,7 +10,7 @@ import { t } from "./i18n";
 import { randomId } from "./text";
 import type { Folder, Message, MessageSummary, MoveReport } from "./types";
 
-export type RuleField = "from" | "recipients" | "subject" | "body" | "attachment";
+export type RuleField = "from" | "recipients" | "subject" | "body" | "attachment" | "label";
 export type RuleOp = "contains" | "notContains" | "is" | "startsWith" | "endsWith" | "yes" | "no";
 
 export interface RuleCondition {
@@ -19,12 +19,14 @@ export interface RuleCondition {
   value: string;
 }
 
-export type RuleActionType = "move" | "markRead" | "flag" | "delete";
+export type RuleActionType = "move" | "markRead" | "flag" | "label" | "delete";
 
 export interface RuleAction {
   type: RuleActionType;
   /** Dossier de destination (« move »), éventuellement d'un autre compte. */
   folderId?: string;
+  /** Étiquette à poser (« label », lot ET) : son mot-clé IMAP. */
+  label?: string;
 }
 
 export interface Rule {
@@ -47,6 +49,7 @@ export const FIELDS: { value: RuleField; label: string }[] = [
   { value: "subject", label: t("Objet") },
   { value: "body", label: t("Début du message") },
   { value: "attachment", label: t("Pièce jointe") },
+  { value: "label", label: t("Étiquette") },
 ];
 
 export const TEXT_OPS: { value: RuleOp; label: string }[] = [
@@ -62,10 +65,17 @@ export const ATTACHMENT_OPS: { value: RuleOp; label: string }[] = [
   { value: "no", label: t("absente") },
 ];
 
+/** Condition sur une étiquette (lot ET) : la valeur est son mot-clé. */
+export const LABEL_OPS: { value: RuleOp; label: string }[] = [
+  { value: "yes", label: t("est posée") },
+  { value: "no", label: t("n'est pas posée") },
+];
+
 export const ACTIONS: { value: RuleActionType; label: string }[] = [
   { value: "move", label: t("Déplacer vers") },
   { value: "markRead", label: t("Marquer comme lu") },
   { value: "flag", label: t("Marquer d'un indicateur") },
+  { value: "label", label: t("Étiqueter") },
   { value: "delete", label: t("Supprimer (vers la corbeille)") },
 ];
 
@@ -244,6 +254,15 @@ function loadMoved(): Record<string, number> {
   }
 }
 
+/**
+ * Messages remis dans leur boîte par Librix Mail lui-même (« Me le rappeler
+ * plus tard », lot PT) : les règles ne les reclassent pas, mais ils sont
+ * annoncés s'ils arrivent non lus, comme ceux qu'une règle a déplacés.
+ */
+export function exemptFromRules(messages: readonly MessageSummary[]) {
+  noteMoved(messages.map(messageKey));
+}
+
 /** Note les messages déplacés par une règle ; oublie ceux de plus de 30 jours. */
 function noteMoved(keys: string[], now = Date.now()) {
   if (keys.length === 0) return;
@@ -298,6 +317,10 @@ function conditionMatches(c: RuleCondition, m: MessageSummary, full: Message | n
   switch (c.field) {
     case "attachment":
       return c.op === "no" ? !m.hasAttachments : m.hasAttachments;
+    case "label": {
+      const has = hasKeyword(m, c.value);
+      return c.op === "no" ? !has : has;
+    }
     case "from":
       return textMatches(c.op, [m.fromEmail, m.fromName, `${m.fromName} <${m.fromEmail}>`], c.value);
     case "subject":
@@ -311,6 +334,12 @@ function conditionMatches(c: RuleCondition, m: MessageSummary, full: Message | n
   }
 }
 
+/** Le message porte-t-il ce mot-clé (casse ignorée) ? */
+const hasKeyword = (m: MessageSummary, key: string) => (m.flags.keywords ?? []).some((k) => k.toLowerCase() === key.trim().toLowerCase());
+
+/** Action complète : dossier choisi pour un déplacement, étiquette pour « Étiqueter ». */
+export const actionReady = (a: RuleAction) => (a.type === "move" ? !!a.folderId : a.type === "label" ? !!a.label : true);
+
 export function ruleMatches(r: Rule, m: MessageSummary, full: Message | null): boolean {
   const valid = r.conditions.filter((c) => c.field === "attachment" || c.value.trim() !== "");
   if (valid.length === 0) return false;
@@ -322,7 +351,7 @@ export function ruleMatches(r: Rule, m: MessageSummary, full: Message | null): b
 /** Règle utilisable : active, avec au moins une condition et une action complètes. */
 export function ruleReady(r: Rule): boolean {
   const conditions = r.conditions.some((c) => c.field === "attachment" || c.value.trim() !== "");
-  const actions = r.actions.some((a) => a.type !== "move" || !!a.folderId);
+  const actions = r.actions.some(actionReady);
   return r.enabled && conditions && actions;
 }
 
@@ -359,6 +388,8 @@ export async function applyRules(messages: MessageSummary[], folder: Folder, rul
 
   const seen: number[] = [];
   const flagged: number[] = [];
+  /** Étiquettes à poser (mot-clé → messages), lot ET. */
+  const labels = new Map<string, number[]>();
   const trash: number[] = [];
   const moves = new Map<string, number[]>();
 
@@ -388,6 +419,7 @@ export async function applyRules(messages: MessageSummary[], folder: Folder, rul
       for (const a of r.actions) {
         if (a.type === "markRead" && !m.flags.seen) seen.push(m.id);
         if (a.type === "flag" && !m.flags.flagged) flagged.push(m.id);
+        if (a.type === "label" && a.label && !hasKeyword(m, a.label)) labels.set(a.label, [...(labels.get(a.label) ?? []), m.id]);
         if (a.type === "delete") remove = true;
         if (a.type === "move" && a.folderId && a.folderId !== folder.id && destination === null) destination = a.folderId;
       }
@@ -416,6 +448,7 @@ export async function applyRules(messages: MessageSummary[], folder: Folder, rul
   try {
     if (seen.length) await api.setSeen(unique(seen), true);
     if (flagged.length) await api.setFlagged(unique(flagged), true);
+    for (const [key, ids] of labels) await api.setLabel(unique(ids), key, true);
   } catch (e) {
     report.failed.push(String(e));
   }

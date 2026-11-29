@@ -20,6 +20,46 @@ pub(crate) fn verdict(raw: &[u8]) -> &'static str {
     compose::header_value(raw, "Authentication-Results").map_or("", |value| judge(&value))
 }
 
+/// Expéditeur authentifié de façon positive (audit S9) : le serveur de
+/// réception a noté `dmarc=pass`, ou une signature DKIM valide d'un domaine
+/// aligné sur celui de `From` (le même, ou un domaine parent), sans aucun
+/// échec. L'absence d'en-tête ne vaut pas authentification.
+pub(crate) fn authenticated(raw: &[u8]) -> bool {
+    let Some(value) = compose::header_value(raw, "Authentication-Results") else { return false };
+    if !judge(&value).is_empty() {
+        return false;
+    }
+    let from = compose::header_value(raw, "From").map_or_default(|v| compose::parse_address_list(&v));
+    let [from] = from.as_slice() else { return false };
+    let domain = from.rsplit('@').next().unwrap_or_default().trim().to_ascii_lowercase();
+    let text = without_comments(&value);
+    text.split(';').any(|part| {
+        let Some((method, rest)) = part.trim().split_once('=') else { return false };
+        let method = method.split('/').next().unwrap_or_default().trim().to_ascii_lowercase();
+        let mut words = rest.split_whitespace();
+        let result = words.next().unwrap_or_default().to_ascii_lowercase();
+        if result != "pass" {
+            return false;
+        }
+        match method.as_str() {
+            "dmarc" => true,
+            // Domaine de la signature : `header.d=`, ou la partie après `@` de `header.i=`.
+            "dkim" => words.filter_map(|w| w.split_once('=')).any(|(name, value)| {
+                let value = value.trim_matches('"').trim_end_matches('.').to_ascii_lowercase();
+                let d = if name.eq_ignore_ascii_case("header.d") {
+                    value.as_str()
+                } else if name.eq_ignore_ascii_case("header.i") {
+                    value.rsplit('@').next().unwrap_or_default()
+                } else {
+                    return false;
+                };
+                !d.is_empty() && (domain == d || domain.ends_with(&format!(".{d}")))
+            }),
+            _ => false,
+        }
+    })
+}
+
 /// Verdict d'une valeur d'en-tête `Authentication-Results`.
 fn judge(value: &str) -> &'static str {
     let text = without_comments(value);
@@ -100,6 +140,25 @@ mod tests {
         // Aucun en-tête : rien à dire.
         assert_eq!(verdict(&mail(&[])), "");
         assert_eq!(verdict(&mail(&["mx.mailo.com; none"])), "");
+    }
+
+    #[test]
+    fn s9_authentification_positive_exigee() {
+        assert!(authenticated(&mail(&[
+            "mx.google.com; dkim=pass header.i=@banque.example; spf=pass; dmarc=pass header.from=banque.example"
+        ])));
+        assert!(authenticated(&mail(&["mx.mailo.com; dkim=pass header.d=banque.example; dmarc=none"])), "DKIM aligné");
+        assert!(!authenticated(&mail(&["mx.mailo.com; dkim=pass header.i=@mail.banque.example"])), "domaine enfant : pas aligné");
+        assert!(!authenticated(&mail(&["mx.mailo.com; dkim=pass header.d=liste.example; spf=pass"])), "signature d'un autre domaine");
+        assert!(
+            !authenticated(&mail(&["mx.mailo.com; spf=pass smtp.mailfrom=banque.example"])),
+            "SPF seul : enveloppe choisie par l'expéditeur"
+        );
+        assert!(!authenticated(&mail(&[])), "aucun en-tête : pas authentifié");
+        assert!(
+            !authenticated(&mail(&["mx.mailo.com; dmarc=fail header.from=banque.example; dkim=pass header.d=banque.example"])),
+            "échec DMARC"
+        );
     }
 
     #[test]

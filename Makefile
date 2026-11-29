@@ -20,6 +20,9 @@
 
 SHELL  := /bin/bash
 PYTHON ?= python3
+# Image du scanner SonarQube, épinglée par son empreinte (audit 0.5.0) : elle
+# reçoit le jeton SonarQube et le réseau de l'hôte. Voir `make sonar`.
+SONAR_SCANNER_IMAGE ?=
 OUT    := target/audit
 CLIPPY_JSON := $(OUT)/clippy.json
 # Version de l'application (src-tauri/Cargo.toml), envoyée à SonarQube (lot L1) :
@@ -235,6 +238,12 @@ sonar: | $(OUT)
 	@if command -v sonar-scanner >/dev/null; then \
 		sonar-scanner -Dsonar.projectVersion=$(VERSION); \
 	else \
+		case "$(SONAR_SCANNER_IMAGE)" in *@sha256:*) ;; *) \
+			echo "SONAR_SCANNER_IMAGE doit être épinglée par son empreinte (audit 0.5.0) :"; \
+			echo "  docker pull sonarsource/sonar-scanner-cli:latest"; \
+			echo "  docker inspect --format '{{index .RepoDigests 0}}' sonarsource/sonar-scanner-cli:latest"; \
+			echo "puis reporter la valeur dans le Makefile (SONAR_SCANNER_IMAGE)."; exit 1;; \
+		esac; \
 		docker run --rm --network host -e SONAR_HOST_URL -e SONAR_TOKEN \
-			-v "$$PWD:/usr/src" -w /usr/src sonarsource/sonar-scanner-cli -Dsonar.projectVersion=$(VERSION); \
+			-v "$$PWD:/usr/src" -w /usr/src $(SONAR_SCANNER_IMAGE) -Dsonar.projectVersion=$(VERSION); \
 	fi

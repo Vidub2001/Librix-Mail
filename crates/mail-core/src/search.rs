@@ -96,6 +96,9 @@ pub struct SearchQuery {
     pub flagged: bool,
     /// Avec pièce jointe seulement (`avec:pj`).
     pub attachment: bool,
+    /// Étiquettes, par leur mot-clé IMAP (`étiquette:$label1`, lot ET ;
+    /// l'interface remplace le nom affiché par le mot-clé ; casse ignorée).
+    pub labels: Vec<String>,
 }
 
 /// Mots de la recherche, guillemets respectés : `de:"Jean Dupont" "mot à mot"`.
@@ -169,6 +172,12 @@ impl SearchQuery {
                     "suivi" | "flagged" | "indicateur" => q.flagged = true,
                     _ => return Err(Self::unknown(&token)),
                 },
+                "etiquette" | "label" | "tag" => {
+                    if !crate::keywords::is_keyword(&value) {
+                        return Err(Self::unknown_label(&token));
+                    }
+                    q.labels.push(value);
+                }
                 "avec" | "has" => match plain_key(&value).replace(['-', ' '], "").as_str() {
                     "pj" | "piecejointe" | "piecesjointes" | "attachment" | "attachments" => q.attachment = true,
                     _ => return Err(Self::unknown(&token)),
@@ -196,6 +205,11 @@ impl SearchQuery {
             "Unknown criterion (is:unread, is:read, is:flagged, has:attachment):",
             "Criterio desconocido (est:nonlu, est:lu, est:suivi, avec:pj):",
         );
+        format!("{what} « {token} »")
+    }
+
+    fn unknown_label(token: &str) -> String {
+        let what = crate::lang::pick("Étiquette inconnue :", "Unknown label:", "Etiqueta desconocida:");
         format!("{what} « {token} »")
     }
 
@@ -258,6 +272,10 @@ mod tests {
 
         assert!(SearchQuery::parse("avant:32/13/2026").unwrap_err().contains("avant:32/13/2026"));
         assert!(SearchQuery::parse("est:important").unwrap_err().contains("est:important"));
+
+        // Lot ET : étiquettes par leur mot-clé.
+        assert_eq!(SearchQuery::parse("étiquette:$Label1 tag:travail").unwrap().labels, ["$Label1", "travail"]);
+        assert!(SearchQuery::parse("label:\\Seen").unwrap_err().contains("label:"));
         assert_eq!(SearchQuery::parse("   ").unwrap(), SearchQuery::default(), "rien à chercher");
         assert!(!SearchQuery::parse("est:suivi").unwrap().is_empty());
     }

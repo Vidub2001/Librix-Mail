@@ -5,6 +5,7 @@
 //!
 //! Le courrier n'y est pas : il se resynchronise depuis les serveurs.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -222,17 +223,25 @@ fn now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
 }
 
-/// Nom de fichier libre dans `dir` : « Librix Mail - sauvegarde AAAA-MM-JJ.lxbackup ».
-pub(crate) fn file_name(dir: &Path, stamp: &str) -> PathBuf {
-    let date = format!("{}-{}-{}", &stamp[0..4], &stamp[4..6], &stamp[6..8]);
-    let base = format!("Librix Mail - sauvegarde {date}");
-    let mut path = dir.join(format!("{base}.{EXTENSION}"));
-    let mut n = 2;
-    while path.exists() {
-        path = dir.join(format!("{base} ({n}).{EXTENSION}"));
-        n += 1;
+/// Écrit `data` dans un fichier nouveau de `dir` : « Librix Mail - sauvegarde
+/// AAAA-MM-JJ.lxbackup », puis « … (2) », etc. Création exclusive : jamais un
+/// fichier existant écrasé, jamais un lien symbolique suivi (audit S16).
+pub(crate) fn write_new(dir: &Path, stamp: &str, data: &[u8]) -> Result<PathBuf, String> {
+    use std::io::Write as _;
+    let day = format!("{}-{}-{}", &stamp[0..4], &stamp[4..6], &stamp[6..8]);
+    let base = format!("Librix Mail - sauvegarde {day}");
+    for n in 1..1000 {
+        let path = if n == 1 { dir.join(format!("{base}.{EXTENSION}")) } else { dir.join(format!("{base} ({n}).{EXTENSION}")) };
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(mut file) => {
+                file.write_all(data).map_err(|e| tr!("écriture de {file} impossible : {e}", file = path.display(), e = e))?;
+                return Ok(path);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(tr!("écriture de {file} impossible : {e}", file = path.display(), e = e)),
+        }
     }
-    path
+    Err(tr!("écriture de {file} impossible : {e}", file = dir.display(), e = tr!("trop de sauvegardes du même jour")))
 }
 
 /// Comptes à mot de passe dont le mot de passe n'est pas connu (trousseau
@@ -262,8 +271,7 @@ pub(crate) fn export(
     let snapshot = collect(configs, cache, settings)?;
     let file = crate::crypto::seal(password, to_payload(&snapshot)?.as_bytes())?;
     std::fs::create_dir_all(dir).map_err(|e| tr!("dossier {dir} inaccessible : {e}", dir = dir.display(), e = e))?;
-    let path = file_name(dir, &crate::pim::utc_stamp(snapshot.created));
-    std::fs::write(&path, file).map_err(|e| tr!("écriture de {file} impossible : {e}", file = path.display(), e = e))?;
+    let path = write_new(dir, &crate::pim::utc_stamp(snapshot.created), file.as_bytes())?;
     Ok((path, missing_passwords(configs)))
 }
 
@@ -282,12 +290,32 @@ pub(crate) fn read(content: &str, password: &str) -> Result<Preview, String> {
     let text = String::from_utf8(plain).map_err(|_| tr!("Sauvegarde illisible.").to_string())?;
     let snapshot = from_payload(&text)?;
     let accounts: Vec<AccountConfig> = serde_json::from_str(&snapshot.accounts_json).map_err(|e| tr!("comptes illisibles : {e}", e = e))?;
-    // Contrôle minimal : un mot de passe manquant se ressaisit ensuite dans Paramètres.
-    if accounts.iter().any(|c| c.id.trim().is_empty() || !c.email.contains('@')) {
-        return Err(tr!("Sauvegarde illisible : compte incomplet.").into());
+    // Un mot de passe manquant se ressaisit ensuite dans Paramètres. Le reste
+    // est contrôlé comme une fiche saisie (audit S15, S16) : serveurs, jeton
+    // OAuth réservé à son fournisseur, adresse d'envoi ; identifiants uniques,
+    // faits des seuls caractères que l'application leur donne (clés du trousseau).
+    let mut ids = BTreeSet::new();
+    for c in &accounts {
+        let id_ok = !c.id.is_empty() && c.id.len() <= 64 && c.id.chars().all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_'));
+        if !id_ok || !ids.insert(c.id.as_str()) {
+            return Err(tr!("Sauvegarde illisible : compte incomplet.").into());
+        }
+        c.validate_shape().map_err(|e| tr!("Sauvegarde refusée, compte « {name} » : {e}", name = c.name.trim(), e = e))?;
     }
     let snapshot = screen(&accounts, snapshot);
     Ok(Preview { accounts, snapshot })
+}
+
+/// Nombre de règles de tri d'une sauvegarde (réglage `librix.rules`), montré
+/// avant l'import : une règle peut supprimer du courrier (audit S16).
+#[must_use]
+pub(crate) fn rule_count(snapshot: &Snapshot) -> usize {
+    snapshot
+        .settings
+        .iter()
+        .find(|(key, _)| key == "librix.rules")
+        .and_then(|(_, value)| json::parse(value).ok())
+        .map_or(0, |v| v.items().len())
 }
 
 /// Préfixe des réglages dans les sauvegardes des versions précédentes (ancien nom technique).
@@ -462,10 +490,20 @@ mod tests {
     fn file_names_do_not_overwrite() {
         let dir = std::env::temp_dir().join(format!("lx-backup-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
-        let first = file_name(&dir, "20261104T130000Z");
+        let first = write_new(&dir, "20261104T130000Z", b"un").unwrap();
         assert_eq!(first.file_name().unwrap(), "Librix Mail - sauvegarde 2026-11-04.lxbackup");
-        std::fs::write(&first, b"x").unwrap();
-        assert_eq!(file_name(&dir, "20261104T130000Z").file_name().unwrap(), "Librix Mail - sauvegarde 2026-11-04 (2).lxbackup");
+        let second = write_new(&dir, "20261104T130000Z", b"deux").unwrap();
+        assert_eq!(second.file_name().unwrap(), "Librix Mail - sauvegarde 2026-11-04 (2).lxbackup");
+        assert_eq!(std::fs::read(&first).unwrap(), b"un", "premier fichier intact");
+        // Lien symbolique à la place du nom suivant : pas suivi (audit S16).
+        #[cfg(unix)]
+        {
+            let target = dir.join("cible");
+            std::os::unix::fs::symlink(&target, dir.join("Librix Mail - sauvegarde 2026-11-04 (3).lxbackup")).unwrap();
+            let third = write_new(&dir, "20261104T130000Z", b"trois").unwrap();
+            assert_eq!(third.file_name().unwrap(), "Librix Mail - sauvegarde 2026-11-04 (4).lxbackup");
+            assert!(!target.exists(), "lien suivi");
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

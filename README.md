@@ -62,7 +62,7 @@ Flatpak: `flatpak install --user ./Librix.Mail_x86_64.flatpak`. Snap: then conne
 Flatpak and Snap data are kept apart from the `.deb` installation: to switch, export a backup
 (Settings › Backup) and import it into the new installation.
 
-> **Status:** version 0.4.2, used every day by its author. Feedback and bug reports are welcome.
+> **Status:** version 0.5.0, used every day by its author. Feedback and bug reports are welcome.
 
 ## Features
 
@@ -93,6 +93,14 @@ Flatpak and Snap data are kept apart from the `.deb` installation: to switch, ex
   **undo send** and **send later**, reply and forward, drag-and-drop attachments, automatic draft saving, recipient suggestions,
   **forgotten-attachment warning**.
 - Keyboard shortcuts (reply, forward, read, flag, archive, next message…), listed with the “?” key.
+- **Labels**: Thunderbird's five (Important, Work, Personal, To do, Later) and your own (name,
+  colour), stored as IMAP keywords on the server, so Thunderbird sees them too; shown in the list
+  and the reading pane, searchable with `label:`, usable in rules, keys 1 to 9.
+- **Remind me later**: a message is set aside in a “Later” folder on the server and comes back to
+  the Inbox, unread, at the chosen time.
+- **Read receipts** (RFC 8098): requested when writing; requests you receive are answered on
+  demand (default), always or never.
+- **Printing** a message (Ctrl+P), with its header (sender, recipients, date, attachments).
 - Moving and deleting across accounts, with a journal: an interrupted move (network loss, app
   closed) is resumed at next start-up, without duplicates or loss. Right-click › “Move”: recent
   folders, search across the folders of every account, or a new folder in the chosen account.
@@ -110,7 +118,8 @@ Flatpak and Snap data are kept apart from the `.deb` installation: to switch, ex
   longer bounce it, and reminders missed while the app was closed are summarised at startup.
 - Offline: full local cache; actions are queued and replayed when the network is back. Downloading
   message contents can be turned on or off for each account.
-- New versions are announced, at most once a day (can be turned off in Settings › General).
+- New versions are announced, at most once a day (can be turned off in Settings › General), or
+  checked on demand in Settings › About.
 
 **Calendar and contacts**
 - Gmail (Google OAuth2, CalDAV/CardDAV), Outlook.com, Mailo/Netcourrier and any CalDAV/CardDAV
@@ -119,6 +128,9 @@ Flatpak and Snap data are kept apart from the `.deb` installation: to switch, ex
   January 1st, or first full week); configurable first day of the week and grid scale.
 - Events: recurrence (including custom rules: weekdays, interval, day of month, end), **reminders**
   (desktop notifications, synchronised with the servers).
+- **Tasks** (CalDAV): quick add, tick to complete, due date, priority, notes, choice of list.
+- **Calendar column** next to the messages: month with week numbers, the week's events and the
+  open tasks; shown or hidden from the toolbar.
 - Contacts per account, with given and family names (display order configurable).
 
 **Settings**

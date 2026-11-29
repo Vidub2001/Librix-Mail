@@ -75,11 +75,12 @@ fn droits_exacts_des_fenetres_secondaires() {
             "read_invitation",
             "save_attachment",
             "set_flagged",
+            "set_label",
             "set_seen",
             "show_images",
             "window_bootstrap",
         ],
-        "fenêtre de message : 21 commandes (audit P7 : vues du corps à la demande)"
+        "fenêtre de message : 22 commandes (lot ET : étiquettes)"
     );
     let compose: Vec<String> = granted(include_str!("../capabilities/compose.json")).into_iter().collect();
     assert_eq!(
@@ -132,6 +133,7 @@ fn la_redaction_n_a_pas_acces_aux_comptes() {
         "test_account",
         "add_account",
         "update_account",
+        "answer_dav_site",
         "remove_account",
         "list_account_configs",
         "smime_identity",

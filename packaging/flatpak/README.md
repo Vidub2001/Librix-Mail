@@ -43,7 +43,6 @@ make flatpak-lint     # contrôles de Flathub (manifeste, fiche, lanceur)
 | `--talk-name=org.freedesktop.Notifications` | notifications des nouveaux messages et des rappels |
 | `--talk-name=org.freedesktop.secrets` | mots de passe et jetons dans le trousseau |
 | `--talk-name=org.kde.StatusNotifierWatcher` | icône de la zone de notification |
-| `--own-name=org.kde.StatusNotifierItem-2-1` | nom que réserve tray-icon 0.25 ; à retirer quand il s'en passera |
 
 Rien d'autre du dossier personnel : les fichiers ouverts passent par le portail OpenURI, et l'instance
 unique réserve `fr.librixmail.Client.SingleInstance`, sous l'identifiant de l'application.

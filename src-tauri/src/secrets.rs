@@ -257,6 +257,14 @@ struct VaultState {
     key: std::cell::OnceCell<crate::crypto::SealKey>,
 }
 
+/// Mot de passe maître effacé de la mémoire quand le coffre se ferme (audit
+/// S14) ; ses clés le sont par `SealKey`.
+impl Drop for VaultState {
+    fn drop(&mut self) {
+        crate::crypto::wipe(&mut self.password);
+    }
+}
+
 static VAULT: std::sync::Mutex<Option<VaultState>> = std::sync::Mutex::new(None);
 
 fn vault_file() -> Option<std::path::PathBuf> {
@@ -445,14 +453,15 @@ pub(crate) fn change_vault_password(old: &str, new: &str) -> Result<(), String> 
     if state.password != old {
         return Err(tr!("Mot de passe maître actuel incorrect.").into());
     }
-    let previous = std::mem::replace(&mut state.password, new.to_string());
+    let mut previous = std::mem::replace(&mut state.password, new.to_string());
     // Nouveau mot de passe : nouvelles clés (et nouveau sel).
     let previous_key = std::mem::take(&mut state.key);
     if let Err(e) = save_vault(state) {
-        state.password = previous;
+        state.password = std::mem::take(&mut previous);
         state.key = previous_key;
         return Err(e);
     }
+    crate::crypto::wipe(&mut previous);
     // La copie de secours portait l'ancien mot de passe : elle est remplacée
     // par le coffre que le nouveau protège.
     let backup = vault_backup(&state.file);
@@ -638,7 +647,8 @@ enum SecretChange<'a> {
 fn keeping_plan<'a>(c: &'a AccountConfig, previous: Option<&AccountConfig>) -> (SecretChange<'a>, SecretChange<'a>) {
     let same = |kind: &str| {
         previous.is_some_and(|p| match kind {
-            "imap" => crate::config::same_server(&p.imap, &c.imap) && crate::config::same_server(&p.effective_smtp(), &c.effective_smtp()),
+            // Le mot de passe IMAP va aussi aux serveurs d'agenda (audit S17).
+            "imap" => c.same_password_destinations(p),
             _ => crate::config::same_server(&p.smtp, &c.smtp),
         })
     };

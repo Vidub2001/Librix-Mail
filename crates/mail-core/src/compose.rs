@@ -28,7 +28,23 @@ pub struct OutgoingCalendar {
     pub ics: String,
 }
 
+/// Accusé de lecture (lot AR, RFC 8098) : le message part en
+/// `multipart/report`, avec la partie `message/disposition-notification`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutgoingDisposition {
+    /// Adresse du compte qui a reçu le message (`Final-Recipient`).
+    pub final_recipient: String,
+    /// `Message-ID` du message lu (`Original-Message-ID`).
+    pub original_message_id: String,
+    /// Envoyé sans le demander (réglage « Toujours ») ; sinon à la main.
+    pub automatic: bool,
+}
+
 /// Message rédigé, tel que l'interface l'envoie.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "choix indépendants de la rédaction (texte brut, signer, chiffrer, accusé de lecture), lus tels quels en JSON"
+)]
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize), serde(rename_all = "camelCase", default))]
 pub struct Draft {
@@ -72,6 +88,12 @@ pub struct Draft {
     /// Réponse à une invitation (lot H1) : fournie par le backend (jamais en JSON).
     #[cfg_attr(feature = "serde", serde(skip))]
     pub calendar: Option<OutgoingCalendar>,
+    /// Demander un accusé de lecture (lot AR) : en-tête
+    /// `Disposition-Notification-To` vers l'expéditeur.
+    pub read_receipt: bool,
+    /// Accusé de lecture à envoyer (lot AR) : fourni par le backend (jamais en JSON).
+    #[cfg_attr(feature = "serde", serde(skip))]
+    pub disposition: Option<OutgoingDisposition>,
 }
 
 impl Draft {
@@ -902,14 +924,50 @@ fn headers(draft: &Draft, date: i64, message_id: &str, keep_bcc: bool) -> String
         let _ = write!(h, "In-Reply-To: {parent}\r\n");
         let _ = write!(h, "References: {}\r\n", references(draft.references.as_deref(), parent));
     }
+    // Accusé de lecture demandé (lot AR) ; jamais sur un accusé lui-même.
+    if draft.read_receipt && draft.disposition.is_none() {
+        let _ = write!(
+            h,
+            "Disposition-Notification-To: {}\r\n",
+            mailbox_after(&draft.from_name, &draft.from_email, "Disposition-Notification-To: ".len())
+        );
+    }
     h.push_str("MIME-Version: 1.0\r\n");
     h.push_str("X-Mailer: Librix Mail\r\n");
     h
 }
 
+/// Accusé de lecture (RFC 8098 §3) : le texte pour la personne, puis le
+/// compte rendu lisible par son logiciel. Les valeurs reprises du message lu
+/// (`Message-ID`) sont débarrassées des caractères de contrôle.
+fn disposition_entity(draft: &Draft, d: &OutgoingDisposition, message_id: &str) -> String {
+    let boundary = format!("=_librixmdn_{:x}", boundary_seed(message_id));
+    let mut body = format!("Content-Type: multipart/report; report-type=disposition-notification;\r\n boundary=\"{boundary}\"\r\n\r\n");
+    let _ = write!(body, "--{boundary}\r\n");
+    body.push_str("Content-Type: text/plain; charset=utf-8\r\n");
+    body.push_str("Content-Transfer-Encoding: quoted-printable\r\n\r\n");
+    body.push_str(&quoted_printable(&html_to_text(&draft.html)));
+    let _ = write!(body, "\r\n--{boundary}\r\n");
+    body.push_str("Content-Type: message/disposition-notification\r\n\r\n");
+    body.push_str("Reporting-UA: Librix Mail\r\n");
+    let recipient = no_controls(&d.final_recipient);
+    let _ = write!(body, "Final-Recipient: rfc822;{}\r\n", recipient.trim());
+    let original = no_controls(&d.original_message_id);
+    if !original.trim().is_empty() {
+        let _ = write!(body, "Original-Message-ID: {}\r\n", original.trim());
+    }
+    let mode = if d.automatic { "automatic-action/MDN-sent-automatically" } else { "manual-action/MDN-sent-manually" };
+    let _ = write!(body, "Disposition: {mode}; displayed\r\n");
+    let _ = write!(body, "\r\n--{boundary}--\r\n");
+    body
+}
+
 /// Le contenu du message : ses en-têtes `Content-*`, une ligne vide, puis le corps (texte,
 /// HTML, images liées et fichiers joints), en ASCII seulement.
 fn entity(draft: &Draft, message_id: &str) -> String {
+    if let Some(d) = &draft.disposition {
+        return disposition_entity(draft, d, message_id);
+    }
     let boundary = format!("=_librix_{:x}", boundary_seed(message_id));
 
     // Images collées dans le corps (`data:`) : envoyées en parties liées (`cid:`),
@@ -1235,7 +1293,38 @@ mod tests {
             sign: false,
             encrypt: false,
             calendar: None,
+            read_receipt: false,
+            disposition: None,
         }
+    }
+
+    #[test]
+    fn ar_accuse_demande_puis_envoye() {
+        let mut d = draft();
+        d.read_receipt = true;
+        let raw = String::from_utf8(build(&d, 1_700_000_000, "<id@x>")).unwrap();
+        assert!(raw.contains("Disposition-Notification-To: Fabrice Joffre <moi@exemple.fr>\r\n"), "{raw}");
+
+        // L'accusé : rapport RFC 8098, sans nouvelle demande d'accusé.
+        d.html = "<p>Votre message a été lu.</p>".into();
+        d.disposition = Some(OutgoingDisposition {
+            final_recipient: "moi@exemple.fr".into(),
+            original_message_id: "<lu@example.com>\r\nBcc: x@y".into(),
+            automatic: false,
+        });
+        let mdn = String::from_utf8(build(&d, 1_700_000_000, "<id@x>")).unwrap();
+        assert!(!mdn.contains("Disposition-Notification-To"), "{mdn}");
+        assert!(mdn.contains("Content-Type: multipart/report; report-type=disposition-notification;"), "{mdn}");
+        assert!(mdn.contains("Content-Type: message/disposition-notification\r\n\r\nReporting-UA: Librix Mail\r\n"), "{mdn}");
+        assert!(mdn.contains("Final-Recipient: rfc822;moi@exemple.fr\r\n"));
+        assert!(mdn.contains("Original-Message-ID: <lu@example.com>  Bcc: x@y\r\n"), "fin de ligne neutralisée : {mdn}");
+        assert!(!mdn.contains("\r\nBcc: x@y"), "pas d'en-tête injecté");
+        assert!(mdn.contains("Disposition: manual-action/MDN-sent-manually; displayed\r\n"));
+        assert!(mdn.contains("a =C3=A9t=C3=A9 lu"), "texte pour la personne, en quoted-printable : {mdn}");
+
+        d.disposition = Some(OutgoingDisposition { automatic: true, ..d.disposition.clone().unwrap() });
+        let auto = String::from_utf8(build(&d, 1_700_000_000, "<id@x>")).unwrap();
+        assert!(auto.contains("Disposition: automatic-action/MDN-sent-automatically; displayed\r\n"));
     }
 
     #[test]

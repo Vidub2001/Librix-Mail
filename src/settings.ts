@@ -6,6 +6,8 @@ import { useEffect, useState } from "react";
 import { parseHtml } from "./safe-html";
 import { secureStore } from "./secure-store";
 import { randomId } from "./text";
+import { DEFAULT_LABELS, labelViews, type LabelDef, type LabelView } from "./labels";
+import type { ReceiptMode } from "./receipts";
 
 /** Une signature d'un compte (lot T4) : ses deux formes, chacune pour les messages de son format. */
 export interface SignatureEntry {
@@ -47,6 +49,10 @@ export interface MailSettings {
   attachmentReminder: boolean;
   /** Mots qui annoncent une pièce jointe, séparés par des virgules. */
   attachmentWords: string;
+  /** Étiquettes (lot ET) : celles de Thunderbird, renommées ou non, puis celles créées. */
+  labels: LabelDef[];
+  /** Accusés de lecture demandés par les expéditeurs (lot AR). */
+  receipts: ReceiptMode;
 }
 
 const KEY = "librix.mail";
@@ -74,6 +80,8 @@ const DEFAULTS: MailSettings = {
   syncMinutes: 2,
   attachmentReminder: true,
   attachmentWords: DEFAULT_ATTACHMENT_WORDS,
+  labels: DEFAULT_LABELS,
+  receipts: "ask",
 };
 
 export function loadSettings(): MailSettings {
@@ -94,6 +102,16 @@ export function saveSettings(settings: MailSettings) {
     // stockage indisponible : réglage valable jusqu'à la fermeture
   }
   window.dispatchEvent(new Event(CHANGED));
+}
+
+/** Étiquettes prêtes à afficher (lot ET). */
+export function loadLabels(s: MailSettings = loadSettings()): LabelView[] {
+  return labelViews(Array.isArray(s.labels) ? s.labels : DEFAULT_LABELS);
+}
+
+/** Enregistre les définitions des étiquettes (Paramètres › Étiquettes). */
+export function saveLabels(labels: LabelDef[]) {
+  saveSettings({ ...loadSettings(), labels });
 }
 
 /** Réglages à jour, y compris quand une autre fenêtre les modifie. */

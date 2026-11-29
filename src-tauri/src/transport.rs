@@ -209,13 +209,12 @@ fn imap_err(e: imap_lite::Error) -> String {
 }
 
 /// Mot de passe, ou jeton d'accès pour un compte `OAuth2` (Gmail ou Outlook.com).
+/// Le jeton d'une adresse ne part que vers les serveurs de son fournisseur, et
+/// jamais sans chiffrement (audit S15) : un compte importé ou modifié qui vise
+/// un autre serveur ne le reçoit pas.
 fn secret(cfg: &ServerConfig) -> Result<String, String> {
     if cfg.auth == AuthMethod::OAuth2 {
-        return if crate::google::is_google_host(&cfg.host) {
-            crate::google::access_token(cfg.username.trim())
-        } else {
-            crate::oauth::access_token(cfg.username.trim())
-        };
+        return oauth_secret(cfg);
     }
     if cfg.password.is_empty() {
         return Err(tr!("Mot de passe absent du trousseau du système. \
@@ -225,8 +224,22 @@ fn secret(cfg: &ServerConfig) -> Result<String, String> {
     Ok(cfg.password.clone())
 }
 
+thread_local! {
+    /// Le dernier `open_imap` de ce fil a-t-il vu l'identification refusée par
+    /// le serveur (`NO` à `LOGIN` ou `AUTHENTICATE`) ? Voir [`login_refused`].
+    static LOGIN_REFUSED: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Le dernier [`open_imap`] de ce fil a-t-il échoué parce que le serveur a
+/// refusé l'identification (mot de passe changé, connexion révoquée) ? Une
+/// nouvelle tentative ne ferait qu'ajouter un refus (audit B15).
+pub(crate) fn login_refused() -> bool {
+    LOGIN_REFUSED.get()
+}
+
 /// Ouvre une session IMAP authentifiée. Renvoie aussi le chiffrement utilisé.
 pub(crate) fn open_imap(cfg: &ServerConfig) -> Result<(Session, Security), String> {
+    LOGIN_REFUSED.set(false);
     let secret = secret(cfg)?;
     let host = cfg.host.trim();
     let security = resolve(cfg.security, cfg.port, 993);
@@ -275,6 +288,7 @@ pub(crate) fn open_imap(cfg: &ServerConfig) -> Result<(Session, Security), Strin
         AuthMethod::Plain => session.authenticate_plain(user, &secret),
         AuthMethod::OAuth2 => session.authenticate_xoauth2(user, &secret),
     };
+    LOGIN_REFUSED.set(matches!(result, Err(imap_lite::Error::No(_))));
     // Jeton refusé (révoqué entre-temps) : oublié et renouvellement tenté, ce qui
     // propose « Reconnecter » si l'autorisation elle-même a été retirée.
     if matches!(result, Err(imap_lite::Error::No(_))) && cfg.auth == AuthMethod::OAuth2 {
@@ -419,6 +433,24 @@ pub(crate) fn smtp_disabled_by_service(cfg: &ServerConfig, error: &str) -> bool 
     cfg.auth == AuthMethod::OAuth2 && !crate::google::is_google_host(&cfg.host) && error.contains("5.7.139")
 }
 
+/// Jeton `OAuth2` du compte, seulement pour un serveur de Google ou de
+/// Microsoft et en connexion chiffrée (audit S15).
+fn oauth_secret(cfg: &ServerConfig) -> Result<String, String> {
+    if cfg.security == Security::Unencrypted {
+        return Err(tr!("Connexion par le fournisseur (OAuth2) refusée sans chiffrement : choisissez SSL/TLS ou STARTTLS.").into());
+    }
+    if crate::google::is_google_host(&cfg.host) {
+        crate::google::access_token(cfg.username.trim())
+    } else if is_microsoft_host(&cfg.host) {
+        crate::oauth::access_token(cfg.username.trim())
+    } else {
+        Err(tr!(
+            "Connexion par le fournisseur (OAuth2) refusée pour {host} : elle n'est possible qu'avec les serveurs de Google ou de Microsoft.",
+            host = cfg.host.trim()
+        ))
+    }
+}
+
 /// Serveur d'Outlook.com ou d'O365 : il range lui-même le message envoyé
 /// dans « Éléments envoyés ».
 #[must_use]
@@ -428,17 +460,35 @@ pub(crate) fn is_microsoft_host(host: &str) -> bool {
 }
 
 /// Nom annoncé par `EHLO` : l'adresse locale de la connexion, en littéral
-/// (`[192.0.2.1]`, `[IPv6:2001:db8::1]`), comme Thunderbird. `librixmail`
-/// n'était ni un nom de domaine complet ni un littéral, et certains
-/// serveurs le refusent (RFC 5321 §4.1.1.1 ; relecture complète n° 8).
+/// (`[192.0.2.1]`, `[IPv6:2001:db8::1]`). `librixmail` n'était ni un nom de
+/// domaine complet ni un littéral, et certains serveurs le refusent (RFC 5321
+/// §4.1.1.1 ; relecture complète n° 8). Une adresse du réseau local (`192.168…`,
+/// `10…`, `fd…`) n'est pas annoncée : le serveur la recopierait dans l'en-tête
+/// `Received`, lu par le destinataire (audit S14) ; `[127.0.0.1]` à la place.
 fn hello_name(stream: &TcpStream) -> String {
-    match stream.local_addr().map(|a| a.ip()) {
-        Ok(std::net::IpAddr::V4(ip)) => format!("[{ip}]"),
-        Ok(std::net::IpAddr::V6(ip)) => match ip.to_ipv4_mapped() {
-            Some(v4) => format!("[{v4}]"),
+    stream.local_addr().map_or_else(|_| LOCAL_HELLO.to_string(), |a| hello_literal(a.ip()))
+}
+
+const LOCAL_HELLO: &str = "[127.0.0.1]";
+
+fn hello_literal(ip: std::net::IpAddr) -> String {
+    match ip {
+        std::net::IpAddr::V4(ip) if ip.is_private() || ip.is_loopback() || ip.is_link_local() || ip.is_unspecified() => {
+            LOCAL_HELLO.to_string()
+        }
+        std::net::IpAddr::V4(ip) => format!("[{ip}]"),
+        std::net::IpAddr::V6(ip) => match ip.to_ipv4_mapped() {
+            Some(v4) => hello_literal(std::net::IpAddr::V4(v4)),
+            // Adresses locales (fc00::/7) et de lien (fe80::/10).
+            None if ip.is_loopback()
+                || ip.is_unspecified()
+                || (ip.segments()[0] & 0xfe00) == 0xfc00
+                || (ip.segments()[0] & 0xffc0) == 0xfe80 =>
+            {
+                LOCAL_HELLO.to_string()
+            }
             None => format!("[IPv6:{ip}]"),
         },
-        Err(_) => "[127.0.0.1]".to_string(),
     }
 }
 
@@ -755,6 +805,7 @@ mod tests {
             oauth_client_id: String::new(),
             dav_url: String::new(),
             card_url: String::new(),
+            dav_site: String::new(),
             offline_bodies: true,
         };
         assert!(account(server("127.0.0.1", 1143, &pin)).validate().is_ok());
@@ -787,6 +838,36 @@ mod tests {
         assert!(err.contains("SMTPUTF8"), "{err}");
         assert_eq!(s.sent(), "QUIT\r\n", "ni MAIL FROM ni RCPT TO");
         assert!(!has_extension(&["SMTPUTF8X".into()], "SMTPUTF8"), "nom exact");
+    }
+
+    #[test]
+    fn s14_adresse_locale_pas_annoncee() {
+        let ip = |s: &str| s.parse::<std::net::IpAddr>().unwrap();
+        assert_eq!(hello_literal(ip("192.168.1.20")), "[127.0.0.1]");
+        assert_eq!(hello_literal(ip("10.0.0.5")), "[127.0.0.1]");
+        assert_eq!(hello_literal(ip("fd12::5")), "[127.0.0.1]");
+        assert_eq!(hello_literal(ip("fe80::1")), "[127.0.0.1]");
+        assert_eq!(hello_literal(ip("::ffff:192.168.1.20")), "[127.0.0.1]");
+        assert_eq!(hello_literal(ip("203.0.113.7")), "[203.0.113.7]", "adresse publique : celle que le serveur voit déjà");
+        assert_eq!(hello_literal(ip("2001:db8::1")), "[IPv6:2001:db8::1]");
+    }
+
+    #[test]
+    fn s15_jeton_oauth_pour_le_seul_fournisseur() {
+        let cfg = |host: &str, security: Security| ServerConfig {
+            host: host.into(),
+            port: 993,
+            security,
+            auth: AuthMethod::OAuth2,
+            username: "quelqu-un@outlook.com".into(),
+            password: String::new(),
+            pinned_cert: String::new(),
+        };
+        // Refusés avant toute lecture du trousseau.
+        let err = secret(&cfg("imap.autre.example", Security::SslTls)).unwrap_err();
+        assert!(err.contains("OAuth2"), "{err}");
+        let err = secret(&cfg("outlook.office365.com", Security::Unencrypted)).unwrap_err();
+        assert!(err.contains("OAuth2"), "{err}");
     }
 
     #[test]

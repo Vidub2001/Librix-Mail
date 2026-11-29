@@ -62,7 +62,7 @@ Flatpak: `flatpak install --user ./Librix.Mail_x86_64.flatpak`. Snap: después c
 Los datos del Flatpak y del Snap están separados de los del `.deb`: para cambiar, exporta una copia de seguridad
 (Configuración › Copia de seguridad) e impórtala en la nueva instalación.
 
-> **Estado:** versión 0.4.2, usada a diario por su autor. Se agradecen los comentarios y los avisos de errores.
+> **Estado:** versión 0.5.0, usada a diario por su autor. Se agradecen los comentarios y los avisos de errores.
 
 ## Funciones
 
@@ -94,6 +94,15 @@ Los datos del Flatpak y del Snap están separados de los del `.deb`: para cambia
   sugerencias de destinatarios, **aviso de adjunto olvidado**.
 - Atajos de teclado (responder, reenviar, leído, marca de seguimiento, archivar, mensaje
   siguiente…), mostrados con la tecla «?».
+- **Etiquetas**: las cinco de Thunderbird (Importante, Trabajo, Personal, Por hacer, Más tarde) y
+  las suyas (nombre, color), guardadas como palabras clave IMAP en el servidor, así que Thunderbird
+  también las ve; en la lista y el panel de lectura, búsqueda con `label:`, reglas, teclas 1 a 9.
+- **Recordármelo más tarde**: el mensaje se aparta en una carpeta «Más tarde» del servidor y
+  vuelve a la bandeja de entrada, sin leer, a la hora elegida.
+- **Acuses de lectura** (RFC 8098): se piden al redactar; las solicitudes recibidas se responden
+  con confirmación (por defecto), siempre o nunca.
+- **Impresión** de un mensaje (Ctrl+P), con su encabezado (remitente, destinatarios, fecha,
+  adjuntos).
 - Mover y eliminar entre cuentas, con diario: un movimiento interrumpido (corte de red, aplicación
   cerrada) se reanuda en el siguiente inicio, sin duplicados ni pérdidas. Clic derecho › «Mover»:
   carpetas recientes, búsqueda entre las carpetas de todas las cuentas o una carpeta nueva en la
@@ -114,7 +123,8 @@ Los datos del Flatpak y del Snap están separados de los del `.deb`: para cambia
   perdidos con la aplicación cerrada se resumen al iniciar.
 - Sin conexión: caché local completa; las acciones se ponen en cola y se repiten cuando vuelve la
   red. La descarga del contenido de los mensajes se ajusta cuenta por cuenta.
-- Aviso de nueva versión, como mucho una vez al día (desactivable en Configuración › General).
+- Aviso de nueva versión, como mucho una vez al día (desactivable en Configuración › General), o
+  búsqueda a petición en Configuración › Acerca de.
 
 **Calendario y contactos**
 - Gmail (OAuth2 de Google, CalDAV/CardDAV), Outlook.com, Mailo/Netcourrier y cualquier servidor
@@ -124,6 +134,11 @@ Los datos del Flatpak y del Snap están separados de los del `.deb`: para cambia
   cuadrícula configurables.
 - Eventos: repetición (incluidas reglas personalizadas: días de la semana, intervalo, día del mes,
   fin), **recordatorios** (notificaciones de escritorio, sincronizados con los servidores).
+- **Tareas** (CalDAV): alta rápida, casilla para completar, vencimiento, prioridad, notas, elección
+  de la lista.
+- **Calendario de la semana** junto a los mensajes, en una columna: el mes con los números de
+  semana, las citas de la semana y las tareas pendientes; se muestra u oculta desde la barra de
+  acciones.
 - Contactos por cuenta, con nombre y apellidos (orden de visualización configurable).
 
 **Configuración**

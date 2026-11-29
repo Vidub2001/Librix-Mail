@@ -166,3 +166,13 @@ test("H1 : refuser retire le rendez-vous, accepter l'enregistre avec la réponse
   assert.equal(accepted.calls[0][7], "pro", "au nom d'un autre compte invité");
   assert.equal(accepted.calls[1][3], "BEGIN:VCALENDAR (réponse)", "rendez-vous enregistré avec la réponse");
 });
+
+test("S14 : annulation envoyée par un autre que l'organisateur, ou non vérifiée", async () => {
+  const cancel = (sender) => planFor(invitation("CANCEL", { sequence: 2 }), [stored], sender);
+  assert.equal(cancel({ email: "O@exemple.fr", unverified: false }).otherOrganizer, undefined, "l'organisateur lui-même");
+  assert.deepEqual(cancel({ email: "intrus@ailleurs.fr", unverified: false }).otherOrganizer, { theirs: "intrus@ailleurs.fr", ours: "o@exemple.fr" });
+  assert.match(cancel({ email: "o@exemple.fr", unverified: true }).otherOrganizer?.theirs ?? "", /o@exemple\.fr/);
+  const { withoutAlarms } = await import("../../src/invitation.ts");
+  const raw = "BEGIN:VEVENT\r\nUID:u\r\nBEGIN:VALARM\r\nTRIGGER:-PT1M\r\nACTION:AUDIO\r\nEND:VALARM\r\nSUMMARY:r\r\nbegin:valarm\r\nTRIGGER:-P2D\r\nend:valarm\r\nEND:VEVENT";
+  assert.equal(withoutAlarms(raw), "BEGIN:VEVENT\r\nUID:u\r\nSUMMARY:r\r\nEND:VEVENT", "rappels de l'expéditeur retirés");
+});

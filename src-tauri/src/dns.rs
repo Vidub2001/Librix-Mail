@@ -80,6 +80,12 @@ pub(crate) fn dav_servers(domain: &str, calendar: bool) -> Vec<(Srv, Option<Stri
 
 /// Client DNS sur UDP, posé aux serveurs de `/etc/resolv.conf` (sans ce fichier,
 /// en mode portable par exemple : rien, on devine alors comme avant).
+/// Réponse DNS brute lue par le décodeur maison (fuzzing, audit 0.5.0).
+#[cfg(not(windows))]
+pub(crate) fn fuzz_response(message: &[u8]) {
+    udp::read_any(message);
+}
+
 #[cfg(not(windows))]
 mod udp {
     use std::net::{SocketAddr, UdpSocket};
@@ -237,6 +243,17 @@ mod udp {
             }
         }
         None
+    }
+
+    /// Une réponse DNS brute, lue comme les trois questions de l'application
+    /// (`SRV`, `MX`, `TXT`) ; l'identifiant attendu est celui de la réponse.
+    /// Pour le fuzzing (audit 0.5.0) : seul compte qu'aucune entrée ne
+    /// fasse paniquer ni boucler.
+    pub(crate) fn read_any(message: &[u8]) {
+        let id = u16_at(message, 0).unwrap_or(0);
+        let _ = parse_srv(message, id);
+        let _ = parse_mx(message, id);
+        let _ = parse_path(message, id);
     }
 
     /// Résolveurs du système (`nameserver` de `/etc/resolv.conf`).

@@ -1076,8 +1076,17 @@ fn d3b_chiffre_puis_relu() {
 fn d3b_destinataires_refuses() {
     let root = root("Example Root");
     let ada = signer_by("Ada", "ada@example.org", &root);
-    // Clé P-256 : acceptée depuis le lot G2b (ECDH).
+    // Audit B17 : un certificat réservé à la signature ne sert pas à chiffrer.
+    assert!(!can_encrypt_to(&ada.der), "signature seule");
+    // Clé P-256 faite pour l'échange de clé : acceptée depuis le lot G2b (ECDH).
+    let mut params = signer_params("Ada", "ada@example.org");
+    params.key_usages = vec![rcgen::KeyUsagePurpose::DigitalSignature, rcgen::KeyUsagePurpose::KeyAgreement];
+    let ada = issued(params, key(&rcgen::PKCS_ECDSA_P256_SHA256), &root);
     assert!(can_encrypt_to(&ada.der));
+    // Sans usage de clé déclaré : accepté (RFC 5280, aucune restriction).
+    let mut params = signer_params("Ada", "ada@example.org");
+    params.key_usages = Vec::new();
+    assert!(can_encrypt_to(&issued(params, key(&rcgen::PKCS_ECDSA_P256_SHA256), &root).der));
     // Une autorité n'est jamais un destinataire.
     assert!(!can_encrypt_to(&root.der));
     assert_eq!(encrypt(BOB_CONTENT, &[BOB_CERT.to_vec(), root.der.clone()]).unwrap_err(), EncryptError::UnsupportedCertificate(1));
@@ -1228,4 +1237,39 @@ fn s4_adresses_des_listes_de_toute_la_chaine() {
     let ada = issued(params, key(&rcgen::PKCS_ECDSA_P256_SHA256), &inter);
     let c = checked_through(&ada, &inter, &root, &[]);
     assert_eq!(c.crl_urls, ["http://crl.example.org/mail-ca.crl", "http://crl.example.org/root.crl"], "le signataire, puis son autorité");
+}
+
+#[test]
+fn b17_certificat_de_chiffrement_joint_garde_pour_chiffrer() {
+    // Deux certificats pour Ada, de la même autorité : l'un pour signer, l'autre pour chiffrer.
+    let root = root("Example Root");
+    let signing = signer_by("Ada", "ada@example.org", &root);
+    let mut params = signer_params("Ada", "ada@example.org");
+    params.key_usages = vec![rcgen::KeyUsagePurpose::KeyAgreement];
+    let encryption = issued(params, key(&rcgen::PKCS_ECDSA_P256_SHA256), &root);
+    let anchors = Anchors::new([root.der.as_slice()]);
+    let cms = sign(CONTENT, &signing, &[&signing, &encryption], false);
+    let context = Context { anchors: &anchors, from: "ada@example.org", now: NOW, known: &[], coverage: Coverage::Whole };
+    let c = check_revoked(Signed::Detached { content: CONTENT, signature: &cms }, &context, &Revocations::new(std::iter::empty::<&[u8]>())).unwrap();
+    assert_eq!(c.signature.verdict, Verdict::Verified);
+    assert_eq!(c.certificate.as_deref(), Some(encryption.der.as_slice()), "celui qui sert à chiffrer");
+}
+
+#[test]
+fn s18_pas_d_adresse_de_liste_pour_une_autorite_inconnue() {
+    // Une chaîne fabriquée par l'expéditeur, sans autorité de confiance ici : ses adresses
+    // de listes ne sont jamais rendues (elles feraient une balise de lecture).
+    let root = root("Racine fabriquée");
+    let inter = authority("Autorité fabriquée", &root, |p| {
+        p.crl_distribution_points = vec![rcgen::CrlDistributionPoint { uris: vec!["http://pistage.example/r?id=1".into()] }];
+    });
+    let mut params = signer_params("Ada", "ada@example.org");
+    params.crl_distribution_points = vec![rcgen::CrlDistributionPoint { uris: vec!["http://pistage.example/a?id=1".into()] }];
+    let ada = issued(params, key(&rcgen::PKCS_ECDSA_P256_SHA256), &inter);
+    let anchors = Anchors::default();
+    let cms = sign(CONTENT, &ada, &[&ada, &inter], false);
+    let context = Context { anchors: &anchors, from: "ada@example.org", now: NOW, known: &[], coverage: Coverage::Whole };
+    let c = check_revoked(Signed::Detached { content: CONTENT, signature: &cms }, &context, &Revocations::new(std::iter::empty::<&[u8]>())).unwrap();
+    assert_eq!(c.signature.verdict, Verdict::NotVerified);
+    assert!(c.crl_urls.is_empty(), "adresses rendues : {:?}", c.crl_urls);
 }

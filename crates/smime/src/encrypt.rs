@@ -93,7 +93,8 @@ impl std::error::Error for EncryptError {}
 fn public_key(cert: &Cert) -> Option<PublicKey> {
     use rsa::pkcs8::DecodePublicKey as _;
     use rsa::traits::PublicKeyParts as _;
-    if cert.is_ca() || !cert.for_email() {
+    // Un certificat d'autorité, ou réservé à la signature, ne sert pas à chiffrer (audit B17).
+    if cert.is_ca() || !cert.for_encryption() {
         return None;
     }
     let der = cert.public_key().to_der().ok()?;

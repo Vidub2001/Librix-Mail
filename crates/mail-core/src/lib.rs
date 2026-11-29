@@ -14,6 +14,7 @@ mod lang;
 
 pub mod backend;
 pub mod compose;
+pub mod keywords;
 pub mod mbox;
 pub mod memory;
 pub mod mime;

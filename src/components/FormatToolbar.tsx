@@ -36,6 +36,7 @@ import { useEffect, useRef, useState, type ReactNode, type RefObject } from "rea
 import { QUOTE_STYLE } from "../compose";
 import { colorName } from "../colors";
 import { t } from "../i18n";
+import { composeHref } from "../links";
 
 const COLORS = [
   "#000000", "#444444", "#888888", "#cccccc", "#ffffff",
@@ -199,9 +200,8 @@ export function FormatToolbar({
 
   const applyLink = () => {
     setLinkOpen(false);
-    const url = linkUrl.trim();
-    if (!url || url === "https://") return;
-    const href = /^[a-z]+:/i.test(url) ? url : `https://${url}`;
+    const href = composeHref(linkUrl);
+    if (!href) return;
     if (saved.current && !saved.current.collapsed) exec("createLink", href);
     else insertHtml(toolbarHtml(`<a href="${href.replace(/"/g, "&quot;")}">${href.replace(/</g, "&lt;")}</a>&nbsp;`));
   };

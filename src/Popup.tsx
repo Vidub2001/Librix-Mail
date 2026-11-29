@@ -12,7 +12,9 @@ import {
 import { useCallback, useEffect, useState } from "react";
 import { api, runningInTauri } from "./api";
 import { t } from "./i18n";
-import { loadSettings } from "./settings";
+import { loadLabels, loadSettings } from "./settings";
+import { labelsOf } from "./labels";
+import { LabelChips, LabelMenuList, labelState } from "./components/Labels";
 import { answerInvitation, applyInvitation } from "./invitation";
 import { ActionBar } from "./components/ActionBar";
 import { ConfirmDialog } from "./components/Dialogs";
@@ -100,6 +102,27 @@ function MessageWindow({ id, dark }: { id: number; dark: boolean }) {
     }
   };
 
+  /** Étiquettes (lot ET) : celles reçues de la fenêtre principale à l'ouverture. */
+  const [labelViews] = useState(loadLabels);
+  const setLabel = async (key: string, on: boolean) => {
+    if (!message) return;
+    try {
+      await api.setLabel([id], key, on);
+      const low = key.toLowerCase();
+      setMessage((cur) => {
+        if (!cur) return cur;
+        const rest = cur.flags.keywords.filter((k) => k.toLowerCase() !== low);
+        return { ...cur, flags: { ...cur.flags, keywords: on ? [...rest, key] : rest } };
+      });
+      void notifyMain({ type: "flags", ids: [id] });
+    } catch (e) {
+      fail(e);
+    }
+  };
+  const clearLabels = async () => {
+    for (const l of labelsOf(message?.flags.keywords, labelViews)) await setLabel(l.key, false);
+  };
+
   const toRole = (role: FolderRole) => moved(api.moveToRole([id], role));
 
   /** Supprimer : un brouillon demande confirmation, comme dans la fenêtre principale. */
@@ -142,6 +165,7 @@ function MessageWindow({ id, dark }: { id: number; dark: boolean }) {
     <>
       <ReadingPane
         message={message}
+        labels={<LabelChips keywords={message.flags.keywords} views={labelViews} />}
         loading={false}
         selectionCount={1}
         dark={dark}
@@ -159,6 +183,14 @@ function MessageWindow({ id, dark }: { id: number; dark: boolean }) {
             onMove={(folderId) => moved(api.moveMessages([id], folderId))}
             onToggleSeen={() => toggle("seen")}
             onToggleFlag={() => toggle("flagged")}
+            labelMenu={
+              <LabelMenuList
+                views={labelViews}
+                state={(key) => labelState([message.flags.keywords], key)}
+                onToggle={(key, on) => void setLabel(key, on)}
+                onClear={() => void clearLabels()}
+              />
+            }
           />
         }
         onOpenAttachment={openAttachment}
@@ -171,7 +203,11 @@ function MessageWindow({ id, dark }: { id: number; dark: boolean }) {
             notify(done, title);
           } catch (e) {
             notify(t("Agenda non modifié"), String(e), "error");
+            return;
           }
+          // Colonne Agenda et agenda de la fenêtre principale à jour (lot AG) ; hors du
+          // `try` : un échec de l'avis ne dit pas que l'agenda est inchangé (audit B12).
+          void notifyMain({ type: "pim" });
         }}
         onAnswerInvitation={async (m, a, answer, send, asAccount) => {
           try {
@@ -179,7 +215,9 @@ function MessageWindow({ id, dark }: { id: number; dark: boolean }) {
             notify(done, title);
           } catch (e) {
             notify(t("Réponse non envoyée"), String(e), "error");
+            return;
           }
+          void notifyMain({ type: "pim" });
         }}
       />
       {confirmDelete && (

@@ -3,7 +3,8 @@
 
   scripts/ispdb.py maj [dossier]   rafraîchit src-tauri/ispdb/ispdb.xml depuis le dépôt
                                    thunderbird/autoconfig (cloné ou mis à jour dans
-                                   target/ispdb-src, ou le dossier donné)
+                                   target/ispdb-src, ou le dossier donné), puis liste les
+                                   domaines dont le serveur a changé
   scripts/ispdb.py age [jours]     échoue si la copie a plus de `jours` jours (60 par défaut)
 
 La copie ne garde de chaque fournisseur que ce que lit `autoconfig.rs` : domaines, nom,
@@ -65,7 +66,45 @@ def reduire(fournisseur: ET.Element) -> ET.Element | None:
     return garde
 
 
+def serveurs_par_domaine(racine: ET.Element) -> dict[str, tuple[str, ...]]:
+    """Pour chaque domaine, ses serveurs IMAP et SMTP (genre, hôte, port, chiffrement)."""
+    table: dict[str, tuple[str, ...]] = {}
+    for fournisseur in racine.iter("emailProvider"):
+        serveurs = []
+        for balise in ("incomingServer", "outgoingServer"):
+            for serveur in fournisseur.findall(balise):
+                champs = [serveur.findtext(c, "") for c in ("hostname", "port", "socketType")]
+                serveurs.append(" ".join([serveur.get("type", "")] + champs))
+        for domaine in fournisseur.findall("domain"):
+            if domaine.text:
+                table[domaine.text.strip().lower()] = tuple(sorted(serveurs))
+    return table
+
+
+def changements(avant: dict[str, tuple[str, ...]], apres: dict[str, tuple[str, ...]]) -> None:
+    """Affiche les domaines dont le serveur change (audit 0.5.0) : ce fichier décide
+    où part le mot de passe ; chaque ligne est à relire avant d'enregistrer."""
+    changes = sorted(d for d in avant.keys() & apres.keys() if avant[d] != apres[d])
+    ajoutes = sorted(apres.keys() - avant.keys())
+    retires = sorted(avant.keys() - apres.keys())
+    for domaine in changes:
+        print(f"  CHANGÉ  {domaine}")
+        for ligne in avant[domaine]:
+            if ligne not in apres[domaine]:
+                print(f"     -  {ligne}")
+        for ligne in apres[domaine]:
+            if ligne not in avant[domaine]:
+                print(f"     +  {ligne}")
+    for domaine in ajoutes:
+        print(f"  AJOUTÉ  {domaine} : {', '.join(apres[domaine])}")
+    for domaine in retires:
+        print(f"  RETIRÉ  {domaine}")
+    print(f"ISPDB : {len(changes)} domaine(s) au serveur changé, {len(ajoutes)} ajouté(s), {len(retires)} retiré(s) ; à relire avec git diff avant de valider")
+
+
 def maj(dossier: pathlib.Path) -> None:
+    ancien = SORTIE / "ispdb.xml"
+    avant = serveurs_par_domaine(ET.parse(ancien).getroot()) if ancien.is_file() else {}
     commit = recuperer(dossier)
     fichiers = sorted((dossier / "ispdb").glob("*.xml"))
     if len(fichiers) < 100:
@@ -100,6 +139,7 @@ def maj(dossier: pathlib.Path) -> None:
         shutil.copyfile(fichier, AMORCES / fichier.name)
     taille = (SORTIE / "ispdb.xml").stat().st_size // 1024
     print(f"ISPDB : {gardes} fournisseurs gardés sur {len(fichiers)} fichiers, {taille} Kio, commit {commit[:12]}")
+    changements(avant, serveurs_par_domaine(racine))
 
 
 def age(jours: int) -> None:

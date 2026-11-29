@@ -53,3 +53,11 @@ test("S4 : un message à chiffrer ne part jamais en clair sans le demander", asy
   assert.deepEqual(secureFlags(true, true, false), { sign: false, encrypt: true }, "« Chiffrer » gardé sans certificat");
   assert.deepEqual(secureFlags(true, false, true), { sign: true, encrypt: false });
 });
+
+test("S20 : réponse et transfert d'un message chiffré chiffrés aussi", () => {
+  const secret = { ...message, encryption: "ok" };
+  for (const mode of ["reply", "replyAll", "forward"]) {
+    assert.equal(replyDraft(mode, secret, []).encrypt, true, mode);
+  }
+  assert.equal(replyDraft("reply", message, []).encrypt, false, "message en clair : réponse en clair");
+});

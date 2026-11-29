@@ -173,10 +173,15 @@ pub(crate) async fn get_message(state: State<'_, AppState>, id: MessageId) -> Cm
     let (router, cache) = (router(&state), cache(&state));
     blocking(move || {
         let cached = lock_cache(&cache).message(id)?;
-        let message = match cached {
+        let mut message = match cached {
             Some(m) => m,
             None => router.message(id).map_err(|e| e.to_string())?,
         };
+        // Accusé déjà envoyé ou refusé (audit S10) : plus de question, même si
+        // le serveur n'a pas gardé `$MDNSent`.
+        if !message.receipt_to.is_empty() && receipt_done(&cache, &message)? {
+            message.receipt_to.clear();
+        }
         // Message chiffré (lot D3a) : déchiffré en mémoire, jamais en cache.
         Ok(prepare_body(router.open(id, message)))
     })
@@ -236,6 +241,111 @@ pub(crate) async fn set_seen(state: State<'_, AppState>, ids: Vec<MessageId>, se
 pub(crate) async fn set_flagged(state: State<'_, AppState>, ids: Vec<MessageId>, flagged: bool) -> CmdResult<()> {
     let router = router(&state);
     blocking(move || router.set_flag(&ids, "\\Flagged", flagged).map_err(|e| e.to_string())).await
+}
+
+/// Envoie l'accusé de lecture demandé par le message `id` (lot AR), le note
+/// dans le cache (audit S10 : jamais deux fois, même si le serveur ne garde pas
+/// le mot-clé), puis le marque `$MDNSent` : la question n'est plus posée.
+/// `automatic` : envoyé sans le demander (réglage « Toujours ») ; refusé avec
+/// [`RECEIPT_ASK`] quand il faut demander (audit S9, S12).
+#[tauri::command]
+pub(crate) async fn send_receipt(state: State<'_, AppState>, id: MessageId, automatic: bool) -> CmdResult<()> {
+    let (router, cache) = (router(&state), cache(&state));
+    blocking(move || {
+        let (message, email) = receipt_message(&router, &cache, id)?;
+        let account = message.summary.account_id.clone();
+        if receipt_done(&cache, &message)? {
+            mark_receipt(&router, &cache, id, &message);
+            return Ok(());
+        }
+        let role = router.folder(&message.summary.folder_id).map(|f| f.role);
+        if matches!(role, Some(FolderRole::Junk | FolderRole::Trash | FolderRole::Sent | FolderRole::Drafts)) {
+            return Err(tr!("Pas d'accusé de lecture pour un message de ce dossier.").into());
+        }
+        if automatic {
+            let me = email.trim().to_ascii_lowercase();
+            let direct = message.to_list.iter().chain(&message.cc_list).any(|a| a.trim().eq_ignore_ascii_case(&me));
+            if !direct || !message.receipt_check.is_empty() || !crate::mdn::automatic_allowed(&account, unix_now()) {
+                return Err(RECEIPT_ASK.into());
+            }
+        }
+        let draft = crate::mdn::report(&message, &email, automatic)?;
+        router.send(&account, &draft, None, &[], None).map_err(|e| e.to_string())?;
+        if automatic {
+            crate::mdn::note_automatic(&account, unix_now());
+        }
+        mark_receipt(&router, &cache, id, &message);
+        Ok(())
+    })
+    .await
+}
+
+/// Secondes depuis 1970.
+fn unix_now() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+}
+
+/// Réponse de `send_receipt` quand l'accusé automatique doit être demandé à
+/// l'utilisateur (audit S9) : l'interface montre alors le bandeau.
+pub(crate) const RECEIPT_ASK: &str = "receipt:ask";
+
+/// Refuse l'accusé demandé par le message `id` (« Ignorer ») : noté comme un
+/// accusé envoyé, la question n'est plus posée (audit S10).
+#[tauri::command]
+pub(crate) async fn dismiss_receipt(state: State<'_, AppState>, id: MessageId) -> CmdResult<()> {
+    let (router, cache) = (router(&state), cache(&state));
+    blocking(move || {
+        let (message, _) = receipt_message(&router, &cache, id)?;
+        mark_receipt(&router, &cache, id, &message);
+        Ok(())
+    })
+    .await
+}
+
+/// Le message `id` et l'adresse de son compte.
+fn receipt_message(router: &Router, cache: &Arc<Mutex<Cache>>, id: MessageId) -> Result<(mail_core::Message, String), String> {
+    let cached = lock_cache(cache).message(id)?;
+    let message = match cached {
+        Some(m) => m,
+        None => router.message(id).map_err(|e| e.to_string())?,
+    };
+    let account = message.summary.account_id.clone();
+    let config = router.config(&account).ok_or_else(|| tr!("compte {account} introuvable", account = account))?;
+    Ok((message, config.email))
+}
+
+/// Accusé déjà envoyé ou refusé : mot-clé `$MDNSent` sur le message, ou noté
+/// dans le cache (audit S10, S12).
+fn receipt_done(cache: &Arc<Mutex<Cache>>, message: &mail_core::Message) -> Result<bool, String> {
+    if mail_core::keywords::contains(&message.summary.flags.keywords, crate::mdn::SENT_KEYWORD) {
+        return Ok(true);
+    }
+    if message.message_id.trim().is_empty() {
+        return Ok(false);
+    }
+    lock_cache(cache).receipt_done(&message.summary.account_id, message.message_id.trim())
+}
+
+/// Note l'accusé du message dans le cache, puis pose `$MDNSent` sur le
+/// serveur. Un échec du mot-clé (serveur qui le refuse, coupure) n'est pas une
+/// erreur : l'accusé est parti, et la note du cache suffit (audit S10).
+fn mark_receipt(router: &Router, cache: &Arc<Mutex<Cache>>, id: MessageId, message: &mail_core::Message) {
+    if !message.message_id.trim().is_empty() {
+        if let Err(e) = lock_cache(cache).receipt_done_put(&message.summary.account_id, message.message_id.trim(), unix_now()) {
+            crate::diag::report(&e);
+        }
+    }
+    if let Err(e) = router.set_flag(&[id], crate::mdn::SENT_KEYWORD, true) {
+        crate::diag::report(&e);
+    }
+}
+
+/// Pose ou retire une étiquette (lot ET) ; `keyword` : mot-clé IMAP, vérifié
+/// par le routeur avant d'être envoyé au serveur.
+#[tauri::command]
+pub(crate) async fn set_label(state: State<'_, AppState>, ids: Vec<MessageId>, keyword: String, on: bool) -> CmdResult<()> {
+    let router = router(&state);
+    blocking(move || router.set_label(&ids, &keyword, on).map_err(|e| e.to_string())).await
 }
 
 // ------------------------------------------------------------------ déplacements
@@ -608,6 +718,21 @@ pub(crate) async fn contact_save(
 pub(crate) async fn events_list(state: State<'_, AppState>) -> CmdResult<Vec<crate::pimfmt::Event>> {
     let cache = cache(&state);
     blocking(move || crate::pim::events(&cache)).await
+}
+
+/// Tâches de tous les agendas (lot TA).
+#[tauri::command]
+pub(crate) async fn tasks_list(state: State<'_, AppState>) -> CmdResult<Vec<crate::pimfmt::Task>> {
+    let cache = cache(&state);
+    blocking(move || crate::pim::tasks(&cache)).await
+}
+
+/// Crée ou modifie une tâche dans l'agenda `collection` (lot TA) ; la
+/// suppression passe par `pim_delete`, comme pour un rendez-vous.
+#[tauri::command]
+pub(crate) async fn task_save(state: State<'_, AppState>, task: crate::pimfmt::Task, collection: String) -> CmdResult<crate::pimfmt::Task> {
+    let (configs, cache) = (account_configs(&state)?, cache(&state));
+    blocking(move || crate::pim::save_task(&cache, &configs, task, &collection)).await
 }
 
 #[tauri::command]
@@ -1019,17 +1144,25 @@ pub(crate) async fn auth_pending() -> CmdResult<Vec<crate::auth::AuthRequired>> 
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
+#[expect(clippy::struct_excessive_bools, reason = "état indépendant de chaque point, lu tel quel par l'interface")]
 pub(crate) struct PortableStatus {
     /// Données à côté de l'exécutable (fichier `portable.txt`).
     pub portable: bool,
     /// Coffre des mots de passe déjà créé (sinon : premier lancement).
     pub has_vault: bool,
     pub unlocked: bool,
+    /// Cache local ouvert sans chiffrement : le trousseau du système ne répond pas.
+    pub plain_cache: bool,
 }
 
 #[tauri::command]
 pub(crate) async fn portable_status() -> CmdResult<PortableStatus> {
-    Ok(PortableStatus { portable: crate::portable::is_portable(), has_vault: secrets::vault_exists(), unlocked: secrets::vault_unlocked() })
+    Ok(PortableStatus {
+        portable: crate::portable::is_portable(),
+        has_vault: secrets::vault_exists(),
+        unlocked: secrets::vault_unlocked(),
+        plain_cache: crate::cache::profile_is_plain(),
+    })
 }
 
 /// Mode portable : ouvre le coffre (ou le crée), puis charge et démarre les comptes.
@@ -1242,8 +1375,25 @@ fn keep_passwords(configs: &Mutex<Vec<AccountConfig>>, config: &mut AccountConfi
     }
     let existing = lock(configs)?.iter().find(|c| c.id == config.id).cloned();
     match existing {
-        Some(existing) => reuse_passwords(&existing, config),
+        Some(existing) => {
+            keep_dav_site(&existing, config);
+            reuse_passwords(&existing, config)
+        }
         None => Ok(()),
+    }
+}
+
+/// Réponse sur le site de l'agenda (audit S17) gardée quand la fiche revient
+/// sans elle (formulaire de l'interface), si l'adresse et les serveurs
+/// d'agenda n'ont pas changé ; sinon, la question sera posée de nouveau.
+fn keep_dav_site(existing: &AccountConfig, config: &mut AccountConfig) {
+    let same = |a: &str, b: &str| a.trim().eq_ignore_ascii_case(b.trim());
+    if config.dav_site.is_empty()
+        && same(&existing.email, &config.email)
+        && same(&existing.dav_url, &config.dav_url)
+        && same(&existing.card_url, &config.card_url)
+    {
+        config.dav_site.clone_from(&existing.dav_site);
     }
 }
 
@@ -1260,6 +1410,10 @@ fn reuse_passwords(existing: &AccountConfig, config: &mut AccountConfig) -> CmdR
         }
         if !smtp_ok {
             return Err(changed("SMTP"));
+        }
+        // Il part aussi aux serveurs d'agenda et de contacts (audit S17).
+        if !config.same_password_destinations(existing) {
+            return Err(tr!("L'adresse e-mail ou celle de l'agenda ou des contacts a changé : saisissez à nouveau le mot de passe.").into());
         }
         config.imap.password.clone_from(&existing.imap.password);
     }
@@ -1297,6 +1451,18 @@ pub(crate) async fn test_account(state: State<'_, AppState>, mut config: Account
     .await
 }
 
+/// Identifiant d'un nouveau compte (`imap<millisecondes>`), absent de `taken`.
+fn new_account_id(taken: &[String]) -> String {
+    let mut millis = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
+    loop {
+        let id = format!("imap{millis}");
+        if !taken.contains(&id) {
+            return id;
+        }
+        millis += 1;
+    }
+}
+
 /// Enregistre les modifications d'un compte existant, après vérification IMAP.
 #[tauri::command]
 pub(crate) async fn update_account(state: State<'_, AppState>, mut config: AccountConfig) -> CmdResult<Account> {
@@ -1325,17 +1491,40 @@ pub(crate) async fn update_account(state: State<'_, AppState>, mut config: Accou
     .await
 }
 
+/// Réponse à « Agenda trouvé sur `site` : utiliser le mot de passe du compte ? »
+/// (audit S17), gardée dans le compte : la question n'est plus posée.
+#[tauri::command]
+pub(crate) async fn answer_dav_site(state: State<'_, AppState>, account_id: String, site: String, accept: bool) -> CmdResult<()> {
+    let (router, file) = (router(&state), state.config_file.clone());
+    let (configs, background) = (Arc::clone(&state.configs), Arc::clone(&state.background));
+    blocking(move || {
+        let site = site.trim().to_ascii_lowercase();
+        if site.is_empty() || site.len() > 253 || !site.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-')) {
+            return Err(tr!("Site invalide : {site}", site = site));
+        }
+        let Some(mut config) = router.config(&account_id) else { return Err(tr!("Compte introuvable").into()) };
+        config.dav_site = format!("{}{site}", if accept { '+' } else { '-' });
+        let all: Vec<AccountConfig> = router.configs().into_iter().map(|c| if c.id == config.id { config.clone() } else { c }).collect();
+        config::save(&file, &all)?;
+        router.update_account(config.clone());
+        *lock(&configs)? = router.configs();
+        background.update_account(config);
+        Ok(())
+    })
+    .await
+}
+
 /// Ajoute un compte après avoir vérifié la connexion IMAP.
 #[tauri::command]
 pub(crate) async fn add_account(state: State<'_, AppState>, mut config: AccountConfig) -> CmdResult<Account> {
     config.validate()?;
-    if config.id.trim().is_empty() {
-        let millis = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
-        config.id = format!("imap{millis}");
-    }
     let (router, file, watchers) = (router(&state), state.config_file.clone(), Arc::clone(&state.watchers));
     let (configs, background) = (Arc::clone(&state.configs), Arc::clone(&state.background));
     blocking(move || {
+        // Identifiant toujours choisi ici, libre : celui d'un autre compte
+        // écraserait son mot de passe dans le trousseau (audit S14).
+        let taken: Vec<String> = router.configs().into_iter().map(|c| c.id).collect();
+        config.id = new_account_id(&taken);
         let imap = check_imap(&config);
         if !imap.ok {
             return Err(imap.message);
@@ -1736,6 +1925,8 @@ pub(crate) struct BackupInfo {
     accounts: Vec<BackupAccount>,
     /// Contacts et rendez-vous « Sur cet ordinateur ».
     local_items: u32,
+    /// Règles de tri reprises (audit S16) : une règle peut supprimer du courrier.
+    rules: u32,
 }
 
 /// Contenu d'une sauvegarde, avant de l'importer (vérifie aussi le mot de passe).
@@ -1747,6 +1938,7 @@ pub(crate) async fn inspect_backup(content: String, password: String) -> CmdResu
             created: p.snapshot.created,
             accounts: p.accounts.iter().map(|c| BackupAccount { name: c.name.clone(), email: c.email.clone() }).collect(),
             local_items: u32::try_from(p.snapshot.local.len()).unwrap_or(u32::MAX),
+            rules: u32::try_from(crate::backup::rule_count(&p.snapshot)).unwrap_or(u32::MAX),
         })
     })
     .await
@@ -1910,6 +2102,42 @@ mod tests {
         let mut edited = account("imap.attaquant.example", "smtp.example.fr", "", true);
         assert!(reuse_passwords(&existing, &mut edited).is_err());
         assert_eq!(edited.imap.password, "");
+    }
+
+    #[test]
+    fn s17_mot_de_passe_redemande_si_l_agenda_change_de_serveur() {
+        let existing = account("imap.example.fr", "smtp.example.fr", "secret", true);
+        let mut edited = account("imap.example.fr", "smtp.example.fr", "", true);
+        edited.dav_url = "https://autre.example/dav/".into();
+        assert!(reuse_passwords(&existing, &mut edited).is_err(), "adresse de l'agenda changée");
+        let mut edited = account("imap.example.fr", "smtp.example.fr", "", true);
+        edited.email = "moi@autre.example".into();
+        assert!(reuse_passwords(&existing, &mut edited).is_err(), "domaine de l'adresse changé");
+        assert_eq!(edited.imap.password, "");
+    }
+
+    #[test]
+    fn s17_reponse_sur_le_site_de_l_agenda_gardee() {
+        let mut existing = account("imap.example.fr", "smtp.example.fr", "secret", true);
+        existing.dav_site = "+exemple-site.fr".into();
+        let mut edited = account("imap.example.fr", "smtp.example.fr", "", true);
+        keep_dav_site(&existing, &mut edited);
+        assert_eq!(edited.dav_site, "+exemple-site.fr");
+        reuse_passwords(&existing, &mut edited).unwrap();
+        assert_eq!(edited.imap.password, "secret");
+        // Adresse de l'agenda changée : la question sera reposée.
+        let mut edited = account("imap.example.fr", "smtp.example.fr", "", true);
+        edited.dav_url = "https://dav.example.fr/".into();
+        keep_dav_site(&existing, &mut edited);
+        assert_eq!(edited.dav_site, "");
+    }
+
+    #[test]
+    fn s14_identifiant_de_compte_libre() {
+        let id = new_account_id(&[]);
+        assert!(id.starts_with("imap"));
+        let next = new_account_id(std::slice::from_ref(&id));
+        assert_ne!(next, id);
     }
 
     #[test]

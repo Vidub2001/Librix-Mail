@@ -846,9 +846,206 @@ pub(crate) fn component_blocks(raw: &str, name: &str) -> Vec<Vec<String>> {
     blocks
 }
 
+// ================================================================ VTODO (lot TA)
+
+/// Tâche d'un agenda (`VTODO`, RFC 5545 §3.6.2).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub(crate) struct Task {
+    pub id: String,
+    pub source: String,
+    /// Agenda (collection) où la tâche est rangée.
+    pub calendar: String,
+    pub uid: String,
+    pub summary: String,
+    pub description: String,
+    /// Échéance (`DUE`) : date seule ou date et heure ; vide : aucune.
+    pub due: When,
+    pub completed: bool,
+    /// Moment où elle a été terminée (`COMPLETED`, UTC), vide sinon.
+    pub completed_at: String,
+    /// `PRIORITY` : 0 aucune, 1 la plus haute … 9 la plus basse.
+    pub priority: u8,
+    /// Tâche répétée (`RRULE`) : la répétition est gardée telle quelle.
+    pub recurring: bool,
+}
+
+/// Lignes d'un bloc hors de ses sous-blocs (alarmes…).
+fn top_lines(block: &[String]) -> Vec<Line> {
+    let mut depth = 0usize;
+    let mut out = Vec::new();
+    // Première et dernière lignes : `BEGIN:VTODO` et `END:VTODO`.
+    for line in block.iter().skip(1).take(block.len().saturating_sub(2)) {
+        let upper = line.to_ascii_uppercase();
+        if upper.starts_with("BEGIN:") {
+            depth += 1;
+            continue;
+        }
+        if upper.starts_with("END:") {
+            depth = depth.saturating_sub(1);
+            continue;
+        }
+        if depth == 0 {
+            if let Some(l) = parse_line(line) {
+                out.push(l);
+            }
+        }
+    }
+    out
+}
+
+/// Tâches d'un calendrier : une par `UID`, les occurrences modifiées d'une
+/// tâche répétée (`RECURRENCE-ID`) sont laissées de côté.
+pub(crate) fn parse_todos(text: &str) -> Vec<Task> {
+    let mut out: Vec<Task> = Vec::new();
+    for block in component_blocks(text, "VTODO").into_iter().take(MAX_COMPONENTS) {
+        let lines = top_lines(&block);
+        if lines.iter().any(|l| l.name == "RECURRENCE-ID") {
+            continue;
+        }
+        let mut task = Task::default();
+        let mut status = String::new();
+        for l in &lines {
+            match l.name.as_str() {
+                "UID" => task.uid = l.value.trim().to_string(),
+                "SUMMARY" => task.summary = unescape(&l.value),
+                "DESCRIPTION" => task.description = unescape(&l.value),
+                "DUE" => task.due = when(l),
+                "COMPLETED" => task.completed_at = l.value.trim().to_string(),
+                "STATUS" => status = l.value.trim().to_ascii_uppercase(),
+                "PRIORITY" => task.priority = l.value.trim().parse::<u8>().ok().filter(|p| *p <= 9).unwrap_or(0),
+                "RRULE" => task.recurring = true,
+                _ => {}
+            }
+        }
+        task.completed = status == "COMPLETED" || (status.is_empty() && !task.completed_at.is_empty());
+        if !task.uid.is_empty() && !out.iter().any(|t| t.uid == task.uid) {
+            out.push(task);
+        }
+    }
+    out
+}
+
+/// Calendrier contenant la tâche ; `raw` : version d'origine (propriétés
+/// inconnues, alarmes, répétition, fuseaux et autres blocs conservés).
+/// `stamp` : `DTSTAMP` UTC, aussi l'heure de fin d'une tâche terminée ici.
+pub(crate) fn write_vtodo(t: &Task, raw: Option<&str>, stamp: &str) -> String {
+    let blocks = raw.map_or_default(|r| component_blocks(r, "VTODO"));
+    let is_ours = |b: &Vec<String>| {
+        let lines = top_lines(b);
+        lines.iter().any(|l| l.name == "UID" && l.value.trim() == t.uid) && !lines.iter().any(|l| l.name == "RECURRENCE-ID")
+    };
+    let base = blocks.iter().find(|b| is_ours(b)).map(|b| b.join("\r\n"));
+
+    let mut todo = String::from("BEGIN:VTODO\r\n");
+    todo.push_str(&fold(&format!("UID:{}", t.uid)));
+    todo.push_str(&fold(&format!("DTSTAMP:{stamp}")));
+    if !t.summary.trim().is_empty() {
+        todo.push_str(&fold(&format!("SUMMARY:{}", escape(t.summary.trim()))));
+    }
+    if !t.description.trim().is_empty() {
+        todo.push_str(&fold(&format!("DESCRIPTION:{}", escape(t.description.trim()))));
+    }
+    if !t.due.value.trim().is_empty() {
+        todo.push_str(&write_when("DUE", &t.due));
+    }
+    if (1..=9).contains(&t.priority) {
+        todo.push_str(&fold(&format!("PRIORITY:{}", t.priority)));
+    }
+    if t.completed {
+        let at = if t.completed_at.trim().is_empty() { stamp } else { t.completed_at.trim() };
+        todo.push_str("STATUS:COMPLETED\r\n");
+        todo.push_str(&fold(&format!("COMPLETED:{at}")));
+        todo.push_str("PERCENT-COMPLETE:100\r\n");
+    } else {
+        todo.push_str("STATUS:NEEDS-ACTION\r\n");
+    }
+    let rewritten =
+        ["UID", "DTSTAMP", "SUMMARY", "DESCRIPTION", "DUE", "PRIORITY", "STATUS", "COMPLETED", "PERCENT-COMPLETE", "LAST-MODIFIED"];
+    for line in kept_lines(base.as_deref(), "VTODO", &rewritten) {
+        todo.push_str(&fold(&line));
+    }
+    todo.push_str(&fold(&format!("LAST-MODIFIED:{stamp}")));
+    todo.push_str("END:VTODO\r\n");
+
+    let mut out = String::from("BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Librix Mail//FR\r\n");
+    let mut zones = Vec::new();
+    for block in raw.map_or_default(|r| component_blocks(r, "VTIMEZONE")) {
+        if let Some(tzid) = block_lines(&block).find(|l| l.name == "TZID") {
+            zones.push(tzid.value.trim().to_string());
+        }
+        out.push_str(&verbatim(&block));
+    }
+    // Échéance avec un fuseau sans bloc : bloc calculé.
+    let tzid = t.due.tzid.trim();
+    if !tzid.is_empty() && !t.due.is_date() && !t.due.value.ends_with('Z') && !zones.iter().any(|z| z == tzid) {
+        let year = t.due.value.get(..4).and_then(|y| y.parse::<i16>().ok()).unwrap_or(2026);
+        if let Some(block) = crate::tz::vtimezone(tzid, year) {
+            out.push_str(&block);
+        }
+    }
+    for block in blocks.iter().filter(|b| !is_ours(b)) {
+        out.push_str(&verbatim(block));
+    }
+    out.push_str(&todo);
+    out.push_str("END:VCALENDAR\r\n");
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ta_taches_lues() {
+        let raw = "BEGIN:VCALENDAR\r\nBEGIN:VTODO\r\nUID:t1\r\nSUMMARY:Envoyer le devis\\, vite\r\nDUE;VALUE=DATE:20261205\r\n\
+                   PRIORITY:1\r\nBEGIN:VALARM\r\nTRIGGER:-PT10M\r\nDESCRIPTION:alarme\r\nEND:VALARM\r\nEND:VTODO\r\n\
+                   BEGIN:VTODO\r\nUID:t2\r\nSUMMARY:Fait\r\nSTATUS:COMPLETED\r\nCOMPLETED:20261120T100000Z\r\nRRULE:FREQ=WEEKLY\r\nEND:VTODO\r\n\
+                   BEGIN:VTODO\r\nUID:t2\r\nRECURRENCE-ID:20261127T100000Z\r\nSUMMARY:Occurrence\r\nEND:VTODO\r\n\
+                   BEGIN:VTODO\r\nSUMMARY:Sans UID\r\nEND:VTODO\r\nEND:VCALENDAR\r\n";
+        let tasks = parse_todos(raw);
+        assert_eq!(tasks.len(), 2, "occurrence modifiée et tâche sans UID laissées de côté : {tasks:?}");
+        assert_eq!(tasks[0].summary, "Envoyer le devis, vite");
+        assert_eq!(tasks[0].description, "", "la description de l'alarme n'est pas celle de la tâche");
+        assert_eq!(tasks[0].due, When { value: "20261205".into(), tzid: String::new() });
+        assert_eq!(tasks[0].priority, 1);
+        assert!(!tasks[0].completed);
+        assert!(tasks[1].completed && tasks[1].recurring);
+        assert_eq!(tasks[1].completed_at, "20261120T100000Z");
+    }
+
+    #[test]
+    fn ta_tache_ecrite_en_gardant_le_reste() {
+        let raw = "BEGIN:VCALENDAR\r\nBEGIN:VTIMEZONE\r\nTZID:Europe/Paris\r\nEND:VTIMEZONE\r\nBEGIN:VTODO\r\nUID:t1\r\nSUMMARY:Ancien\r\n\
+                   X-APPLE-SORT-ORDER:3\r\nDUE;TZID=Europe/Paris:20261205T170000\r\nBEGIN:VALARM\r\nTRIGGER:-PT10M\r\nEND:VALARM\r\nEND:VTODO\r\nEND:VCALENDAR\r\n";
+        let mut task = parse_todos(raw).remove(0);
+        task.summary = "Nouveau ; titre".into();
+        task.completed = true;
+        let out = write_vtodo(&task, Some(raw), "20261128T200000Z");
+        let back = parse_todos(&out).remove(0);
+        assert_eq!(back.summary, "Nouveau ; titre");
+        assert!(back.completed);
+        assert_eq!(back.completed_at, "20261128T200000Z", "terminée maintenant");
+        assert_eq!(back.due, task.due, "échéance et fuseau gardés");
+        assert!(out.contains("X-APPLE-SORT-ORDER:3\r\n"), "propriété inconnue gardée : {out}");
+        assert!(out.contains("BEGIN:VALARM\r\nTRIGGER:-PT10M\r\nEND:VALARM\r\n"), "alarme gardée : {out}");
+        assert_eq!(out.matches("BEGIN:VTIMEZONE").count(), 1, "fuseau d'origine repris une fois : {out}");
+        assert!(out.contains("PERCENT-COMPLETE:100\r\n"));
+        assert_eq!(out.matches("SUMMARY:").count(), 1);
+
+        // Rouverte : plus de date de fin ni de pourcentage.
+        let mut open = back;
+        open.completed = false;
+        let reopened = write_vtodo(&open, Some(&out), "20261128T210000Z");
+        assert!(!reopened.contains("COMPLETED:") && !reopened.contains("PERCENT-COMPLETE"), "{reopened}");
+        assert!(reopened.contains("STATUS:NEEDS-ACTION\r\n"));
+
+        // Nouvelle tâche, sans version d'origine.
+        let fresh = Task { uid: "n@librixmail".into(), summary: "Appeler".into(), ..Task::default() };
+        let written = write_vtodo(&fresh, None, "20261128T200000Z");
+        assert!(written.starts_with("BEGIN:VCALENDAR\r\nVERSION:2.0\r\n"));
+        assert_eq!(parse_todos(&written)[0].summary, "Appeler");
+    }
 
     #[test]
     fn reading_is_capped() {

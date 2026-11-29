@@ -201,7 +201,7 @@ impl MemoryStore {
             for &(name, email, subject, html, hours_ago, seen, flagged, attachment) in mails {
                 let raw = RawMessage {
                     bytes: mime::build(name, email, to, subject, html, attachment),
-                    flags: Flags { seen, flagged, answered: false },
+                    flags: Flags { seen, flagged, ..Flags::default() },
                     internal_date: now - hours_ago * 3600,
                 };
                 s.insert(folder, raw).expect("dossier de démo manquant");
