@@ -122,6 +122,13 @@
 
   <!-- Une entrée par version, la plus récente en tête (à compléter à chaque étiquette). -->
   <releases>
+    <release version="0.6.0" date="2026-12-03">
+      <description>
+        <p>Out-of-office replies (on the server, through Outlook.com, or by Librix Mail itself), one-click unsubscribe, image and PDF attachment preview, follow-up reminders for sent messages, saved search folders and contact groups.</p>
+        <p xml:lang="fr">Réponse d'absence (sur le serveur, par Outlook.com, ou par Librix Mail lui-même), désabonnement en un clic, aperçu des images et des PDF joints, relances des messages envoyés, dossiers de recherche et groupes de contacts.</p>
+        <p xml:lang="es">Respuesta de ausencia (en el servidor, mediante Outlook.com o por el propio Librix Mail), baja de listas en un clic, vista previa de imágenes y PDF adjuntos, seguimiento de los mensajes enviados, carpetas de búsqueda y grupos de contactos.</p>
+      </description>
+    </release>
     <release version="0.5.0" date="2026-11-29">
       <description>
         <p>Labels shared with Thunderbird, “Remind me later”, read receipts, printing, CalDAV tasks, and a calendar column next to the messages with the week's events and open tasks. Updates can also be checked on demand in Settings › About.</p>

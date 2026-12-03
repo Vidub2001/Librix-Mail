@@ -85,6 +85,10 @@ export interface Message extends MessageSummary {
   receiptTo?: string;
   /** Prudence pour cet accusé : vide, « return-path », « several » ou « unverified » (voir `mdn.rs`). */
   receiptCheck?: string;
+  /** Désabonnement proposé (lot DS) : vide, « one-click », « mail » ou « link » (voir `unsubscribe.rs`). */
+  unsubscribe?: string;
+  /** Adresse du désabonnement (`https://…` ou `mailto:…`). */
+  unsubscribeTo?: string;
 }
 
 /** Avancement du téléchargement pour la lecture hors connexion. */
@@ -133,6 +137,68 @@ export interface Draft {
   encrypt?: boolean;
   /** Accusé de lecture demandé (lot AR). */
   readReceipt?: boolean;
+  /** Relance (lot RL) : prévenir si pas de réponse à cette heure (secondes Unix). */
+  followUp?: number | null;
+}
+
+/** Réponse automatique d'absence d'un compte (lot AB), gardée dans son script Sieve. */
+export interface Absence {
+  enabled: boolean;
+  subject: string;
+  message: string;
+  /** Premier et dernier jour (`AAAA-MM-JJ`), facultatifs. */
+  start: string;
+  end: string;
+  contactsOnly: boolean;
+  /** Une réponse par expéditeur tous les `days` jours (1 à 30). */
+  days: number;
+  /** Script actif avant que Librix Mail ne prenne sa place. */
+  previous: string;
+}
+
+export interface AbsenceState {
+  /** Fonction proposée pour ce compte ; sinon `reason` dit pourquoi. */
+  available: boolean;
+  reason: string;
+  absence: Absence;
+  /** Script de Librix Mail actif sur le serveur. */
+  active: boolean;
+  /** Autre script actif, que Librix Mail ne touche pas sans accord. */
+  otherActive: string;
+  /**
+   * Qui répond : le serveur par Sieve (lot AB), Outlook.com par son API, sans
+   * objet ni délai (lot AB2), ou Librix Mail lui-même tant qu'il est ouvert (lot AC).
+   */
+  responder: AbsenceResponder;
+  /** Réponses déjà parties pendant l'absence répondue par Librix Mail. */
+  replied: AbsenceReply[];
+}
+
+export type AbsenceResponder = "sieve" | "api" | "app";
+
+/** Réponse d'absence envoyée par Librix Mail (lot AC). */
+export interface AbsenceReply {
+  email: string;
+  name: string;
+  /** Heure de l'envoi (secondes Unix). */
+  at: number;
+}
+
+/** Que faire d'un autre script actif : demander, prendre sa place, ou déposer seulement. */
+export type AbsenceMode = "ask" | "take-over" | "store-only";
+
+/** Relance d'un message envoyé (lot RL), gardée par le backend. */
+export interface FollowUp {
+  accountId: string;
+  /** `Message-ID` sans chevrons. */
+  messageId: string;
+  /** Échéance, en secondes Unix. */
+  due: number;
+  sentAt: number;
+  subject: string;
+  to: string[];
+  /** Copie en cache du message envoyé (absente tant qu'« Éléments envoyés » n'est pas relu). */
+  sentId: number | null;
 }
 
 /** Certificat d'un correspondant, gardé sur ses messages signés (lot D3b). */
@@ -146,7 +212,14 @@ export interface CorrespondentInfo {
   verified: boolean;
   /** Dernière fois vu sur un message signé (secondes depuis 1970). */
   seen: number;
+  /** Son dernier message signé annonçait AES-256-GCM ; null : rien d'annoncé (lot GC). */
+  aes256Gcm: boolean | null;
+  /** Chiffrement choisi pour lui écrire (lot GC). */
+  cipher: CipherChoice;
 }
+
+/** Chiffrement des messages à un correspondant : selon ce qu'il annonce, ou imposé (lot GC). */
+export type CipherChoice = "auto" | "gcm" | "cbc";
 
 /** Certificat de signature S/MIME d'un compte (lot D2). */
 export interface SmimeIdentity {
@@ -334,6 +407,10 @@ export interface Contact {
   phones: string[];
   organization: string;
   note: string;
+  /** Groupe de contacts (lot GR). */
+  group?: boolean;
+  /** Membres d'un groupe : `UID` de leurs fiches, ou `mailto:adresse`. */
+  members?: string[];
 }
 
 /** Date (`20261103`) ou date-heure (`20261103T140000`, `…Z`) iCalendar, avec son fuseau. */
@@ -382,8 +459,15 @@ export interface Attendee {
 
 export interface Suggestion {
   name: string;
+  /** Vide pour un groupe. */
   email: string;
   contact: boolean;
+  /** Groupe (lot GR), proposé par son nom. */
+  group?: boolean;
+  /** Groupe : adresses de ses membres, qui remplacent son nom. */
+  members?: string[];
+  /** Groupe : membres sans adresse (ou dont la fiche manque). */
+  missing?: number;
 }
 
 export interface PimSyncReport {

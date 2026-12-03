@@ -1,6 +1,7 @@
 // Paramètres › À propos : version, recherche d'une mise à jour (lot AG),
 // crédits et licences des composants tiers.
-import { Button, SearchBox, Spinner } from "@fluentui/react-components";
+import { Button, SearchBox } from "@fluentui/react-components";
+import { LibrixSpinner } from "./LibrixSpinner";
 import { ArrowSync16Regular, ChevronDown16Regular, ChevronRight16Regular, Open16Regular } from "@fluentui/react-icons";
 import { getVersion } from "@tauri-apps/api/app";
 import { useEffect, useMemo, useState } from "react";
@@ -211,7 +212,7 @@ export function AboutSection() {
               })}
             </p>
           ) : !inventory ? (
-            <Spinner size="tiny" />
+            <LibrixSpinner size={20} />
           ) : (
             <>
               <p className="about-intro">

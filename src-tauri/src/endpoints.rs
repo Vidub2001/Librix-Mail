@@ -18,11 +18,16 @@ pub(crate) const PIM_API: &str = "https://graph.microsoft.com/v1.0";
 pub(crate) const PIM_SCOPE: &str =
     "https://graph.microsoft.com/Calendars.ReadWrite https://graph.microsoft.com/Contacts.ReadWrite offline_access";
 pub(crate) const PIM_SIGN_IN_SCOPE: &str = "https://graph.microsoft.com/Calendars.ReadWrite \
-    https://graph.microsoft.com/Contacts.ReadWrite https://graph.microsoft.com/Mail.Send offline_access openid email";
-/// Autorisations demandées dès la connexion du courrier : agenda, contacts, et
-/// envoi par l'API (boîtes dont le service a coupé l'envoi SMTP).
+    https://graph.microsoft.com/Contacts.ReadWrite https://graph.microsoft.com/Mail.Send \
+    https://graph.microsoft.com/MailboxSettings.ReadWrite offline_access openid email";
+/// Autorisations demandées dès la connexion du courrier : agenda, contacts,
+/// envoi par l'API (boîtes dont le service a coupé l'envoi SMTP) et réponse
+/// d'absence (lot AB2).
 pub(crate) const PIM_CONSENT: &str = "https://graph.microsoft.com/Calendars.ReadWrite \
-    https://graph.microsoft.com/Contacts.ReadWrite https://graph.microsoft.com/Mail.Send";
+    https://graph.microsoft.com/Contacts.ReadWrite https://graph.microsoft.com/Mail.Send \
+    https://graph.microsoft.com/MailboxSettings.ReadWrite";
+/// Réponse d'absence de la boîte (lot AB2) : réglage `automaticRepliesSetting`.
+pub(crate) const SETTINGS_SCOPE: &str = "https://graph.microsoft.com/MailboxSettings.ReadWrite offline_access";
 /// Envoi d'un message par l'API, quand le service refuse l'envoi SMTP de la
 /// boîte (comptes récents : code 5.7.139).
 pub(crate) const SEND_SCOPE: &str = "https://graph.microsoft.com/Mail.Send offline_access";

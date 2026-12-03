@@ -390,7 +390,7 @@ pub(crate) fn check(raw: &[u8], now: i64) -> Option<SignatureInfo> {
     // signature est la sienne et que son certificat est pour l'adresse `From`.
     if let Some(certificate) = checked.certificate.as_deref() {
         if parts.one_from && !matches!(signature.verdict, Verdict::Changed | Verdict::Unchecked) {
-            remember(&parts.from, certificate, signature.verdict == Verdict::Verified, now);
+            remember(&parts.from, certificate, signature.verdict == Verdict::Verified, checked.aes256_gcm, now);
         }
     }
     // Aucune autorité pour le courrier lisible ici : le dire, plutôt
@@ -779,6 +779,36 @@ struct Correspondent {
     verified: bool,
     /// Dernière fois qu'il a été vu sur un message signé (secondes depuis 1970).
     seen: i64,
+    /// Son dernier message signé annonçait-il AES-256-GCM (lot GC) ? `None` : rien d'annoncé.
+    #[serde(default)]
+    aes256_gcm: Option<bool>,
+    /// Chiffrement choisi pour lui écrire (lot GC).
+    #[serde(default)]
+    cipher: CipherChoice,
+}
+
+/// Chiffrement des messages à un correspondant (lot GC), réglé dans Paramètres › Sécurité.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum CipherChoice {
+    /// AES-GCM s'il l'a annoncé dans un message signé, sinon AES-CBC.
+    #[default]
+    Auto,
+    /// Toujours AES-256-GCM.
+    Gcm,
+    /// Toujours AES-256-CBC.
+    Cbc,
+}
+
+impl Correspondent {
+    /// Lit-il AES-256-GCM, d'après son réglage ou ce qu'il a annoncé ?
+    fn reads_gcm(&self) -> bool {
+        match self.cipher {
+            CipherChoice::Gcm => true,
+            CipherChoice::Cbc => false,
+            CipherChoice::Auto => self.aes256_gcm == Some(true),
+        }
+    }
 }
 
 /// Certificat d'un correspondant, pour les réglages.
@@ -792,6 +822,9 @@ pub(crate) struct CorrespondentInfo {
     not_after: i64,
     verified: bool,
     seen: i64,
+    /// AES-256-GCM annoncé par son dernier message signé ; `None` : rien d'annoncé.
+    aes256_gcm: Option<bool>,
+    cipher: CipherChoice,
 }
 
 /// Correspondants par adresse (en minuscules), dans `smime/correspondants.json`.
@@ -832,8 +865,9 @@ fn address_key(address: &str) -> String {
 /// Garde le certificat `der` du correspondant `address`, vu sur un message
 /// signé : un certificat d'une autorité de confiance n'est remplacé que par un
 /// autre qui l'est aussi (ou quand il a expiré) ; sinon le plus durable gagne.
-/// Seuls les certificats qui peuvent servir à chiffrer sont gardés.
-fn remember(address: &str, der: &[u8], verified: bool, now: i64) {
+/// Seuls les certificats qui peuvent servir à chiffrer sont gardés. `aes256_gcm` :
+/// ce que la signature annonce (lot GC), gardé avec le certificat retenu.
+fn remember(address: &str, der: &[u8], verified: bool, aes256_gcm: Option<bool>, now: i64) {
     let key = address_key(address);
     // Sans dossier des réglages (tests, avant le démarrage) : rien à garder.
     if key.is_empty() || correspondents_file().is_none() || !librix_smime::can_encrypt_to(der) {
@@ -848,7 +882,7 @@ fn remember(address: &str, der: &[u8], verified: bool, now: i64) {
         let old_expired = old_signer.as_ref().is_none_or(|s| s.not_after < now);
         let same = old.certificate == encoded;
         let better = old_expired || ((verified || !old.verified) && old_signer.as_ref().is_none_or(|s| new.not_after >= s.not_after));
-        if same && (old.verified || !verified) && now - old.seen < 86_400 {
+        if same && (old.verified || !verified) && old.aes256_gcm == aes256_gcm && now - old.seen < 86_400 {
             return; // déjà gardé tel quel aujourd'hui : pas d'écriture
         }
         if !same && !better {
@@ -856,7 +890,9 @@ fn remember(address: &str, der: &[u8], verified: bool, now: i64) {
         }
     }
     let verified = verified || all.get(&key).is_some_and(|old| old.verified && old.certificate == encoded);
-    all.insert(key, Correspondent { certificate: encoded, verified, seen: now });
+    // Le réglage de l'utilisateur reste ; ce qui est annoncé suit le dernier message signé.
+    let cipher = all.get(&key).map_or_default(|old| old.cipher);
+    all.insert(key, Correspondent { certificate: encoded, verified, seen: now, aes256_gcm, cipher });
     if let Err(e) = write_correspondents(&all) {
         crate::diag::report(&e);
     }
@@ -877,6 +913,8 @@ pub(crate) fn correspondents() -> Vec<CorrespondentInfo> {
                 not_after: signer.not_after,
                 verified: c.verified,
                 seen: c.seen,
+                aes256_gcm: c.aes256_gcm,
+                cipher: c.cipher,
             })
         })
         .collect()
@@ -894,6 +932,31 @@ pub(crate) fn forget_correspondent(address: &str) -> Result<(), String> {
         write_correspondents(&all)?;
     }
     Ok(())
+}
+
+/// Règle le chiffrement des messages au correspondant `address` (lot GC).
+///
+/// # Errors
+///
+/// Correspondant inconnu, ou fichier impossible à écrire.
+pub(crate) fn set_cipher(address: &str, cipher: CipherChoice) -> Result<(), String> {
+    let _guard = CORRESPONDENTS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut all = read_correspondents();
+    let correspondent = all.get_mut(&address_key(address)).ok_or_else(|| tr!("Correspondant inconnu : {address}", address = address))?;
+    correspondent.cipher = cipher;
+    write_correspondents(&all)
+}
+
+/// Chiffrement d'un message aux destinataires `recipients` (lot GC) : AES-256-GCM
+/// seulement si chacun le lit ; sans destinataire (brouillon), AES-256-CBC, que
+/// les autres logiciels de l'utilisateur liront aussi.
+fn content_cipher(all: &Correspondents, recipients: &[String]) -> librix_smime::ContentCipher {
+    let gcm = !recipients.is_empty() && recipients.iter().all(|a| all.get(&address_key(a)).is_some_and(Correspondent::reads_gcm));
+    if gcm {
+        librix_smime::ContentCipher::Aes256Gcm
+    } else {
+        librix_smime::ContentCipher::Aes256Cbc
+    }
 }
 
 /// Certificat valide à `now` du correspondant `address`, en DER.
@@ -976,7 +1039,7 @@ pub(crate) fn encrypt(config: &AccountConfig, content: &[u8], recipients: &[Stri
         );
     }
     certificates.push(own);
-    let cms = librix_smime::encrypt(content, &certificates).map_err(|e| match e {
+    let cms = librix_smime::encrypt_with(content, &certificates, content_cipher(&all, recipients)).map_err(|e| match e {
         librix_smime::EncryptError::UnsupportedCertificate(i) => {
             tr!("Le certificat de {address} ne permet pas de chiffrer.", address = recipients.get(i).map_or("?", String::as_str))
         }
@@ -1041,6 +1104,33 @@ mod tests {
         // Sans dossier des réglages : aucun certificat connu, rien de « non vérifié ».
         let check = check_recipients(&["a@x.fr".to_string()], 0);
         assert_eq!((check.missing.as_slice(), check.unverified.len()), (&["a@x.fr".to_string()][..], 0));
+    }
+
+    #[test]
+    fn gc_aes_gcm_seulement_si_chacun_le_lit() {
+        use librix_smime::ContentCipher::{Aes256Cbc, Aes256Gcm};
+        let who = |aes256_gcm: Option<bool>, cipher: CipherChoice| Correspondent {
+            certificate: String::new(),
+            verified: true,
+            seen: 0,
+            aes256_gcm,
+            cipher,
+        };
+        let mut all = Correspondents::new();
+        all.insert("annonce@exemple.fr".into(), who(Some(true), CipherChoice::Auto));
+        all.insert("muet@exemple.fr".into(), who(None, CipherChoice::Auto));
+        all.insert("force@exemple.fr".into(), who(None, CipherChoice::Gcm));
+        all.insert("refuse@exemple.fr".into(), who(Some(true), CipherChoice::Cbc));
+        let to = |list: &[&str]| -> Vec<String> { list.iter().map(|a| (*a).to_string()).collect() };
+        assert_eq!(content_cipher(&all, &to(&["Annonce <ANNONCE@exemple.fr>"])), Aes256Gcm, "annoncé, adresse avec nom");
+        assert_eq!(content_cipher(&all, &to(&["force@exemple.fr", "annonce@exemple.fr"])), Aes256Gcm, "tous le lisent");
+        assert_eq!(content_cipher(&all, &to(&["annonce@exemple.fr", "muet@exemple.fr"])), Aes256Cbc, "un seul qui ne l'annonce pas");
+        assert_eq!(content_cipher(&all, &to(&["refuse@exemple.fr"])), Aes256Cbc, "CBC choisi à la main");
+        assert_eq!(content_cipher(&all, &to(&["inconnu@exemple.fr"])), Aes256Cbc);
+        assert_eq!(content_cipher(&all, &[]), Aes256Cbc, "brouillon : lisible par les autres logiciels");
+        // Fichier d'une version précédente : réglage automatique, rien d'annoncé.
+        let old: Correspondent = serde_json::from_str(r#"{"certificate":"","verified":true,"seen":0}"#).unwrap();
+        assert_eq!((old.cipher, old.aes256_gcm), (CipherChoice::Auto, None));
     }
 
     #[test]

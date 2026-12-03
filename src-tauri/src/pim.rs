@@ -32,13 +32,20 @@ pub(crate) struct SyncReport {
 }
 
 /// Adresse proposée en saisissant un destinataire.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub(crate) struct Suggestion {
     pub name: String,
+    /// Vide pour un groupe.
     pub email: String,
     /// Fiche du carnet (sinon : adresse collectée, que l'on peut écarter).
     pub contact: bool,
+    /// Groupe (lot GR), proposé par son nom.
+    pub group: bool,
+    /// Groupe : adresses de ses membres, qui remplacent son nom.
+    pub members: Vec<String>,
+    /// Groupe : membres sans adresse (ou dont la fiche manque), signalés.
+    pub missing: u32,
 }
 
 // ------------------------------------------------------------------ outils
@@ -162,7 +169,7 @@ enum Remote {
 }
 
 /// Compte Outlook.com (connexion `OAuth2`) : agenda et contacts par l'API du service.
-fn is_o365(c: &AccountConfig) -> bool {
+pub(crate) fn is_o365(c: &AccountConfig) -> bool {
     c.imap.auth == AuthMethod::OAuth2 && !crate::google::is_google_host(&c.imap.host)
 }
 
@@ -572,9 +579,44 @@ pub(crate) fn events(cache: &Arc<Mutex<Cache>>) -> Result<Vec<Event>, String> {
     Ok(lock_cache(cache).pim_data("calendar")?.iter().filter_map(|d| serde_json::from_str::<Vec<Event>>(d).ok()).flatten().collect())
 }
 
-/// Nom (et sa forme en minuscules) et adresses de chaque fiche, dans l'ordre
-/// du carnet.
-type ContactIndex = Arc<Vec<(String, String, Vec<String>)>>;
+/// Fiche prête pour la complétion : nom (et sa forme en minuscules),
+/// adresses, et pour un groupe, les adresses de ses membres (lot GR).
+struct Indexed {
+    lower: String,
+    name: String,
+    emails: Vec<String>,
+    group: Option<GroupAddresses>,
+}
+
+/// Adresses des membres d'un groupe, et nombre de membres sans adresse.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct GroupAddresses {
+    pub emails: Vec<String>,
+    pub missing: u32,
+}
+
+/// Adresses des membres d'un groupe (lot GR) : la première adresse de chaque
+/// fiche membre, ou l'adresse d'un membre `mailto:` ; sans doublon. Un membre
+/// sans adresse, ou dont la fiche n'existe plus, est compté, pas ignoré.
+pub(crate) fn group_addresses(group: &Contact, all: &[Contact]) -> GroupAddresses {
+    let by_uid: HashMap<String, &Contact> = all.iter().filter(|c| !c.group).map(|c| (pimfmt::uid_key(&c.uid), c)).collect();
+    let mut out = GroupAddresses::default();
+    for member in &group.members {
+        let address = match member.strip_prefix("mailto:") {
+            Some(address) => Some(address.trim()).filter(|a| a.contains('@')),
+            None => by_uid.get(&pimfmt::uid_key(member)).and_then(|c| c.emails.iter().map(|e| e.trim()).find(|e| e.contains('@'))),
+        };
+        match address {
+            Some(a) if !out.emails.iter().any(|e| e.eq_ignore_ascii_case(a)) => out.emails.push(a.to_string()),
+            Some(_) => {}
+            None => out.missing = out.missing.saturating_add(1),
+        }
+    }
+    out
+}
+
+/// Fiches du carnet, dans l'ordre du carnet.
+type ContactIndex = Arc<Vec<Indexed>>;
 
 /// Fiches gardées pour la complétion des adresses (lot J10) : relire et
 /// analyser tous les contacts à chaque frappe coûte cher avec un gros carnet.
@@ -590,7 +632,17 @@ fn contact_index(cache: &Arc<Mutex<Cache>>) -> Result<ContactIndex, String> {
             return Ok(Arc::clone(index));
         }
     }
-    let index: ContactIndex = Arc::new(contacts(cache)?.into_iter().map(|c| (c.name.to_lowercase(), c.name, c.emails)).collect());
+    let all = contacts(cache)?;
+    let index: ContactIndex = Arc::new(
+        all.iter()
+            .map(|c| Indexed {
+                lower: c.name.to_lowercase(),
+                name: c.name.clone(),
+                emails: c.emails.clone(),
+                group: c.group.then(|| group_addresses(c, &all)),
+            })
+            .collect(),
+    );
     // Version lue avant les fiches : une écriture entre les deux fera seulement relire.
     *memo = Some((owner, revision, Arc::clone(&index)));
     Ok(index)
@@ -681,31 +733,46 @@ pub(crate) fn forget_address(cache: &Arc<Mutex<Cache>>, email: &str) -> Result<(
     lock_cache(cache).forget_address(email)
 }
 
-/// Adresses contenant la saisie : contacts d'abord, puis adresses collectées.
+/// Adresses contenant la saisie : contacts et groupes d'abord, puis adresses
+/// collectées. Un groupe (lot GR) est proposé par son nom, avec les adresses
+/// de ses membres.
 pub(crate) fn suggest(cache: &Arc<Mutex<Cache>>, query: &str) -> Result<Vec<Suggestion>, String> {
     let q = query.trim().to_lowercase();
     if q.is_empty() {
         return Ok(Vec::new());
     }
     let mut out: Vec<Suggestion> = Vec::new();
-    let mut push = |name: &str, email: &str, contact: bool| {
+    let push = |out: &mut Vec<Suggestion>, name: &str, email: &str, contact: bool| {
         if !email.contains('@') || out.iter().any(|s| s.email.eq_ignore_ascii_case(email)) {
             return;
         }
-        out.push(Suggestion { name: name.to_string(), email: email.to_string(), contact });
+        out.push(Suggestion { name: name.to_string(), email: email.to_string(), contact, ..Suggestion::default() });
     };
     let index = contact_index(cache)?;
-    for (lower, name, emails) in &*index {
-        let name_match = lower.contains(&q);
-        for e in emails {
+    for entry in &*index {
+        let name_match = entry.lower.contains(&q);
+        if let Some(group) = &entry.group {
+            if name_match {
+                out.push(Suggestion {
+                    name: entry.name.clone(),
+                    contact: true,
+                    group: true,
+                    members: group.emails.clone(),
+                    missing: group.missing,
+                    ..Suggestion::default()
+                });
+            }
+            continue;
+        }
+        for e in &entry.emails {
             if name_match || e.to_lowercase().contains(&q) {
-                push(name, e, true);
+                push(&mut out, &entry.name, e, true);
             }
         }
     }
     // Les premières suffisent : la liste est rangée de la plus utile à la moins utile.
     for (name, email, _) in address_index(cache)?.iter().filter(|(_, _, haystack)| haystack.contains(&q)).take(16) {
-        push(name, email, false);
+        push(&mut out, name, email, false);
     }
     out.truncate(8);
     Ok(out)
@@ -715,6 +782,19 @@ pub(crate) fn suggest(cache: &Arc<Mutex<Cache>>, query: &str) -> Result<Vec<Sugg
 
 fn config_for<'a>(configs: &'a [AccountConfig], account: &str) -> Result<&'a AccountConfig, String> {
     configs.iter().find(|c| c.id == account).ok_or_else(|| tr!("compte {account} introuvable", account = account))
+}
+
+/// Le carnet `collection` garde-t-il des groupes (lot GR) ? Ceux de
+/// `CardDAV` et celui de cet ordinateur, oui ; Outlook.com (pas de groupes
+/// de contacts personnels dans son API) et Google (son `CardDAV` les ignore),
+/// non : leurs groupes sont gardés sur cet ordinateur.
+fn has_server_groups(cache: &Arc<Mutex<Cache>>, configs: &[AccountConfig], collection: &str) -> Result<bool, String> {
+    let account = collection_account(cache, collection)?;
+    if account == LOCAL {
+        return Ok(true);
+    }
+    let c = config_for(configs, &account)?;
+    Ok(!is_o365(c) && !crate::google::is_google_host(&c.imap.host))
 }
 
 fn collection_account(cache: &Arc<Mutex<Cache>>, collection: &str) -> Result<String, String> {
@@ -885,6 +965,25 @@ pub(crate) fn save_contact(
     if contact.uid.is_empty() {
         contact.uid = new_uid();
     }
+    // Groupe (lot GR) : des membres seulement, 500 au plus ; gardé sur cet
+    // ordinateur pour un carnet sans groupes (Outlook.com, Google).
+    let collection = if contact.group {
+        contact.emails.clear();
+        contact.phones.clear();
+        let mut seen = std::collections::HashSet::new();
+        contact.members.retain(|m| !m.trim().is_empty() && seen.insert(pimfmt::uid_key(m)));
+        if contact.members.len() > pimfmt::MAX_MEMBERS {
+            return Err(tr!("Un groupe compte {max} membres au plus.", max = pimfmt::MAX_MEMBERS));
+        }
+        if has_server_groups(cache, configs, collection)? {
+            collection
+        } else {
+            LOCAL_BOOK
+        }
+    } else {
+        contact.members.clear();
+        collection
+    };
     let account = collection_account(cache, collection)?;
     let template = contact.clone();
     let id = store(
@@ -1442,6 +1541,56 @@ mod tests {
         // Un autre cache (autre profil) ne reprend pas l'index du premier.
         let other = Arc::new(Mutex::new(Cache::in_memory().unwrap()));
         assert_eq!(suggest(&other, "sklodowska").unwrap(), Vec::<Suggestion>::new());
+    }
+
+    #[test]
+    fn gr_groupe_propose_avec_les_adresses_de_ses_membres() {
+        let cache = Arc::new(Mutex::new(Cache::in_memory().unwrap()));
+        ensure_local(&cache);
+        let cards = "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:marie\r\nFN:Marie Curie\r\nEMAIL:marie@x.fr\r\nEND:VCARD\r\n\
+                     BEGIN:VCARD\r\nVERSION:3.0\r\nUID:urn:uuid:PAUL\r\nFN:Paul\r\nEMAIL:paul@x.fr\r\nEMAIL:paul@y.fr\r\nEND:VCARD\r\n\
+                     BEGIN:VCARD\r\nVERSION:3.0\r\nUID:sans\r\nFN:Sans Adresse\r\nTEL:06\r\nEND:VCARD\r\n\
+                     BEGIN:VCARD\r\nVERSION:4.0\r\nUID:g\r\nFN:Labo Curie\r\nKIND:group\r\nMEMBER:urn:uuid:marie\r\n\
+                     MEMBER:urn:uuid:paul\r\nMEMBER:urn:uuid:sans\r\nMEMBER:urn:uuid:disparu\r\nMEMBER:mailto:MARIE@x.fr\r\n\
+                     MEMBER:mailto:ext@z.fr\r\nEND:VCARD\r\n";
+        import_contacts(&cache, &[], LOCAL_BOOK, cards).unwrap();
+        let found = suggest(&cache, "labo").unwrap();
+        assert_eq!(found.len(), 1);
+        let g = &found[0];
+        assert_eq!((g.name.as_str(), g.email.as_str(), g.contact, g.group), ("Labo Curie", "", true, true));
+        assert_eq!(g.members, ["marie@x.fr", "paul@x.fr", "ext@z.fr"], "première adresse, URN et casse ignorées, sans doublon");
+        assert_eq!(g.missing, 2, "fiche sans adresse et fiche disparue signalées");
+        // « curie » : la fiche et le groupe ; le groupe ne se mêle pas aux adresses.
+        let curie = suggest(&cache, "curie").unwrap();
+        assert_eq!(curie.iter().filter(|s| !s.group).map(|s| s.email.as_str()).collect::<Vec<_>>(), ["marie@x.fr"]);
+        assert_eq!(curie.iter().filter(|s| s.group).count(), 1);
+    }
+
+    #[test]
+    fn gr_groupe_enregistre_ici_si_le_carnet_n_a_pas_de_groupes() {
+        let cache = Arc::new(Mutex::new(Cache::in_memory().unwrap()));
+        ensure_local(&cache);
+        let group = Contact {
+            name: "Voisins".into(),
+            group: true,
+            emails: vec!["x@y.fr".into()],
+            members: vec!["a".into(), "a".into()],
+            ..Contact::default()
+        };
+        let saved = save_contact(&cache, &[], group, LOCAL_BOOK, None).unwrap();
+        assert_eq!(saved.source, LOCAL);
+        assert!(saved.emails.is_empty(), "un groupe n'a que des membres");
+        assert_eq!(saved.members, ["a"]);
+        let too_many = Contact {
+            name: "Tous".into(),
+            group: true,
+            members: (0..=pimfmt::MAX_MEMBERS).map(|i| format!("m{i}")).collect(),
+            ..Contact::default()
+        };
+        assert!(save_contact(&cache, &[], too_many, LOCAL_BOOK, None).is_err());
+        // Une fiche ordinaire n'a pas de membres.
+        let person = Contact { name: "Marie".into(), members: vec!["a".into()], ..Contact::default() };
+        assert_eq!(save_contact(&cache, &[], person, LOCAL_BOOK, None).unwrap().members, Vec::<String>::new());
     }
 
     #[test]

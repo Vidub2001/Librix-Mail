@@ -1,0 +1,13 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "preview",
+  "description": "Fenêtres d'aperçu d'une pièce jointe (lot AP) : lecture de la seule pièce jointe pour laquelle la fenêtre a été ouverte (le backend vérifie le libellé), réglages confiés à l'ouverture, fermeture. Pas de réseau (CSP), pas d'autre commande.",
+  "windows": [
+    "preview-*"
+  ],
+  "permissions": [
+    "core:window:allow-close",
+    "allow-preview-attachment",
+    "allow-window-bootstrap"
+  ]
+}

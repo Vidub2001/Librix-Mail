@@ -1,16 +1,19 @@
-import { Button, Spinner } from "@fluentui/react-components";
+import { Button, Select } from "@fluentui/react-components";
+import { LibrixSpinner } from "./LibrixSpinner";
 import { Delete16Regular, ShieldCheckmark16Regular, ShieldQuestion16Regular } from "@fluentui/react-icons";
 import { useEffect, useState } from "react";
 import { api } from "../api";
 import { dayDate } from "../format";
 import { t } from "../i18n";
 import { fingerprintText } from "../signature";
-import type { CorrespondentInfo } from "../types";
+import type { CipherChoice, CorrespondentInfo } from "../types";
 
 /**
  * Certificats des correspondants (lot D3b) : gardés à chaque message signé
  * reçu, ils servent à leur écrire chiffré. Ceux qui ne viennent pas d'une
- * autorité de confiance sont signalés ; chacun peut être oublié.
+ * autorité de confiance sont signalés ; chacun peut être oublié. Le
+ * chiffrement de chacun se règle ici (lot GC) : automatique (AES-GCM s'il
+ * l'annonce dans ses messages signés), AES-GCM ou AES-CBC.
  */
 export function CorrespondentsSection() {
   const [list, setList] = useState<CorrespondentInfo[] | null>(null);
@@ -36,44 +39,71 @@ export function CorrespondentsSection() {
     }
   };
 
+  const setCipher = async (address: string, cipher: CipherChoice) => {
+    try {
+      await api.smimeSetCipher(address, cipher);
+      setList((l) => (l ? l.map((c) => (c.address === address ? { ...c, cipher } : c)) : l));
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
   if (error) return <p className="muted">{error}</p>;
-  if (!list) return <Spinner size="tiny" />;
+  if (!list) return <LibrixSpinner size={20} />;
   if (list.length === 0) {
     return <p className="muted">{t("Aucun pour l'instant : ils sont gardés à chaque message signé reçu.")}</p>;
   }
   const now = Date.now() / 1000;
   return (
-    <ul className="correspondents">
-      {list.map((c) => (
-        <li key={c.address}>
-          {c.verified ? (
-            <ShieldCheckmark16Regular className="correspondent-verified" aria-label={t("Autorité de confiance")} />
-          ) : (
-            <ShieldQuestion16Regular className="correspondent-unverified" aria-label={t("Autorité inconnue")} />
-          )}
-          <span className="correspondent-text">
-            <strong>{c.address}</strong>
-            <span className="muted">
-              {" "}
-              {c.name && c.name !== c.address ? `${c.name} — ` : ""}
-              {c.notAfter < now
-                ? t("expiré le {date}", { date: dayDate(c.notAfter) })
-                : t("valide jusqu'au {date}", { date: dayDate(c.notAfter) })}
-              {!c.verified && ` — ${t("autorité inconnue")}`}
+    <>
+      <p className="muted settings-hint">
+        {t(
+          "Chiffrement : AES-GCM, qui détecte un message modifié en chemin, pour les correspondants qui l'annoncent dans leurs messages signés ; sinon AES-CBC, lu partout. Un message à plusieurs destinataires n'est en AES-GCM que si tous le lisent.",
+        )}
+      </p>
+      <ul className="correspondents">
+        {list.map((c) => (
+          <li key={c.address}>
+            {c.verified ? (
+              <ShieldCheckmark16Regular className="correspondent-verified" aria-label={t("Autorité de confiance")} />
+            ) : (
+              <ShieldQuestion16Regular className="correspondent-unverified" aria-label={t("Autorité inconnue")} />
+            )}
+            <span className="correspondent-text">
+              <strong>{c.address}</strong>
+              <span className="muted">
+                {" "}
+                {c.name && c.name !== c.address ? `${c.name} — ` : ""}
+                {c.notAfter < now
+                  ? t("expiré le {date}", { date: dayDate(c.notAfter) })
+                  : t("valide jusqu'au {date}", { date: dayDate(c.notAfter) })}
+                {!c.verified && ` — ${t("autorité inconnue")}`}
+              </span>
+              {/* Empreinte : à comparer avec le correspondant pour un certificat d'autorité inconnue (lot D4). */}
+              {!c.verified && <span className="signature-fingerprint correspondent-fingerprint">{fingerprintText(c.fingerprint)}</span>}
             </span>
-            {/* Empreinte : à comparer avec le correspondant pour un certificat d'autorité inconnue (lot D4). */}
-            {!c.verified && <span className="signature-fingerprint correspondent-fingerprint">{fingerprintText(c.fingerprint)}</span>}
-          </span>
-          <Button
-            size="small"
-            appearance="subtle"
-            icon={<Delete16Regular />}
-            title={t("Oublier ce certificat")}
-            aria-label={t("Oublier le certificat de {address}", { address: c.address })}
-            onClick={() => void forget(c.address)}
-          />
-        </li>
-      ))}
-    </ul>
+            <Select
+              size="small"
+              className="correspondent-cipher"
+              aria-label={t("Chiffrement des messages à {address}", { address: c.address })}
+              value={c.cipher}
+              onChange={(_, d) => void setCipher(c.address, d.value as CipherChoice)}
+            >
+              <option value="auto">{c.aes256Gcm ? t("Automatique (AES-GCM)") : t("Automatique (AES-CBC)")}</option>
+              <option value="gcm">AES-GCM</option>
+              <option value="cbc">AES-CBC</option>
+            </Select>
+            <Button
+              size="small"
+              appearance="subtle"
+              icon={<Delete16Regular />}
+              title={t("Oublier ce certificat")}
+              aria-label={t("Oublier le certificat de {address}", { address: c.address })}
+              onClick={() => void forget(c.address)}
+            />
+          </li>
+        ))}
+      </ul>
+    </>
   );
 }

@@ -88,6 +88,9 @@ test("B4 : seuls les nouveaux non-lus restés dans la boîte sont annoncés", as
   assert.ok(!announced.includes(spam.id), "le message mis à la corbeille n'est pas annoncé");
   assert.ok(announced.includes(kept.id), "l'autre nouveau message l'est");
   assert.ok(report?.arrivals.every((m) => !m.flags.seen), "rien de déjà lu");
+  // Lot AC : l'absence répondue par Librix Mail voit les messages restés, pas celui mis à la corbeille.
+  const keptIds = report?.kept.map((m) => m.id) ?? [];
+  assert.ok(!keptIds.includes(spam.id) && keptIds.includes(kept.id), "restés dans la boîte : réponse d'absence possible");
 });
 
 test("n° 50 : deux alertes identiques à la même seconde restent deux messages", () => {

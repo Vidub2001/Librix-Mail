@@ -94,6 +94,16 @@ pub struct Draft {
     /// Accusé de lecture à envoyer (lot AR) : fourni par le backend (jamais en JSON).
     #[cfg_attr(feature = "serde", serde(skip))]
     pub disposition: Option<OutgoingDisposition>,
+    /// Relance (lot RL) : prévenir si aucune réponse n'est arrivée à cette
+    /// heure (secondes Unix). Gardée par l'application après l'envoi, jamais
+    /// écrite dans le message.
+    pub follow_up: Option<i64>,
+    /// Réponse automatique d'absence (lot AC) : en-têtes `Auto-Submitted:
+    /// auto-replied` (RFC 3834) et `X-Auto-Response-Suppress`, pour que le
+    /// logiciel du destinataire n'y réponde pas à son tour. Fixé par le
+    /// backend (jamais en JSON).
+    #[cfg_attr(feature = "serde", serde(skip))]
+    pub auto_reply: bool,
 }
 
 impl Draft {
@@ -860,9 +870,10 @@ fn signed_entity<E>(draft: &Draft, message_id: &str, sign: impl FnOnce(&[u8]) ->
 pub type Signer<'a, E> = &'a mut dyn FnMut(&[u8]) -> Result<(Vec<u8>, &'static str), E>;
 
 /// Message chiffré en S/MIME (RFC 8551 §3.3, `application/pkcs7-mime`,
-/// `smime-type=enveloped-data`), signé d'abord si `sign` est donné (RFC 8551 §3.6 : signé
-/// puis chiffré, la signature est donc invisible de l'extérieur). `encrypt` reçoit l'entité
-/// à chiffrer et rend le CMS `EnvelopedData` (DER).
+/// `smime-type=enveloped-data`, ou `authEnveloped-data` pour un CMS `AuthEnvelopedData`,
+/// RFC 8551 §3.4), signé d'abord si `sign` est donné (RFC 8551 §3.6 : signé puis chiffré, la
+/// signature est donc invisible de l'extérieur). `encrypt` reçoit l'entité à chiffrer et rend
+/// le CMS (DER).
 ///
 /// Rend le message à envoyer et la copie pour « Éléments envoyés » (avec `Bcc`, en clair dans
 /// les en-têtes de la copie seulement), chiffrés une seule fois. L'objet, l'expéditeur et les
@@ -883,7 +894,7 @@ pub fn build_encrypted<E>(
         None => entity(draft, message_id),
     };
     let cms = encrypt(inner.as_bytes())?;
-    let mut body = String::from("Content-Type: application/pkcs7-mime; smime-type=enveloped-data; name=\"smime.p7m\"\r\n");
+    let mut body = format!("Content-Type: application/pkcs7-mime; smime-type={}; name=\"smime.p7m\"\r\n", smime_type(&cms));
     body.push_str("Content-Transfer-Encoding: base64\r\n");
     body.push_str("Content-Disposition: attachment; filename=\"smime.p7m\"\r\n\r\n");
     body.push_str(&base64_lines(&cms));
@@ -894,6 +905,20 @@ pub fn build_encrypted<E>(
         out
     };
     Ok((message(false), message(true)))
+}
+
+/// `smime-type` d'un CMS chiffré (RFC 8551 §3.2.2) : `authEnveloped-data` quand son
+/// `ContentInfo` est un `AuthEnvelopedData` (AES-GCM, lot GC), sinon `enveloped-data`.
+fn smime_type(cms: &[u8]) -> &'static str {
+    /// `id-ct-authEnvelopedData` (1.2.840.113549.1.9.16.1.23) en DER.
+    const AUTH_ENVELOPED_DATA: &[u8] = &[0x06, 0x0b, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x09, 0x10, 0x01, 0x17];
+    // Le type de contenu suit l'en-tête du ContentInfo (SEQUENCE, longueur sur 5 octets au plus).
+    let head = cms.get(..AUTH_ENVELOPED_DATA.len() + 6).unwrap_or(cms);
+    if head.windows(AUTH_ENVELOPED_DATA.len()).any(|w| w == AUTH_ENVELOPED_DATA) {
+        "authEnveloped-data"
+    } else {
+        "enveloped-data"
+    }
 }
 
 /// Graine des frontières MIME, dérivée du `Message-ID` : unique et absente du contenu encodé.
@@ -931,6 +956,11 @@ fn headers(draft: &Draft, date: i64, message_id: &str, keep_bcc: bool) -> String
             "Disposition-Notification-To: {}\r\n",
             mailbox_after(&draft.from_name, &draft.from_email, "Disposition-Notification-To: ".len())
         );
+    }
+    // Réponse automatique (lot AC, RFC 3834 § 5) : jamais de réponse en retour.
+    if draft.auto_reply {
+        h.push_str("Auto-Submitted: auto-replied\r\n");
+        h.push_str("X-Auto-Response-Suppress: All\r\n");
     }
     h.push_str("MIME-Version: 1.0\r\n");
     h.push_str("X-Mailer: Librix Mail\r\n");
@@ -1295,7 +1325,20 @@ mod tests {
             calendar: None,
             read_receipt: false,
             disposition: None,
+            follow_up: None,
+            auto_reply: false,
         }
+    }
+
+    #[test]
+    fn ac_reponse_automatique_marquee() {
+        let mut d = draft();
+        let raw = String::from_utf8(build(&d, 1_700_000_000, "<id@x>")).unwrap();
+        assert!(!raw.contains("Auto-Submitted"), "{raw}");
+        d.auto_reply = true;
+        let raw = String::from_utf8(build(&d, 1_700_000_000, "<id@x>")).unwrap();
+        assert!(raw.contains("\r\nAuto-Submitted: auto-replied\r\nX-Auto-Response-Suppress: All\r\n"), "{raw}");
+        assert!(raw.contains("In-Reply-To: <abc@mail.example.com>\r\n"), "{raw}");
     }
 
     #[test]
@@ -1337,6 +1380,18 @@ mod tests {
         assert!(raw.contains("Content-Type: multipart/alternative;"), "texte, HTML et calendrier : {raw}");
         assert!(raw.contains("Content-Type: text/calendar; charset=utf-8; method=REPLYXY\r\n"), "méthode nettoyée : {raw}");
         assert!(raw.contains(&base64("BEGIN:VCALENDAR\r\nMETHOD:REPLY\r\nEND:VCALENDAR\r\n".as_bytes())), "calendrier en base64");
+    }
+
+    #[test]
+    fn gc_type_smime_d_un_message_aes_gcm() {
+        // ContentInfo d'un AuthEnvelopedData, puis d'un EnvelopedData (début des DER).
+        let auth = [0x30, 0x82, 0x01, 0x00, 0x06, 0x0b, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x09, 0x10, 0x01, 0x17, 0xa0];
+        let enveloped = [0x30, 0x82, 0x01, 0x00, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x07, 0x03, 0xa0];
+        assert_eq!(smime_type(&auth), "authEnveloped-data");
+        assert_eq!(smime_type(&enveloped), "enveloped-data");
+        assert_eq!(smime_type(&[]), "enveloped-data");
+        let (sent, _) = build_encrypted(&draft(), 1_700_000_000, "<id@x>", None, |_| -> Result<_, ()> { Ok(auth.to_vec()) }).unwrap();
+        assert!(String::from_utf8(sent).unwrap().contains("smime-type=authEnveloped-data; name=\"smime.p7m\""));
     }
 
     #[test]

@@ -3,8 +3,10 @@
 //! Chiffrement des messages envoyés (lot D3b de Librix Mail ; pas dans MailCraft).
 //!
 //! `EnvelopedData` (RFC 5652 §6, RFC 8551 §3.3) : contenu chiffré en AES-256 CBC (RFC 3565)
-//! avec une clé tirée au hasard, que tous les logiciels de messagerie savent lire. La clé est
-//! transportée pour chaque destinataire :
+//! avec une clé tirée au hasard, que tous les logiciels de messagerie savent lire ; ou, pour des
+//! destinataires qui l'annoncent (lot GC), `AuthEnvelopedData` (RFC 5083) chiffré et authentifié
+//! en AES-256-GCM (RFC 5084) : un texte chiffré modifié en chemin n'est plus déchiffré. La clé
+//! est transportée pour chaque destinataire :
 //! - certificat RSA de 2048 à 8192 bits : en RSAES-PKCS1-v1_5 (`KeyTransRecipientInfo`) ;
 //! - certificat P-256 ou P-384 (lot G2b) : enveloppée en AES-256 Key Wrap avec une clé convenue
 //!   par ECDH entre une clé éphémère et celle du destinataire, dérivée en ANSI X9.63 sur SHA-256
@@ -33,6 +35,12 @@ const OID_DATA: &[u8] = &[0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 
 const OID_ENVELOPED_DATA: &[u8] = &[0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x07, 0x03];
 /// `id-aes256-CBC` (2.16.840.1.101.3.4.1.42).
 const OID_AES256_CBC: &[u8] = &[0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x01, 0x2a];
+/// `id-ct-authEnvelopedData` (1.2.840.113549.1.9.16.1.23).
+const OID_AUTH_ENVELOPED_DATA: &[u8] = &[0x06, 0x0b, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x09, 0x10, 0x01, 0x17];
+/// `id-aes256-GCM` (2.16.840.1.101.3.4.1.46).
+const OID_AES256_GCM: &[u8] = &[0x06, 0x09, 0x60, 0x86, 0x48, 0x01, 0x65, 0x03, 0x04, 0x01, 0x2e];
+/// Longueur du code d'authentification AES-GCM écrit (`aes-ICVlen`, RFC 5084 §3.2), en octets.
+const GCM_TAG_LEN: u8 = 16;
 /// `NULL`.
 const NULL: &[u8] = &[0x05, 0x00];
 /// `INTEGER 0` (versions).
@@ -58,6 +66,18 @@ enum PublicKey {
     Rsa(rsa::PublicKey),
     P256(p256::PublicKey),
     P384(p384::PublicKey),
+}
+
+/// Chiffrement du contenu d'un message.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum ContentCipher {
+    /// AES-256 CBC dans un `EnvelopedData` : lu par tous les logiciels de messagerie.
+    #[default]
+    Aes256Cbc,
+    /// AES-256-GCM dans un `AuthEnvelopedData` (RFC 5083, RFC 5084) : authentifié, mais lu
+    /// seulement par les logiciels qui l'annoncent.
+    Aes256Gcm,
 }
 
 /// Destinataires d'un message chiffré, au plus.
@@ -160,16 +180,26 @@ fn key_agreement(cert: &Cert, content_key: &[u8], shared: &[u8], originator: &[u
     Ok(tlv(0xa1, &[VERSION_3, originator.as_slice(), algorithm.as_slice(), keys.as_slice()].concat()))
 }
 
-/// `content` (une entité MIME) chiffré pour les certificats `recipients` (DER) : un
-/// `ContentInfo` d'`EnvelopedData`, en DER. L'expéditeur s'ajoute lui-même aux destinataires
-/// pour pouvoir relire sa copie.
+/// `content` (une entité MIME) chiffré en AES-256 CBC pour les certificats `recipients` (DER) :
+/// voir [`encrypt_with`].
+///
+/// # Errors
+///
+/// Celles d'[`encrypt_with`].
+pub fn encrypt(content: &[u8], recipients: &[Vec<u8>]) -> Result<Vec<u8>, EncryptError> {
+    encrypt_with(content, recipients, ContentCipher::Aes256Cbc)
+}
+
+/// `content` (une entité MIME) chiffré par `cipher` pour les certificats `recipients` (DER) : un
+/// `ContentInfo` d'`EnvelopedData` (AES-256 CBC) ou d'`AuthEnvelopedData` (AES-256-GCM), en
+/// DER. L'expéditeur s'ajoute lui-même aux destinataires pour pouvoir relire sa copie.
 ///
 /// # Errors
 ///
 /// [`EncryptError::UnsupportedCertificate`] pour le premier certificat qui ne convient pas,
 /// [`EncryptError::Recipients`] sans destinataire ou au-delà de [`MAX_ENCRYPT_RECIPIENTS`],
 /// [`EncryptError::Failed`] sans aléa du système.
-pub fn encrypt(content: &[u8], recipients: &[Vec<u8>]) -> Result<Vec<u8>, EncryptError> {
+pub fn encrypt_with(content: &[u8], recipients: &[Vec<u8>], cipher: ContentCipher) -> Result<Vec<u8>, EncryptError> {
     if recipients.is_empty() || recipients.len() > MAX_ENCRYPT_RECIPIENTS {
         return Err(EncryptError::Recipients);
     }
@@ -187,12 +217,8 @@ pub fn encrypt(content: &[u8], recipients: &[Vec<u8>]) -> Result<Vec<u8>, Encryp
     // Effacée de la mémoire à la fin, erreur comprise (audit S8) ; les clés éphémères des
     // courbes elliptiques et leurs secrets partagés s'effacent d'eux-mêmes.
     let mut content_key = zeroize::Zeroizing::new([0u8; 32]);
-    let mut iv = [0u8; 16];
     getrandom::fill(content_key.as_mut_slice()).map_err(|_| EncryptError::Failed)?;
-    getrandom::fill(&mut iv).map_err(|_| EncryptError::Failed)?;
-    let encrypted = cbc::Encryptor::<aes::Aes256>::new_from_slices(content_key.as_slice(), &iv)
-        .map_err(|_| EncryptError::Failed)?
-        .encrypt_padded_vec::<Pkcs7>(content);
+    let sealed = seal_content(cipher, content_key.as_slice(), content)?;
 
     let mut rng = rand::rng();
     let mut infos: Vec<Vec<u8>> = Vec::with_capacity(keys.len());
@@ -227,15 +253,66 @@ pub fn encrypt(content: &[u8], recipients: &[Vec<u8>]) -> Result<Vec<u8>, Encryp
     // DER : les éléments d'un SET OF rangés par ordre de leurs octets (X.690 §11.6).
     infos.sort();
     let recipient_infos = tlv(0x31, &infos.concat());
-    let iv = tlv(0x04, &iv);
-    let content_algorithm = tlv(0x30, &[OID_AES256_CBC, iv.as_slice()].concat());
     // encryptedContent [0] IMPLICIT OCTET STRING.
-    let encrypted = tlv(0x80, &encrypted);
-    let encrypted_content_info = tlv(0x30, &[OID_DATA, content_algorithm.as_slice(), encrypted.as_slice()].concat());
-    // EnvelopedData version 0 quand tous les destinataires sont en version 0 (RSA), 2 avec un
-    // KeyAgreeRecipientInfo (RFC 5652 §6.1).
-    let version = if agreement { VERSION_2 } else { VERSION_0 };
-    let enveloped = tlv(0x30, &[version, recipient_infos.as_slice(), encrypted_content_info.as_slice()].concat());
-    let enveloped = tlv(0xa0, &enveloped);
-    Ok(tlv(0x30, &[OID_ENVELOPED_DATA, enveloped.as_slice()].concat()))
+    let encrypted = tlv(0x80, &sealed.encrypted);
+    let encrypted_content_info = tlv(0x30, &[OID_DATA, sealed.algorithm.as_slice(), encrypted.as_slice()].concat());
+    let (content_type, body) = match sealed.tag {
+        None => {
+            // EnvelopedData version 0 quand tous les destinataires sont en version 0 (RSA), 2
+            // avec un KeyAgreeRecipientInfo (RFC 5652 §6.1).
+            let version = if agreement { VERSION_2 } else { VERSION_0 };
+            (OID_ENVELOPED_DATA, tlv(0x30, &[version, recipient_infos.as_slice(), encrypted_content_info.as_slice()].concat()))
+        }
+        // AuthEnvelopedData (RFC 5083 §2.1) : version 0 toujours, sans attributs authentifiés,
+        // puis le code d'authentification (mac).
+        Some(tag) => {
+            let mac = tlv(0x04, &tag);
+            let fields = [VERSION_0, recipient_infos.as_slice(), encrypted_content_info.as_slice(), mac.as_slice()].concat();
+            (OID_AUTH_ENVELOPED_DATA, tlv(0x30, &fields))
+        }
+    };
+    let body = tlv(0xa0, &body);
+    Ok(tlv(0x30, &[content_type, body.as_slice()].concat()))
+}
+
+/// Contenu chiffré, avec son `ContentEncryptionAlgorithmIdentifier` (DER) et, en AES-GCM, son
+/// code d'authentification.
+struct Sealed {
+    algorithm: Vec<u8>,
+    encrypted: Vec<u8>,
+    tag: Option<Vec<u8>>,
+}
+
+/// `content` chiffré par `cipher` avec `key` (32 octets), vecteur ou nonce tiré de l'aléa du
+/// système.
+fn seal_content(cipher: ContentCipher, key: &[u8], content: &[u8]) -> Result<Sealed, EncryptError> {
+    match cipher {
+        ContentCipher::Aes256Cbc => {
+            let mut iv = [0u8; 16];
+            getrandom::fill(&mut iv).map_err(|_| EncryptError::Failed)?;
+            let encrypted =
+                cbc::Encryptor::<aes::Aes256>::new_from_slices(key, &iv).map_err(|_| EncryptError::Failed)?.encrypt_padded_vec::<Pkcs7>(content);
+            Ok(Sealed { algorithm: tlv(0x30, &[OID_AES256_CBC, tlv(0x04, &iv).as_slice()].concat()), encrypted, tag: None })
+        }
+        ContentCipher::Aes256Gcm => {
+            use aes_gcm::KeyInit as _;
+            use aes_gcm::aead::Aead as _;
+            use aes_gcm::aead::consts::U12;
+            // Nonce de 12 octets tiré au hasard : une clé de contenu neuve par message, donc
+            // jamais deux fois le même couple clé et nonce (RFC 5084 §3.2).
+            let mut nonce = [0u8; 12];
+            getrandom::fill(&mut nonce).map_err(|_| EncryptError::Failed)?;
+            let gcm_nonce = aes_gcm::Nonce::<U12>::try_from(nonce.as_slice()).map_err(|_| EncryptError::Failed)?;
+            let mut encrypted = aes_gcm::Aes256Gcm::new_from_slice(key)
+                .map_err(|_| EncryptError::Failed)?
+                .encrypt(&gcm_nonce, content)
+                .map_err(|_| EncryptError::Failed)?;
+            // aes-gcm rend le texte chiffré suivi du code (16 octets) : séparés pour le CMS.
+            let split = encrypted.len().checked_sub(usize::from(GCM_TAG_LEN)).ok_or(EncryptError::Failed)?;
+            let tag = encrypted.split_off(split);
+            // GCMParameters ::= SEQUENCE { aes-nonce OCTET STRING, aes-ICVlen INTEGER DEFAULT 12 }.
+            let params = tlv(0x30, &[tlv(0x04, &nonce).as_slice(), tlv(0x02, &[GCM_TAG_LEN]).as_slice()].concat());
+            Ok(Sealed { algorithm: tlv(0x30, &[OID_AES256_GCM, params.as_slice()].concat()), encrypted, tag: Some(tag) })
+        }
+    }
 }

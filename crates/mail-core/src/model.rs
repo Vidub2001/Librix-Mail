@@ -204,6 +204,13 @@ pub struct Message {
     /// plusieurs adresses).
     #[cfg_attr(feature = "serde", serde(default))]
     pub receipt_check: String,
+    /// Désabonnement proposé par le message (lot DS, `List-Unsubscribe`) :
+    /// vide, `one-click` (RFC 8058), `mail` ou `link` ; rempli par l'application.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub unsubscribe: String,
+    /// Adresse du désabonnement (`https://…` ou `mailto:…`), vide sans désabonnement.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub unsubscribe_to: String,
 }
 
 /// Pièce jointe d'un message reçu ; le contenu est téléchargé à la demande.

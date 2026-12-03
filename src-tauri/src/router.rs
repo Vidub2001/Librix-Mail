@@ -1408,6 +1408,7 @@ fn body_record(raw: &[u8]) -> (mimeparse::Parsed, String, BodyExtra) {
     let html = if encrypted { String::new() } else { mimeparse::display_html(&parsed) };
     let addresses = |name: &str| compose::header_value(raw, name).map_or_default(|v| compose::parse_address_list(&v));
     let (receipt_to, receipt_check) = crate::mdn::request(raw);
+    let (unsubscribe, unsubscribe_to) = crate::unsubscribe::offer(raw).map_or_default(|(way, to)| (way.as_str().to_owned(), to));
     let extra = BodyExtra {
         to_list: addresses("To"),
         cc_list: addresses("Cc"),
@@ -1426,6 +1427,8 @@ fn body_record(raw: &[u8]) -> (mimeparse::Parsed, String, BodyExtra) {
         sender_check: crate::authres::verdict(raw).to_owned(),
         receipt_to,
         receipt_check: receipt_check.to_owned(),
+        unsubscribe,
+        unsubscribe_to,
     };
     (parsed, html, extra)
 }
@@ -1738,6 +1741,8 @@ impl Router {
             sender_check: extra.sender_check,
             receipt_to: extra.receipt_to,
             receipt_check: extra.receipt_check,
+            unsubscribe: extra.unsubscribe,
+            unsubscribe_to: extra.unsubscribe_to,
         })
     }
 
@@ -2538,6 +2543,7 @@ impl Router {
                 report.warning = Some(tr!("Envoyé ; aucun dossier « Éléments envoyés » trouvé pour la copie.").into());
             }
         }
+        self.note_follow_ups(account_id, &draft, &message_id, date, &mut report);
         if let Some(id) = answered {
             // Marqueur « répondu », ou « transféré » (`$Forwarded`, RFC 5788)
             // pour un message sans `In-Reply-To` : utile mais pas essentiel.
@@ -2893,6 +2899,90 @@ impl Router {
             return saved.map(|_| ()).map_err(|e| e.to_string());
         }
         account.run(Lane::User, |s| append_once(s, &mut attempts, mailbox, &flags, Some(date), raw)).map(|_| ())
+    }
+
+    // ------------------------------------------------------------ relances (lot RL)
+
+    /// Relances après un envoi réussi (lot RL) : une réponse faite d'ici à un
+    /// message suivi (« Relancer » compris) met fin à son suivi tout de suite,
+    /// sans attendre que la copie soit relue ; une relance demandée est
+    /// suivie d'après le `Message-ID`, que la copie « Éléments envoyés »
+    /// existe ou non.
+    fn note_follow_ups(&self, account_id: &str, draft: &Draft, message_id: &str, date: i64, report: &mut SendReport) {
+        let parents = draft.in_reply_to.iter().chain(&draft.references).flat_map(|s| s.split_whitespace());
+        for parent in parents {
+            if let Err(e) = self.cache().follow_up_remove(account_id, &crate::follow_up::bare_id(parent)) {
+                crate::diag::report(&format_args!("relance non retirée : {e}"));
+            }
+        }
+        let Some(due) = draft.follow_up.filter(|&due| crate::follow_up::valid_due(due, date)) else {
+            return;
+        };
+        let row = crate::follow_up::after_send(account_id, message_id, draft, date, due);
+        if let Err(e) = self.cache().follow_up_put(&row) {
+            let warning = tr!("Envoyé, mais la relance n'a pas pu être enregistrée : {e}", e = e);
+            if report.warning.is_none() {
+                report.warning = Some(warning);
+            } else {
+                crate::diag::report(&format_args!("{warning}"));
+            }
+        }
+    }
+
+    /// Relances en cours, de la plus proche à la plus lointaine. Celles dont
+    /// une réponse est arrivée (en cache) sont retirées au passage.
+    ///
+    /// # Errors
+    ///
+    /// Cache illisible.
+    pub fn follow_ups(&self) -> Result<Vec<crate::follow_up::FollowUp>, String> {
+        let mut cache = self.cache();
+        let mut out = Vec::new();
+        for row in cache.follow_ups()? {
+            if cache.has_reply(&row.account, &row.message_id)? {
+                cache.follow_up_remove(&row.account, &row.message_id)?;
+                continue;
+            }
+            let sent_id = cache.copy_of(&row.account, &row.message_id)?.map(|r| cache.id_for(r));
+            out.push(crate::follow_up::FollowUp::new(row, sent_id));
+        }
+        Ok(out)
+    }
+
+    /// Suit les messages envoyés `ids` jusqu'à `due`, ou ne les suit plus (`None`).
+    ///
+    /// # Errors
+    ///
+    /// Message à afficher : échéance passée ou trop lointaine, message inconnu
+    /// ou dont le `Message-ID` n'est pas encore lu, cache illisible.
+    pub fn set_follow_up(&self, ids: &[MessageId], due: Option<i64>) -> Result<(), String> {
+        if due.is_some_and(|due| !crate::follow_up::valid_due(due, now())) {
+            return Err(tr!("Choisissez une échéance à venir, dans l'année.").into());
+        }
+        for &id in ids {
+            let r = self.imap_ref(id).map_err(|e| e.to_string())?;
+            let mut cache = self.cache();
+            let info = cache
+                .sent_info(&r)?
+                .filter(|info| !info.message_id.is_empty())
+                .ok_or_else(|| tr!("Ce message n'a pas encore d'identifiant connu : réessayez après la synchronisation.").to_string())?;
+            match due {
+                Some(due) => cache.follow_up_put(&crate::follow_up::from_sent(&r.account, &info, due))?,
+                None => {
+                    cache.follow_up_remove(&r.account, &info.message_id)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Ne suit plus le message `message_id` du compte.
+    ///
+    /// # Errors
+    ///
+    /// Cache illisible.
+    pub fn cancel_follow_up(&self, account_id: &str, message_id: &str) -> Result<(), String> {
+        self.cache().follow_up_remove(account_id, message_id).map(|_| ())
     }
 
     /// Messages concernés par des actions en attente du réseau.

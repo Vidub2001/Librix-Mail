@@ -1,12 +1,13 @@
 // Paramètres › Modèles (lot W3) : réponses toutes faites, communes ou propres à
 // un compte, insérées par le bouton « Modèles » de la rédaction. Même
 // disposition que les signatures : zone de saisie à gauche, liste à droite.
-import { Button, Field, Input, Select } from "@fluentui/react-components";
+import { Button, Field, Input, MessageBar, MessageBarBody, Select } from "@fluentui/react-components";
 import { Add20Regular, Delete20Regular, Edit20Regular } from "@fluentui/react-icons";
 import { useEffect, useRef, useState } from "react";
 import { t } from "../i18n";
 import { setHtml } from "../safe-html";
 import { MAX_TEMPLATES, loadSettings, newTemplate, saveTemplates, templateFilled, type MessageTemplate } from "../settings";
+import { cleanSignature } from "../signature-html";
 import type { Account } from "../types";
 import { FormatToolbar } from "./FormatToolbar";
 
@@ -21,6 +22,8 @@ export function TemplatesSection({ accounts }: { accounts: Account[] }) {
   const [list, setList] = useState<MessageTemplate[]>(() => editableTemplates(accounts));
   const [selectedId, setSelectedId] = useState(list[0].id);
   const [saved, setSaved] = useState(true);
+  /** Échec du nettoyage par le backend : rien n'est enregistré. */
+  const [error, setError] = useState<string | null>(null);
   /** Éditeur du texte mis en forme : il gère son propre contenu. */
   const editor = useRef<HTMLDivElement>(null);
   const selected = list.find((m) => m.id === selectedId) ?? list[0];
@@ -84,8 +87,10 @@ export function TemplatesSection({ accounts }: { accounts: Account[] }) {
     setSaved(false);
   };
 
-  const save = () => {
-    saveTemplates(withEditor());
+  const save = async () => {
+    const cleaned = await Promise.all(withEditor().map(async (m) => ({ ...m, html: await cleanSignature(m.html) })));
+    saveTemplates(cleaned);
+    setError(null);
     const stored = editableTemplates(accounts);
     show(stored, stored.some((m) => m.id === selectedId) ? selectedId : stored[0].id);
     setSaved(true);
@@ -208,7 +213,7 @@ export function TemplatesSection({ accounts }: { accounts: Account[] }) {
             </div>
           </div>
           <div className="mail-signature-actions">
-            <Button appearance="primary" disabled={saved} onClick={save}>
+            <Button appearance="primary" disabled={saved} onClick={() => void save().catch((e: unknown) => setError(String(e)))}>
               {t("Enregistrer les modèles")}
             </Button>
             {saved && hasTemplate && <span className="muted">{t("Enregistrés")}</span>}
@@ -216,6 +221,11 @@ export function TemplatesSection({ accounts }: { accounts: Account[] }) {
               {t("Insérez un modèle dans un message avec le bouton « Modèles » de la rédaction.")}
             </span>
           </div>
+          {error && (
+            <MessageBar intent="error">
+              <MessageBarBody>{error}</MessageBarBody>
+            </MessageBar>
+          )}
         </fieldset>
       </div>
     </div>

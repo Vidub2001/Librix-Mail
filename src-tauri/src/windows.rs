@@ -354,7 +354,9 @@ pub(crate) fn drop_backup(cache: &std::sync::Arc<Mutex<crate::cache::Cache>>, la
 
 /// Réglages gardés dans le cache chiffré (audit S8, lot J12b) : seulement
 /// ceux-ci, et seulement pour la fenêtre principale (droits des fenêtres).
-pub(crate) const SECURE_PREFS: [&str; 4] = ["librix.mail", "librix.rules", "librix.rules.moved", "librix.rules.done.v3"];
+/// Les recherches enregistrées (lot DR) aussi : comme les règles, elles
+/// contiennent souvent des adresses.
+pub(crate) const SECURE_PREFS: [&str; 5] = ["librix.mail", "librix.rules", "librix.rules.moved", "librix.rules.done.v3", "librix.searches"];
 /// Taille d'un réglage, au plus (une liste de règles fait quelques Ko).
 const MAX_PREF: usize = 4 * 1024 * 1024;
 
@@ -450,14 +452,34 @@ pub(crate) fn create_main<R: Runtime>(app: &AppHandle<R>) -> tauri::Result<()> {
     Ok(())
 }
 
+/// Libellé de la fenêtre d'aperçu d'une pièce jointe (lot AP) : la seule
+/// qui puisse en lire les octets (`preview_attachment`).
+pub(crate) fn preview_label(id: u64, index: u32) -> String {
+    format!("preview-{id}-{index}")
+}
+
+/// Message et rang de la pièce jointe d'une fenêtre d'aperçu.
+fn preview_target(label: &str) -> Option<(u64, u32)> {
+    let (id, index) = label.strip_prefix("preview-")?.split_once('-')?;
+    let digits = |s: &str| !s.is_empty() && s.len() <= 20 && s.bytes().all(|b| b.is_ascii_digit());
+    if !digits(id) || !digits(index) {
+        return None;
+    }
+    Some((id.parse().ok()?, index.parse().ok()?))
+}
+
 /// Fenêtres secondaires autorisées : le libellé décide des droits de la
 /// fenêtre (fichiers `capabilities/`), il doit donc correspondre à la page
 /// réellement chargée. `message-<n>` ↔ `view=message&id=<n>`,
-/// `compose-…` ↔ `view=compose&…`.
+/// `compose-…` ↔ `view=compose&…`, `preview-<n>-<i>` ↔ `preview.html?id=<n>&index=<i>`.
 fn allowed_window(label: &str, url: &str) -> bool {
     let simple = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
     if let Some(id) = label.strip_prefix("message-") {
         return !id.is_empty() && id.chars().all(|c| c.is_ascii_digit()) && url == format!("index.html?view=message&id={id}");
+    }
+    if label.starts_with("preview-") {
+        return preview_target(label)
+            .is_some_and(|(id, index)| label == preview_label(id, index) && url == format!("preview.html?id={id}&index={index}"));
     }
     if let Some(rest) = label.strip_prefix("compose-") {
         return simple(rest) && url.starts_with("index.html?view=compose&") && !url.contains(['#', '/', '\\']);
@@ -465,9 +487,24 @@ fn allowed_window(label: &str, url: &str) -> bool {
     false
 }
 
-/// Ouvre (ou ramène au premier plan) une fenêtre secondaire : message, rédaction.
-/// Seules la fenêtre principale et les fenêtres de message (« Répondre ») en
-/// ouvrent ; une fenêtre de rédaction ne peut pas en créer d'autres.
+/// La fenêtre `from` peut-elle ouvrir la fenêtre `label` ? La principale,
+/// toutes ; une fenêtre de message, des rédactions (« Répondre ») et l'aperçu
+/// de ses propres pièces jointes seulement (lot AP) ; les autres, aucune.
+fn may_open(from: &str, label: &str) -> bool {
+    if from == MAIN {
+        return true;
+    }
+    let Some(own) = from.strip_prefix("message-") else {
+        return false;
+    };
+    match preview_target(label) {
+        Some((id, _)) => own.parse::<u64>() == Ok(id),
+        None => !label.starts_with("preview-"),
+    }
+}
+
+/// Ouvre (ou ramène au premier plan) une fenêtre secondaire : message,
+/// rédaction, aperçu. Qui peut ouvrir quoi : [`may_open`].
 #[tauri::command]
 #[expect(clippy::too_many_arguments, reason = "commande Tauri : l'interface passe chaque argument séparément")]
 pub(crate) async fn open_window(
@@ -483,7 +520,7 @@ pub(crate) async fn open_window(
     settings: Option<String>,
 ) -> Result<(), String> {
     let from = caller.label();
-    if !(from == MAIN || from.starts_with("message-")) || !allowed_window(&label, &url) {
+    if !may_open(from, &label) || !allowed_window(&label, &url) {
         return Err(tr!("Ouverture de fenêtre refusée.").into());
     }
     if let Some(window) = app.get_webview_window(&label) {
@@ -515,8 +552,8 @@ pub(crate) async fn open_window(
 #[cfg(test)]
 mod tests {
     use super::{
-        allowed_window, boot_settings, forget, grant, granted_sources, may_reuse, remember_boot, take_boot, valid_event, WindowBoot,
-        WindowEvent,
+        allowed_window, boot_settings, forget, grant, granted_sources, may_open, may_reuse, preview_label, preview_target, remember_boot,
+        take_boot, valid_event, WindowBoot, WindowEvent,
     };
 
     #[test]
@@ -620,5 +657,37 @@ mod tests {
         assert!(!allowed_window("compose-x", "https://example.invalid/?view=compose&"));
         assert!(!allowed_window("compose-a_b", "index.html?view=compose&key=a"));
         assert!(!allowed_window("settings", "index.html?view=compose&key=a"));
+    }
+
+    #[test]
+    fn ap_fenetre_d_apercu() {
+        assert_eq!(preview_label(42, 3), "preview-42-3");
+        assert_eq!(preview_target("preview-42-3"), Some((42, 3)));
+        assert!(allowed_window("preview-42-3", "preview.html?id=42&index=3"));
+        // Page, message ou rang différents ; forme inattendue du libellé.
+        assert!(!allowed_window("preview-42-3", "index.html?view=message&id=42"));
+        assert!(!allowed_window("preview-42-3", "preview.html?id=42&index=4"));
+        assert!(!allowed_window("preview-42-3", "preview.html?id=43&index=3"));
+        assert!(!allowed_window("preview-042-3", "preview.html?id=42&index=3"));
+        assert!(!allowed_window("preview-42-3-x", "preview.html?id=42&index=3"));
+        assert!(!allowed_window("preview-42", "preview.html?id=42"));
+        assert!(!allowed_window("preview--3", "preview.html?id=&index=3"));
+        assert!(!allowed_window("message-42", "preview.html?id=42&index=3"));
+    }
+
+    #[test]
+    fn ap_qui_ouvre_quoi() {
+        assert!(may_open("main", "preview-42-0"));
+        assert!(may_open("main", "message-7"));
+        // Une fenêtre de message : l'aperçu de ses pièces jointes, pas celles d'un autre message.
+        assert!(may_open("message-42", "preview-42-1"));
+        assert!(!may_open("message-42", "preview-43-1"));
+        assert!(!may_open("message-4", "preview-42-1"));
+        assert!(!may_open("message-42", "preview-x"));
+        assert!(may_open("message-42", "compose-1-reply-42"));
+        // Ni la rédaction ni l'aperçu n'ouvrent de fenêtre.
+        assert!(!may_open("compose-1", "preview-42-0"));
+        assert!(!may_open("preview-42-0", "preview-42-1"));
+        assert!(!may_open("preview-42-0", "message-42"));
     }
 }

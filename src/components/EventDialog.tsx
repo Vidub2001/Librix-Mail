@@ -15,10 +15,10 @@ import {
   MenuPopover,
   MenuTrigger,
   Select,
-  Spinner,
   Switch,
   Textarea,
 } from "@fluentui/react-components";
+import { LibrixSpinner } from "./LibrixSpinner";
 import {
   Alert20Regular,
   ArrowRepeatAll20Regular,
@@ -664,7 +664,7 @@ export function EventDialog({ draft, calendars, accounts, onClose, onSaved, onEr
               appearance="primary"
               disabled={busy}
               onClick={save}
-              icon={busy ? <Spinner size="tiny" /> : <Save20Regular />}
+              icon={busy ? <LibrixSpinner size={20} /> : <Save20Regular />}
               title={t("Enregistrer (Ctrl+Entrée)")}
             >
               {t("Enregistrer")}

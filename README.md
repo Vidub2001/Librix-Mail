@@ -62,7 +62,7 @@ Flatpak: `flatpak install --user ./Librix.Mail_x86_64.flatpak`. Snap: then conne
 Flatpak and Snap data are kept apart from the `.deb` installation: to switch, export a backup
 (Settings › Backup) and import it into the new installation.
 
-> **Status:** version 0.5.0, used every day by its author. Feedback and bug reports are welcome.
+> **Status:** version 0.6.0, used every day by its author. Feedback and bug reports are welcome.
 
 ## Features
 
@@ -88,7 +88,8 @@ Flatpak and Snap data are kept apart from the `.deb` installation: to switch, ex
   keyring), “Sign” button when writing, signing by default as an option.
 - S/MIME-encrypted messages: read with the same certificate, decrypted in memory (nothing in
   plain text on disk); sent encrypted with the “Encrypt” button, using the correspondents'
-  certificates kept from their signed messages.
+  certificates kept from their signed messages; AES-256-GCM for correspondents who can read it,
+  AES-CBC otherwise.
 - Writing: HTML or plain text (default format configurable), up to five signatures per account (formatted and plain text), message templates,
   **undo send** and **send later**, reply and forward, drag-and-drop attachments, automatic draft saving, recipient suggestions,
   **forgotten-attachment warning**.
@@ -101,6 +102,16 @@ Flatpak and Snap data are kept apart from the `.deb` installation: to switch, ex
 - **Read receipts** (RFC 8098): requested when writing; requests you receive are answered on
   demand (default), always or never.
 - **Printing** a message (Ctrl+P), with its header (sender, recipients, date, attachments).
+- **Unsubscribe** from mailing lists: in one click (RFC 8058), by email or through the list's page,
+  only for an authenticated sender.
+- **Attachment preview**: images and PDFs shown in a separate window, without scripts or network
+  access.
+- **Follow-ups**: “Remind me if no reply” on a sent message; when it is due, a notification and the
+  “Follow up” folder.
+- **Search folders**: a saved search sits in the folder pane and runs again in one click.
+- **Out-of-office reply**: written on the server (Sieve, or Outlook.com through its API), which
+  replies even when Librix Mail is closed; for a server without a responder, Librix Mail replies
+  itself while it is open, once per sender and only to your correspondents.
 - Moving and deleting across accounts, with a journal: an interrupted move (network loss, app
   closed) is resumed at next start-up, without duplicates or loss. Right-click › “Move”: recent
   folders, search across the folders of every account, or a new folder in the chosen account.
@@ -132,6 +143,8 @@ Flatpak and Snap data are kept apart from the `.deb` installation: to switch, ex
 - **Calendar column** next to the messages: month with week numbers, the week's events and the
   open tasks; shown or hidden from the toolbar.
 - Contacts per account, with given and family names (display order configurable).
+- **Contact groups**: picked in “To”, “Cc” or “Bcc”, they are replaced by their members' addresses;
+  synchronised over CardDAV, or kept on this computer.
 
 **Settings**
 - Interface and error-message language (French, English, Spanish), light/dark/system theme, date
@@ -309,8 +322,8 @@ Next:
 
 - Google sign-in uses your own OAuth app; while that app is in Google's "testing" status, Gmail
   tokens expire after 7 days and a one-click reconnect banner appears.
-- Reminders and rules only run while Librix Mail is running (window open or icon in the
-  notification area).
+- Reminders, rules, follow-ups and the out-of-office reply sent by Librix Mail only run while
+  Librix Mail is running (window open or icon in the notification area).
 - On GNOME without the AppIndicator extension (enabled by default on Ubuntu), the notification-area
   icon does not show, yet closing the window still hides it: launch Librix Mail again to bring it
   back, or turn the setting off in Settings › General.
@@ -334,6 +347,10 @@ Releases are built from this repository by GitHub Actions and published on the R
 ## Thanks
 
 Thanks to Vincent Corlaix for testing Proton Mail support (through Proton Mail Bridge), and for the idea of the selection menu in the message list.
+
+## Author
+
+Librix Mail is developed by Fabrice Joffre: [joffre.me](https://joffre.me).
 
 ## License
 

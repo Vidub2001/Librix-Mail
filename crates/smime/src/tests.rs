@@ -1273,3 +1273,46 @@ fn s18_pas_d_adresse_de_liste_pour_une_autorite_inconnue() {
     assert_eq!(c.signature.verdict, Verdict::NotVerified);
     assert!(c.crl_urls.is_empty(), "adresses rendues : {:?}", c.crl_urls);
 }
+
+// ------------------------------------------------------------------ AES-GCM à l'envoi (lot GC de Librix Mail)
+
+use crate::{ContentCipher, encrypt_with};
+
+#[test]
+fn gc_chiffre_en_aes_gcm_puis_relu() {
+    let carol_cert = include_bytes!("../testdata/carol.cert.der");
+    let dave_cert = include_bytes!("../testdata/dave.cert.der");
+    let carol = ec_identity(include_bytes!("../testdata/carol.key.der"), carol_cert);
+    let dave = ec_identity(include_bytes!("../testdata/dave.key.der"), dave_cert);
+    // RSA, P-256 et P-384 dans le même AuthEnvelopedData : chacun le lit et l'authentifie.
+    let recipients = [BOB_CERT.to_vec(), carol_cert.to_vec(), dave_cert.to_vec()];
+    let cms = encrypt_with(BOB_CONTENT, &recipients, ContentCipher::Aes256Gcm).unwrap();
+    assert!(is_enveloped(&cms));
+    let auth_enveloped = [0x06, 0x0b, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x09, 0x10, 0x01, 0x17];
+    assert!(cms.windows(auth_enveloped.len()).take(16).any(|w| w == auth_enveloped), "AuthEnvelopedData");
+    for (name, who) in [("Bob", &bob()), ("Carol", &carol), ("Dave", &dave)] {
+        assert_eq!(who.decrypt(&cms).unwrap(), BOB_CONTENT, "{name}");
+    }
+    // Un octet du texte chiffré changé en chemin : refusé, pas déchiffré de travers.
+    let mut broken = cms.clone();
+    let at = broken.len() - 40;
+    broken[at] ^= 1;
+    assert!(bob().decrypt(&broken).is_err(), "texte chiffré modifié");
+    // CBC par défaut, comme avant.
+    let cbc = encrypt(BOB_CONTENT, &[BOB_CERT.to_vec()]).unwrap();
+    assert!(!cbc.windows(auth_enveloped.len()).take(16).any(|w| w == auth_enveloped), "EnvelopedData");
+    assert_eq!(ContentCipher::default(), ContentCipher::Aes256Cbc);
+}
+
+#[test]
+fn gc_capacites_annoncees_dans_nos_signatures() {
+    let root = root("Example Root");
+    let ada = issued(signer_params("Ada", "ada@example.org"), key(&rcgen::PKCS_ECDSA_P256_SHA256), &root);
+    let identity = identity_of(&ada, &[&root]).unwrap();
+    let cms = identity.sign_detached(CONTENT, NOW).unwrap();
+    let anchors = Anchors::new([&root.der]);
+    let context = Context { anchors: &anchors, from: "ada@example.org", now: NOW, known: &[], coverage: Coverage::Whole };
+    let checked = check(Signed::Detached { content: CONTENT, signature: &cms }, &context).unwrap();
+    assert_eq!(checked.signature.verdict, Verdict::Verified);
+    assert_eq!(checked.aes256_gcm, Some(true), "Librix Mail annonce AES-256-GCM, et le relit");
+}

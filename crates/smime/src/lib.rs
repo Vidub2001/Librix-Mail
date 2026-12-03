@@ -33,6 +33,7 @@
 
 mod algorithms;
 pub mod ber;
+mod capabilities;
 mod cert;
 mod chain;
 mod crl;
@@ -49,7 +50,7 @@ mod tests;
 pub use chain::{Anchors, MAX_ANCHORS};
 pub use crl::{MAX_CRL_BYTES, MAX_CRLS, Revocation, Revocations, crl_next_update};
 pub use decrypt::{DecryptError, MAX_CONTENT, MAX_RECIPIENTS, is_enveloped};
-pub use encrypt::{EncryptError, MAX_ENCRYPT_RECIPIENTS, can_encrypt_to, encrypt};
+pub use encrypt::{ContentCipher, EncryptError, MAX_ENCRYPT_RECIPIENTS, can_encrypt_to, encrypt, encrypt_with};
 pub use parts::{SignedKind, SignedParts, signed_parts};
 pub use sign::{Identity, MAX_CHAIN, MAX_PKCS12_BYTES, SignError, read_pkcs12};
 pub use signature::{Coverage, DigitalSignature, SignatureFormat, Signer, Timestamp, Verdict, Why};

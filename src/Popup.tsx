@@ -1,7 +1,6 @@
 // Fenêtres secondaires : un message seul, ou la rédaction d'un message.
 import {
   FluentProvider,
-  Spinner,
   Toast,
   ToastBody,
   ToastTitle,
@@ -9,6 +8,7 @@ import {
   useId,
   useToastController,
 } from "@fluentui/react-components";
+import { LibrixSpinner } from "./components/LibrixSpinner";
 import { useCallback, useEffect, useState } from "react";
 import { api, runningInTauri } from "./api";
 import { t } from "./i18n";
@@ -20,11 +20,13 @@ import { ActionBar } from "./components/ActionBar";
 import { ConfirmDialog } from "./components/Dialogs";
 import { Compose } from "./components/Compose";
 import { ReadingPane } from "./components/ReadingPane";
+import { UnsubscribeBar } from "./components/UnsubscribeBar";
+import { UNSUBSCRIBED, unsubscribeOffer } from "./unsubscribe";
 import { draftInit, newDraft, replyDraft, type ComposeInit } from "./compose";
 import { withViews } from "./body-views";
 import { darkTheme, lightTheme, useThemeMode } from "./theme";
 import type { Account, AttachmentInfo, AttachmentInput, Draft, Folder, FolderRole, Message } from "./types";
-import { closeThisWindow, notifyMain, openComposeWindow, setThisWindowTitle, takeComposeInit } from "./windows";
+import { closeThisWindow, notifyMain, openComposeWindow, openPreviewWindow, setThisWindowTitle, takeComposeInit } from "./windows";
 
 export default function Popup({ params }: { params: URLSearchParams }) {
   const theme = useThemeMode();
@@ -133,6 +135,9 @@ function MessageWindow({ id, dark }: { id: number; dark: boolean }) {
   const openAttachment = async (m: Message, a: AttachmentInfo) => {
     await api.openAttachment(m.id, a.index).catch((e) => notify(t("Ouverture impossible"), String(e), "error"));
   };
+  const previewAttachment = async (m: Message, a: AttachmentInfo) => {
+    await openPreviewWindow(m.id, a.index, a.name).catch((e) => notify(t("Ouverture impossible"), String(e), "error"));
+  };
   const saveAttachments = async (m: Message, list: AttachmentInfo[]) => {
     for (const a of list) {
       try {
@@ -159,13 +164,31 @@ function MessageWindow({ id, dark }: { id: number; dark: boolean }) {
   };
 
   if (error) return <div className="popup-error">{error}</div>;
-  if (!message) return <Spinner className="popup-loading" size="small" />;
+  if (!message) return <LibrixSpinner className="popup-loading" size={28} />;
+
+  // Désabonnement de la liste (lot DS), comme dans le volet de lecture.
+  const unsubscribeWay = unsubscribeOffer(message, message.flags.keywords, folders.find((f) => f.id === message.folderId)?.role);
+  const unsubscribeFrom = async () => {
+    try {
+      await api.unsubscribe(message.id);
+      setMessage((cur) => (cur && cur.id === message.id ? { ...cur, flags: { ...cur.flags, keywords: [...cur.flags.keywords, UNSUBSCRIBED] } } : cur));
+      notify(t("Désabonnement demandé"));
+      void notifyMain({ type: "flags", ids: [message.id] });
+    } catch (e) {
+      fail(e);
+    }
+  };
 
   return (
     <>
       <ReadingPane
         message={message}
         labels={<LabelChips keywords={message.flags.keywords} views={labelViews} />}
+        unsubscribe={
+          unsubscribeWay && (
+            <UnsubscribeBar key={message.id} way={unsubscribeWay} to={message.unsubscribeTo ?? ""} onConfirm={unsubscribeFrom} />
+          )
+        }
         loading={false}
         selectionCount={1}
         dark={dark}
@@ -194,6 +217,7 @@ function MessageWindow({ id, dark }: { id: number; dark: boolean }) {
           />
         }
         onOpenAttachment={openAttachment}
+        onPreviewAttachment={previewAttachment}
         onSaveAttachments={saveAttachments}
         onShowImages={showImages}
         onCheckSignature={checkSignature}
@@ -257,7 +281,7 @@ function ComposeWindow({ composeKey, draftId }: { composeKey: string; draftId: n
   }, [draftId]);
 
   if (error) return <div className="popup-error">{t("Brouillon illisible : {error}", { error })}</div>;
-  if (!accounts || (draftId !== null && !init)) return <Spinner className="popup-loading" size="small" />;
+  if (!accounts || (draftId !== null && !init)) return <LibrixSpinner className="popup-loading" size={28} />;
   const draft = init ?? newDraft(accounts[0]?.id ?? "");
 
   const send = async (

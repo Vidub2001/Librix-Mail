@@ -1,5 +1,6 @@
 // Mode portable : mot de passe maître au démarrage (création au premier lancement).
-import { Button, Field, FluentProvider, Input, MessageBar, MessageBarBody, Spinner } from "@fluentui/react-components";
+import { Button, Field, FluentProvider, Input, MessageBar, MessageBarBody } from "@fluentui/react-components";
+import { LibrixSpinner } from "./LibrixSpinner";
 import { LockClosed20Regular } from "@fluentui/react-icons";
 import { useState } from "react";
 import { api } from "../api";
@@ -68,7 +69,7 @@ export function UnlockScreen({ creating, onUnlocked }: Props) {
               <MessageBarBody>{error}</MessageBarBody>
             </MessageBar>
           )}
-          <Button appearance="primary" type="submit" disabled={busy || !password} icon={busy ? <Spinner size="tiny" /> : undefined}>
+          <Button appearance="primary" type="submit" disabled={busy || !password} icon={busy ? <LibrixSpinner size={20} /> : undefined}>
             {creating ? t("Créer") : t("Déverrouiller")}
           </Button>
         </form>

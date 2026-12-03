@@ -1,4 +1,5 @@
-import { Button, Spinner } from "@fluentui/react-components";
+import { Button } from "@fluentui/react-components";
+import { LibrixSpinner } from "./LibrixSpinner";
 import { ShieldCheckmark20Regular, ShieldError20Regular, ShieldQuestion20Regular } from "@fluentui/react-icons";
 import { useState } from "react";
 import { dayDate, longDate } from "../format";
@@ -30,7 +31,7 @@ export function SignatureBar({ signature, onCheck }: { signature: SignatureInfo;
           size="small"
           appearance="subtle"
           disabled={busy}
-          icon={busy ? <Spinner size="extra-tiny" /> : undefined}
+          icon={busy ? <LibrixSpinner size={16} /> : undefined}
           onClick={async () => {
             setBusy(true);
             try {

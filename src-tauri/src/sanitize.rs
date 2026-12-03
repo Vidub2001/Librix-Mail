@@ -207,6 +207,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn sg_signature_nettoyee_comme_un_message() {
+        // Signature ou modèle collé en code HTML (lot SG) : même liste blanche
+        // que les messages cités ; la mise en forme reste, le reste part.
+        let clean = simplify(
+            r#"<p style="color: #c00; position: fixed" onclick="x()"><b>Camille</b> <font color="navy">Martin</font>
+            <a href="javascript:alert(1)">piège</a> <a href="https://exemple.fr">site</a></p>
+            <form action="https://x.example"><input name="mot"></form><script>alert(1)</script>
+            <img src="https://pisteur.example/p.png"><img src="data:image/png;base64,iVBORw0KGgo=">"#,
+        );
+        for gone in ["onclick", "javascript:", "position", "<form", "<input", "<script", "pisteur.example"] {
+            assert!(!clean.contains(gone), "{gone} gardé : {clean}");
+        }
+        for kept in ["<b>Camille</b>", "color: #c00", "<font color=\"navy\">", "https://exemple.fr", "data:image/png"] {
+            assert!(clean.contains(kept), "{kept} perdu : {clean}");
+        }
+    }
+
+    #[test]
     fn scripts_et_evenements_supprimes() {
         let clean = simplify(r#"<p onclick="x()">Bonjour</p><script>alert(1)</script><img src=x onerror="y()">"#);
         assert!(!clean.contains("onclick") && !clean.contains("onerror") && !clean.contains("<script"));

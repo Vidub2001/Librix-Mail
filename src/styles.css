@@ -3575,6 +3575,10 @@ div.invitation-warning {
 .correspondent-unverified {
   color: var(--colorStatusWarningForeground1);
 }
+.correspondent-cipher {
+  flex: none;
+  width: 170px;
+}
 .smime-import {
   align-items: flex-end;
 }
@@ -5368,4 +5372,126 @@ body.resizing-rows {
   gap: 8px;
   margin-top: 8px;
   font-size: 12px;
+}
+
+/* Relances (lot RL) : échéance prévue dans le clic droit, sections de « À relancer ». */
+.context-note {
+  padding: 4px 12px 6px;
+}
+.follow-up-section {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 16px 16px 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--colorNeutralForeground2);
+}
+
+/* Dossiers de recherche (lot DR). */
+.save-search {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+/* Groupes de contacts (lot GR). */
+.group-members {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.group-add {
+  position: relative;
+}
+.group-candidates {
+  position: absolute;
+  z-index: 10;
+  inset: calc(100% + 2px) 0 auto 0;
+  display: flex;
+  flex-direction: column;
+  max-height: 260px;
+  overflow-y: auto;
+  background: var(--colorNeutralBackground1);
+  border: 1px solid var(--colorNeutralStroke1);
+  border-radius: 4px;
+  box-shadow: var(--shadow8);
+}
+.group-candidate {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 10px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.group-candidate:hover,
+.group-candidate:focus-visible {
+  background: var(--colorNeutralBackground1Hover);
+}
+.group-member-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.group-member {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 0;
+  border-bottom: 1px solid var(--colorNeutralStroke3);
+}
+.group-member-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.group-member-problem {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--colorPaletteDarkOrangeForeground1);
+}
+.address-note {
+  margin-top: 2px;
+}
+
+/* Paramètres › Absence (lot AB). */
+.absence-fieldset {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.absence-dates {
+  display: flex;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+.absence-actions {
+  display: flex;
+  justify-content: flex-end;
+}
+.status-item.absence {
+  color: var(--colorPaletteDarkOrangeForeground1);
+}
+
+/* Paramètres › Absence : réponses envoyées par Librix Mail (lot AC). */
+.absence-replied {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.absence-replied li {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
 }

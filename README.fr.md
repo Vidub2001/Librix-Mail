@@ -62,7 +62,7 @@ Flatpak : `flatpak install --user ./Librix.Mail_x86_64.flatpak`. Snap : connecte
 Les données du Flatpak et du Snap sont séparées de celles du `.deb` : pour passer de l'un à l'autre,
 exportez une sauvegarde (Paramètres › Sauvegarde) puis importez-la dans la nouvelle installation.
 
-> **État :** version 0.5.0, utilisée tous les jours par son auteur. Les retours et signalements sont les bienvenus.
+> **État :** version 0.6.0, utilisée tous les jours par son auteur. Les retours et signalements sont les bienvenus.
 
 ## Fonctionnalités
 
@@ -88,7 +88,8 @@ exportez une sauvegarde (Paramètres › Sauvegarde) puis importez-la dans la no
   le trousseau), bouton « Signer » dans la rédaction, signature par défaut réglable.
 - Messages chiffrés en S/MIME : lus avec ce même certificat, déchiffrés en mémoire (rien en clair
   sur le disque) ; envoyés chiffrés avec le bouton « Chiffrer », grâce aux certificats des
-  correspondants gardés sur leurs messages signés.
+  correspondants gardés sur leurs messages signés ; AES-256-GCM pour les correspondants qui le
+  lisent, AES-CBC sinon.
 - Rédaction : HTML ou texte simple (format par défaut réglable), jusqu'à cinq signatures par compte (mise en forme et texte simple), modèles de messages,
   **annulation de l'envoi** et **envoi programmé**, réponses et transferts, pièces jointes par glisser-déposer, brouillons enregistrés automatiquement,
   suggestions de destinataires, **avertissement de pièce jointe oubliée**.
@@ -104,6 +105,17 @@ exportez une sauvegarde (Paramètres › Sauvegarde) puis importez-la dans la no
   chaque fois sur confirmation (par défaut), toujours ou jamais.
 - **Impression** d'un message (Ctrl+P), avec son en-tête (expéditeur, destinataires, date, pièces
   jointes).
+- **Désabonnement** des listes de diffusion : en un clic (RFC 8058), par courrier ou par la page de
+  la liste, seulement pour un expéditeur authentifié.
+- **Aperçu des pièces jointes** : images et PDF affichés dans une fenêtre à part, sans script ni
+  accès au réseau.
+- **Relances** : « Me prévenir si pas de réponse » sur un message envoyé ; à l'échéance, une
+  notification et le dossier « À relancer ».
+- **Dossiers de recherche** : une recherche enregistrée prend place dans le volet des dossiers et
+  se relance d'un clic.
+- **Réponse d'absence** : écrite sur le serveur (Sieve, ou Outlook.com par son API), qui répond
+  même quand Librix Mail est fermé ; pour un serveur sans répondeur, Librix Mail répond lui-même
+  tant qu'il est ouvert, une fois par expéditeur et à vos seuls correspondants.
 - Déplacement et suppression entre comptes, avec journal : un déplacement interrompu (coupure
   réseau, fermeture) est repris au démarrage suivant, sans doublon ni perte. Clic droit ›
   « Déplacer » : dossiers récents, recherche parmi les dossiers de tous les comptes, ou nouveau
@@ -140,6 +152,8 @@ exportez une sauvegarde (Paramètres › Sauvegarde) puis importez-la dans la no
 - **Colonne Agenda** à côté des messages : le mois avec les numéros de semaine, les rendez-vous
   de la semaine et les tâches en cours ; affichée ou masquée depuis la barre d'actions.
 - Contacts par compte, avec prénom et nom (ordre d'affichage réglable).
+- **Groupes de contacts** : choisis dans « À », « Cc » ou « Cci », ils sont remplacés par les
+  adresses de leurs membres ; synchronisés en CardDAV, ou gardés sur cet ordinateur.
 
 **Réglages**
 - Langue de l'interface et des messages d'erreur (français, anglais, espagnol), thème
@@ -323,8 +337,9 @@ fuzz/, tests/            fuzzing, corpus de non-régression, tests de l'interfac
 - La connexion Google utilise votre propre application OAuth ; tant qu'elle est en mode « test »
   chez Google, les jetons Gmail expirent au bout de 7 jours et un bandeau de reconnexion en un clic
   apparaît.
-- Les rappels et les règles ne fonctionnent que lorsque Librix Mail tourne (fenêtre ouverte ou
-  icône dans la zone de notification).
+- Les rappels, les règles, les relances et la réponse d'absence faite par Librix Mail ne
+  fonctionnent que lorsque Librix Mail tourne (fenêtre ouverte ou icône dans la zone de
+  notification).
 - Sous GNOME sans l'extension AppIndicator (présente par défaut sous Ubuntu), l'icône de la zone
   de notification n'apparaît pas, mais fermer la fenêtre la cache quand même : relancer Librix Mail
   la fait réapparaître, ou décocher le réglage dans Paramètres › Général.
@@ -349,6 +364,10 @@ Les versions sont construites à partir de ce dépôt par GitHub Actions et publ
 ## Remerciements
 
 Merci à Vincent Corlaix, qui a testé la prise en charge de Proton Mail (par Proton Mail Bridge) et donné l'idée du menu de sélection de la liste des messages.
+
+## Auteur
+
+Librix Mail est développé par Fabrice Joffre : [joffre.me](https://joffre.me).
 
 ## Licence
 

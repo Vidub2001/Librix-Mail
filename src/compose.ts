@@ -3,7 +3,7 @@ import { longDate } from "./format";
 import { t } from "./i18n";
 import { signatureBlock } from "./settings";
 import { angleAddress } from "./text";
-import type { Account, AttachmentInput, Draft, DraftContent, Message } from "./types";
+import type { Account, AttachmentInput, Draft, DraftContent, FollowUp, Message } from "./types";
 
 /** Pièce jointe d'un brouillon. */
 export interface ComposeAttachment extends AttachmentInput {
@@ -47,6 +47,8 @@ export interface ComposeInit {
   recovered?: boolean;
   /** Erreur à afficher à l'ouverture (envoi en arrière-plan échoué, lot E1). */
   error?: string;
+  /** Relance demandée (lot RL), reprise après un envoi échoué ou annulé. */
+  followUp?: number | null;
 }
 
 /** Reprise d'un brouillon enregistré. */
@@ -246,6 +248,27 @@ export function replyDraft(mode: "reply" | "replyAll" | "forward", m: Message, a
 }
 
 /**
+ * Relance d'un message envoyé dont la copie n'est pas en cache (lot RL) :
+ * réponse à ses destinataires, sans citation, rattachée à la conversation.
+ */
+export function followUpDraft(f: FollowUp): ComposeInit {
+  const id = `<${f.messageId}>`;
+  return {
+    key: ++counter,
+    mode: "reply",
+    accountId: f.accountId,
+    to: f.to.join(", "),
+    cc: "",
+    subject: prefixed("RE", f.subject),
+    html: "<p><br></p>" + signatureBlock(f.accountId, "reply"),
+    inReplyTo: id,
+    references: id,
+    answeredId: null,
+    attachments: [],
+  };
+}
+
+/**
  * Message rendu à la rédaction après un envoi en arrière-plan échoué (lot E1) :
  * tel qu'il était, pièces jointes comprises, avec l'erreur.
  */
@@ -273,6 +296,7 @@ export function failedInit(
     plainText: d.plainText,
     encrypt: d.encrypt,
     sign: d.sign,
+    followUp: d.followUp ?? null,
     attachments: attachments.map((a, i) => ({
       ...a,
       key: `e${counter}-${i}`,

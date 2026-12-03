@@ -2,7 +2,8 @@
 // certificat auto-signé, propre à chaque installation : son empreinte est lue sur
 // cet ordinateur (commande `bridge_certificate`), montrée à l'utilisateur, puis
 // épinglée dans le compte. Le backend refuse ensuite la connexion si elle change.
-import { Button, MessageBar, MessageBarActions, MessageBarBody, Spinner } from "@fluentui/react-components";
+import { Button, MessageBar, MessageBarActions, MessageBarBody } from "@fluentui/react-components";
+import { LibrixSpinner } from "./LibrixSpinner";
 import { useState } from "react";
 import { api } from "../api";
 import { t } from "../i18n";
@@ -51,7 +52,7 @@ export function BridgeCertificate({ port, security, value, onRead }: Props) {
         <Button size="small" onClick={read} disabled={busy}>
           {value ? t("Relire le certificat de Bridge") : t("Lire le certificat de Bridge")}
         </Button>
-        {busy && <Spinner size="tiny" />}
+        {busy && <LibrixSpinner size={20} />}
       </div>
       {error && (
         <MessageBar intent="error" layout="multiline">

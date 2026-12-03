@@ -1,6 +1,7 @@
 // Connexion Google ou Outlook.com expirée ou révoquée : bandeau « Reconnecter »
 // (événement `auth-required` envoyé par l'application), au lieu d'une simple erreur.
-import { Button, MessageBar, MessageBarActions, MessageBarBody, MessageBarTitle, Spinner } from "@fluentui/react-components";
+import { Button, MessageBar, MessageBarActions, MessageBarBody, MessageBarTitle } from "@fluentui/react-components";
+import { LibrixSpinner } from "./LibrixSpinner";
 import { Dismiss20Regular } from "@fluentui/react-icons";
 import { listen } from "@tauri-apps/api/event";
 import { useEffect, useState } from "react";
@@ -80,7 +81,7 @@ export function ReconnectBar({ onReconnected, notify }: Props) {
             <Button appearance="transparent" aria-label={t("Plus tard")} title={t("Plus tard")} icon={<Dismiss20Regular />} onClick={drop} />
           }
         >
-          <Button appearance="primary" disabled={busy !== null} icon={busy ? <Spinner size="tiny" /> : undefined} onClick={reconnect}>
+          <Button appearance="primary" disabled={busy !== null} icon={busy ? <LibrixSpinner size={20} /> : undefined} onClick={reconnect}>
             {busy ? t("En attente du navigateur…") : t("Reconnecter")}
           </Button>
         </MessageBarActions>

@@ -134,26 +134,17 @@ const escapeHtml = (s: string) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;")
 /** Texte simple → HTML, une ligne par ligne. */
 const textToSignatureHtml = (text: string) => text.split("\n").map((l) => escapeHtml(l) || "<br>").join("<br>");
 
-/** Éléments jamais gardés dans une signature mise en forme. */
-const DROPPED = "script, style, iframe, frame, object, embed, link, meta, base, form, input, button, textarea, select";
-
 /**
- * Signature mise en forme nettoyée avant d'être enregistrée (lot T) : ni
- * script, ni cadre, ni formulaire, ni attribut d'événement, ni adresse
- * `javascript:` ; images intégrées (`data:`) seulement, une image distante
- * signalerait au destinataire l'ouverture du message.
+ * Fin du nettoyage d'une signature ou d'un modèle mis en forme, après la
+ * liste blanche du backend (`cleanSignature`, `signature-html.ts`, lot SG) :
+ * images intégrées (`data:`) seulement, une image distante signalerait au
+ * destinataire l'ouverture du message ; vide s'il ne reste ni texte ni image.
  */
-export function cleanSignatureHtml(html: string): string {
+export function finishSignatureHtml(html: string): string {
   const box = document.createElement("div");
   box.append(parseHtml(html));
-  box.querySelectorAll(DROPPED).forEach((n) => n.remove());
-  box.querySelectorAll("*").forEach((el) => {
-    for (const { name, value } of [...el.attributes]) {
-      const lower = name.toLowerCase();
-      const url = value.trim().toLowerCase();
-      if (lower.startsWith("on") || ((lower === "href" || lower === "src") && url.startsWith("javascript:"))) el.removeAttribute(name);
-    }
-    if (el.tagName === "IMG" && !(el.getAttribute("src") ?? "").startsWith("data:")) el.remove();
+  box.querySelectorAll("img").forEach((img) => {
+    if (!(img.getAttribute("src") ?? "").startsWith("data:")) img.remove();
   });
   const kept = Boolean(box.textContent?.trim()) || box.querySelector("img") !== null;
   return kept ? box.innerHTML.trim() : "";
@@ -259,7 +250,7 @@ export interface MessageTemplate {
   accountId: string;
   /** Objet, placé dans le message seulement si son objet est vide. */
   subject: string;
-  /** Texte mis en forme, nettoyé comme une signature (`cleanSignatureHtml`). */
+  /** Texte mis en forme, nettoyé comme une signature (`cleanSignature`). */
   html: string;
 }
 
@@ -279,12 +270,15 @@ export function templatesFor(accountId: string, s: MailSettings = loadSettings()
   return s.templates.filter((m) => (m.accountId === "" || m.accountId === accountId) && templateFilled(m));
 }
 
-/** Enregistre les modèles (20 au plus) nettoyés comme les signatures ; un modèle vide et sans nom est oublié. */
+/**
+ * Enregistre les modèles (20 au plus) ; un modèle vide et sans nom est
+ * oublié. Leur texte mis en forme est déjà passé par `cleanSignature`.
+ */
 export function saveTemplates(list: MessageTemplate[]) {
   const templates = list
     .filter((m) => templateFilled(m) || m.name.trim() !== "")
     .slice(0, MAX_TEMPLATES)
-    .map((m) => ({ ...m, name: m.name.trim(), subject: m.subject.trim(), html: cleanSignatureHtml(m.html) }));
+    .map((m) => ({ ...m, name: m.name.trim(), subject: m.subject.trim() }));
   saveSettings({ ...loadSettings(), templates });
 }
 

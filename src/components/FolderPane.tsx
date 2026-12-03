@@ -11,6 +11,8 @@ import {
   ArrowImport20Regular,
   ArrowSync16Regular,
   SendClock20Regular,
+  MailArrowUp20Regular,
+  Search20Regular,
   ChevronDown16Regular,
   ChevronRight16Regular,
   Compose20Regular,
@@ -34,6 +36,8 @@ import { LibrixSpinner } from "./LibrixSpinner";
 import { folderTree } from "../folder-tree";
 import { t } from "../i18n";
 import { withKeys } from "../shortcuts";
+import { FOLLOW_UP_ID } from "../follow-up";
+import { searchEntryId, type SavedSearch } from "../saved-searches";
 
 interface Props {
   accounts: Account[];
@@ -66,6 +70,13 @@ interface Props {
   onDropMessages: (folderId: string, ids: number[]) => void;
   /** Messages programmés (lot W2) : entrée « À envoyer » affichée s'il y en a. */
   scheduledCount: number;
+  /** Relances (lot RL) : entrée « À relancer » affichée s'il y en a ; `followUpDue` à échéance. */
+  followUpCount: number;
+  followUpDue: number;
+  /** Recherches enregistrées (lot DR), sous les entrées particulières. */
+  searches: SavedSearch[];
+  onRenameSearch: (s: SavedSearch) => void;
+  onDeleteSearch: (s: SavedSearch) => void;
 }
 
 /** Identifiant de l'entrée « À envoyer » (lot W2) : pas un dossier d'un compte. */
@@ -523,6 +534,64 @@ export function FolderPane(p: Props) {
             title: t("Messages programmés, envoyés à l'heure choisie"),
             count: p.scheduledCount,
           })}
+
+        {/* Relances (lot RL) : seulement s'il y a des messages suivis ; le nombre compte ceux à relancer. */}
+        {p.followUpCount > 0 &&
+          row({
+            key: FOLLOW_UP_ID,
+            folder: {
+              id: FOLLOW_UP_ID,
+              accountId: "",
+              name: t("À relancer"),
+              path: "",
+              parentId: null,
+              depth: 0,
+              role: "custom",
+              unread: p.followUpDue,
+              total: p.followUpCount,
+              subscribed: true,
+            },
+            label: t("À relancer"),
+            indent: 0,
+            dropId: null,
+            icon: <MailArrowUp20Regular />,
+            title: t("Messages envoyés dont vous attendez une réponse"),
+            count: p.followUpDue,
+          })}
+
+        {/* Recherches enregistrées (lot DR) : relancées à l'ouverture. */}
+        {p.searches.map((s) =>
+          row({
+            key: searchEntryId(s),
+            folder: {
+              id: searchEntryId(s),
+              accountId: s.accountId ?? "",
+              name: s.name,
+              path: "",
+              parentId: null,
+              depth: 0,
+              role: "custom",
+              unread: 0,
+              total: 0,
+              subscribed: true,
+            },
+            label: s.name,
+            indent: 0,
+            dropId: null,
+            icon: <Search20Regular />,
+            title: s.accountId
+              ? t("Recherche enregistrée : {query} ({account})", {
+                  query: s.query,
+                  account: p.accounts.find((a) => a.id === s.accountId)?.name ?? s.accountId,
+                })
+              : t("Recherche enregistrée : {query}", { query: s.query }),
+            count: 0,
+            menu: [
+              { label: t("Renommer…"), icon: <Rename20Regular />, onClick: () => p.onRenameSearch(s) },
+              { label: t("Supprimer la recherche"), icon: <Delete20Regular />, danger: true, onClick: () => p.onDeleteSearch(s) },
+            ],
+          }),
+        )}
 
         {p.accounts.map((account) => {
           const open = isOpen(account.id);

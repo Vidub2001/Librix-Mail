@@ -27,6 +27,7 @@ import {
   Save16Regular,
   Tag16Regular,
   Clock16Regular,
+  MailClock16Regular,
   ChevronDown16Regular,
   ChevronRight16Regular,
 } from "@fluentui/react-icons";
@@ -104,6 +105,10 @@ interface Props {
   labelPanel: (m: MessageSummary, close: () => void) => ReactNode;
   /** Clic droit › Me le rappeler plus tard (lot PT). */
   laterPanel: (m: MessageSummary, close: () => void) => ReactNode;
+  /** Clic droit › Me prévenir si pas de réponse (lot RL), pour un message envoyé. */
+  followUpPanel?: (m: MessageSummary, close: () => void) => ReactNode;
+  /** Le message est dans « Éléments envoyés » : la relance est proposée. */
+  followable?: (m: MessageSummary) => boolean;
   /** Étiquettes définies, pour les pastilles des lignes (lot ET). */
   labelViews: LabelView[];
   /** Clic droit › Restaurer, pour un message d'« Éléments supprimés » (ou la sélection qui le contient). */
@@ -119,6 +124,10 @@ interface Props {
   /** Résultats de recherche affichés à la place du dossier. */
   searchMode: { query: string; searching: boolean } | null;
   onCloseSearch: () => void;
+  /** Nom de la recherche enregistrée affichée (lot DR), à la place de la recherche. */
+  savedSearchName?: string;
+  /** « Enregistrer cette recherche » (lot DR) : absent pour une recherche déjà enregistrée. */
+  onSaveSearch?: () => void;
   /** Nom du dossier d'un message (affiché dans les résultats de recherche). */
   folderLabel: (folderId: string) => string;
 }
@@ -385,6 +394,9 @@ export function MessageList(p: Props) {
       { label: t("Déplacer"), icon: <FolderArrowRight16Regular />, panel: (close) => p.movePanel(m, close) },
       { label: t("Étiqueter"), icon: <Tag16Regular />, panel: (close) => p.labelPanel(m, close) },
       { label: t("Me le rappeler plus tard"), icon: <Clock16Regular />, panel: (close) => p.laterPanel(m, close) },
+      ...(p.followUpPanel && p.followable?.(m)
+        ? [{ label: t("Me prévenir si pas de réponse"), icon: <MailClock16Regular />, panel: (close: () => void) => p.followUpPanel?.(m, close) }]
+        : []),
       { label: t("Enregistrer (.eml)"), icon: <Save16Regular />, onClick: () => p.onExport(m) },
       ...(p.restorable(m) ? [{ label: t("Restaurer"), icon: <ArrowUndo16Regular />, onClick: () => p.onMenuRestore(m) }] : []),
       { label: t("Supprimer"), icon: <Delete16Regular />, danger: true, onClick: () => p.onMenuDelete(m) },
@@ -475,8 +487,8 @@ export function MessageList(p: Props) {
 
       {p.searchMode ? (
         <div className="list-header search-header">
-          <Text weight="semibold" size={400} truncate wrap={false}>
-            {t("Résultats pour « {query} »", { query: p.searchMode.query })}
+          <Text weight="semibold" size={400} truncate wrap={false} title={p.searchMode.query}>
+            {p.savedSearchName ?? t("Résultats pour « {query} »", { query: p.searchMode.query })}
           </Text>
           <span className="list-account">
             {p.searchMode.searching
@@ -486,6 +498,11 @@ export function MessageList(p: Props) {
                 : t("{n} trouvé", { n: p.messages.length })}
           </span>
           {p.searchMode.searching && <LibrixSpinner className="list-sync" size={14} aria-label={t("Recherche")} />}
+          {p.onSaveSearch && (
+            <button type="button" className="search-close" onClick={p.onSaveSearch} title={t("Enregistrer cette recherche")} aria-label={t("Enregistrer cette recherche")}>
+              <Save16Regular />
+            </button>
+          )}
           <button type="button" className="search-close" onClick={p.onCloseSearch} title={t("Revenir au dossier (Échap)")}>
             <Dismiss16Regular />
           </button>

@@ -43,6 +43,7 @@ fn les_droits_des_fenetres_existent() {
         ("default", include_str!("../capabilities/default.json")),
         ("message", include_str!("../capabilities/message.json")),
         ("compose", include_str!("../capabilities/compose.json")),
+        ("preview", include_str!("../capabilities/preview.json")),
     ] {
         let unknown: Vec<_> = granted(file).difference(&declared).cloned().collect();
         assert!(unknown.is_empty(), "{name}.json accorde des commandes inconnues : {unknown:?}");
@@ -78,15 +79,17 @@ fn droits_exacts_des_fenetres_secondaires() {
             "set_label",
             "set_seen",
             "show_images",
+            "unsubscribe",
             "window_bootstrap",
         ],
-        "fenêtre de message : 22 commandes (lot ET : étiquettes)"
+        "fenêtre de message : 23 commandes (lot ET : étiquettes ; lot DS : désabonnement)"
     );
     let compose: Vec<String> = granted(include_str!("../capabilities/compose.json")).into_iter().collect();
     assert_eq!(
         compose,
         [
             "address_suggest",
+            "body_views",
             "discard_draft",
             "forget_address",
             "list_accounts",
@@ -100,8 +103,17 @@ fn droits_exacts_des_fenetres_secondaires() {
             "smime_signers",
             "window_bootstrap",
         ],
-        "fenêtre de rédaction : 13 commandes (lot W2 : programmer un envoi ; annuler un envoi, lister et retirer les messages programmés restent à la fenêtre principale)"
+        "fenêtre de rédaction : 14 commandes (lot W2 : programmer un envoi ; annuler un envoi, lister et retirer les messages programmés restent à la fenêtre principale ; lot SG : modèles nettoyés par body_views)"
     );
+    let preview: Vec<String> = granted(include_str!("../capabilities/preview.json")).into_iter().collect();
+    assert_eq!(
+        preview,
+        ["preview_attachment", "window_bootstrap"],
+        "fenêtre d'aperçu : 2 commandes (lot AP : sa pièce jointe et ses réglages, rien d'autre)"
+    );
+    // Ni événements (émission ou écoute), ni autre droit du cœur que la fermeture.
+    let core: Vec<&str> = include_str!("../capabilities/preview.json").split('"').filter(|s| s.starts_with("core:")).collect();
+    assert_eq!(core, ["core:window:allow-close"], "fenêtre d'aperçu : seulement core:window:allow-close");
 }
 
 /// Lot 9c : les fenêtres secondaires écoutent les événements mais n'en
@@ -142,6 +154,7 @@ fn la_redaction_n_a_pas_acces_aux_comptes() {
         "smime_sign_by_default",
         "smime_correspondents",
         "smime_forget_correspondent",
+        "smime_set_cipher",
         // Règles et signatures du cache chiffré (audit S8) : fenêtre principale seulement.
         "prefs_get",
         "prefs_set",
@@ -154,4 +167,16 @@ fn la_redaction_n_a_pas_acces_aux_comptes() {
     assert!(!compose.contains("open_url"), "compose : open_url ne doit pas être accordé");
     assert!(message.contains("open_url"), "message : open_url est nécessaire pour les liens");
     assert!(!compose.contains("open_window"), "une fenêtre de rédaction n'ouvre pas d'autres fenêtres");
+}
+
+/// Lot DR : les réglages gardés dans le cache chiffré sont listés deux fois,
+/// côté Rust (`SECURE_PREFS`, ce que `prefs_set` accepte) et côté interface
+/// (`SECURE_KEYS`) ; une clé oubliée côté Rust serait refusée à l'écriture.
+#[test]
+fn reglages_chiffres_identiques_des_deux_cotes() {
+    let quoted = |line: &str| -> Vec<String> { line.split('"').skip(1).step_by(2).map(str::to_string).collect() };
+    let rust = include_str!("../src/windows.rs").lines().find(|l| l.contains("const SECURE_PREFS")).map_or_default(quoted);
+    let front = include_str!("../../src/secure-store.ts").lines().find(|l| l.contains("const SECURE_KEYS")).map_or_default(quoted);
+    assert!(rust.contains(&"librix.searches".to_string()), "SECURE_PREFS : {rust:?}");
+    assert_eq!(rust, front, "SECURE_PREFS (windows.rs) et SECURE_KEYS (secure-store.ts) doivent lister les mêmes clés");
 }

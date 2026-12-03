@@ -6,7 +6,7 @@
 import { api, runningInTauri } from "./api";
 
 /** Clés gardées dans le cache chiffré (même liste côté backend : `SECURE_PREFS`). */
-export const SECURE_KEYS = ["librix.mail", "librix.rules", "librix.rules.moved", "librix.rules.done.v3"] as const;
+export const SECURE_KEYS = ["librix.mail", "librix.rules", "librix.rules.moved", "librix.rules.done.v3", "librix.searches"] as const;
 
 const secure = new Set<string>(SECURE_KEYS);
 const memory = new Map<string, string>();

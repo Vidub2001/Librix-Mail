@@ -739,6 +739,22 @@ pub(crate) fn send(
     Err(tr!("trop de redirections").into())
 }
 
+/// `POST` d'un formulaire vers une adresse publique (désabonnement en un clic,
+/// lot DS) : `https` seulement, adresses du réseau local refusées comme pour
+/// les images (`Reach::PublicOnly`), aucune redirection suivie, ni cookie ni
+/// identifiant. Rend le code de la réponse.
+///
+/// # Errors
+///
+/// Adresse refusée ou injoignable, réponse illisible.
+pub(crate) fn post_public(url: &str, body: &[u8], content_type: &str) -> Result<u16, String> {
+    if !split_url(url)?.0 {
+        return Err(tr!("adresse non prise en charge").into());
+    }
+    let headers = [("Content-Type", content_type.to_string())];
+    send_once("POST", url, &headers, Some(body), 64 * 1024, Reach::PublicOnly).map(|r| r.status)
+}
+
 /// `GET` en suivant les redirections ; corps limité à `max_bytes`.
 pub(crate) fn get(url: &str, max_bytes: usize) -> Result<Response, String> {
     let mut current = url.to_string();

@@ -25,9 +25,9 @@ import {
   MessageBarBody,
   MessageBarTitle,
   Select,
-  Spinner,
   Textarea,
 } from "@fluentui/react-components";
+import { LibrixSpinner } from "./LibrixSpinner";
 import {
   Add20Regular,
   ArrowLeft20Regular,
@@ -39,6 +39,7 @@ import {
   DismissCircle16Filled,
   Edit20Regular,
   Info20Regular,
+  AirplaneTakeOff20Regular,
   Mail20Regular,
   MailTemplate20Regular,
   Tag20Regular,
@@ -56,13 +57,13 @@ import { api } from "../api";
 import { colorName } from "../colors";
 import { t } from "../i18n";
 import { AboutSection } from "./AboutSection";
+import { AbsenceSection } from "./AbsenceSection";
 import { BackupSection } from "./BackupSection";
 import {
   DEFAULT_ATTACHMENT_WORDS,
   SYNC_CHOICES,
   UNDO_SEND_CHOICES,
   accountSignatures,
-  cleanSignatureHtml,
   loadSettings,
   newSignature,
   saveAccountSignatures,
@@ -73,6 +74,7 @@ import {
   type SignatureSet,
 } from "../settings";
 import { setHtml } from "../safe-html";
+import { cleanSignature } from "../signature-html";
 import { FormatToolbar } from "./FormatToolbar";
 import type { ThemeMode } from "../theme";
 import type { Account, AccountConfig, AuthMethod, Security, ServerConfig, TestReport } from "../types";
@@ -127,7 +129,7 @@ type Notify = (title: string, body?: string, intent?: "success" | "error" | "inf
 
 // ------------------------------------------------------------------ fenêtre
 
-type Section = "accounts" | "general" | "mail" | "templates" | "labels" | "security" | "rules" | "agenda" | "backup" | "about";
+type Section = "accounts" | "general" | "mail" | "absence" | "templates" | "labels" | "security" | "rules" | "agenda" | "backup" | "about";
 
 interface Props {
   open: boolean;
@@ -154,6 +156,7 @@ export function SettingsDialog({ open, onClose, accounts, onChanged, notify, the
     { id: "accounts", label: t("Comptes"), icon: <PersonMail20Regular />, ready: true },
     { id: "general", label: t("Général"), icon: <Settings20Regular />, ready: true },
     { id: "mail", label: t("Courrier"), icon: <Mail20Regular />, ready: true },
+    { id: "absence", label: t("Absence"), icon: <AirplaneTakeOff20Regular />, ready: true },
     { id: "templates", label: t("Modèles"), icon: <MailTemplate20Regular />, ready: true },
     { id: "labels", label: t("Étiquettes"), icon: <Tag20Regular />, ready: true },
     { id: "security", label: t("Sécurité"), icon: <ShieldLock20Regular />, ready: true },
@@ -201,6 +204,7 @@ export function SettingsDialog({ open, onClose, accounts, onChanged, notify, the
             {section === "about" && <AboutSection />}
             {section === "backup" && <BackupSection accountCount={accounts.length} />}
             {section === "mail" && <MailSection accounts={accounts} />}
+            {section === "absence" && <AbsenceSection accounts={accounts} />}
             {section === "templates" && <TemplatesSection accounts={accounts} />}
             {section === "labels" && <LabelsSection />}
             {section === "security" && <SecuritySection accounts={accounts} />}
@@ -263,6 +267,8 @@ function MailSection({ accounts }: { accounts: Account[] }) {
   const [selectedId, setSelectedId] = useState(signatureSet.list[0]?.id ?? "");
   const [text, setText] = useState(signatureSet.list[0]?.text ?? "");
   const [saved, setSaved] = useState(true);
+  /** Échec du nettoyage par le backend (lot SG) : rien n'est enregistré. */
+  const [signatureError, setSignatureError] = useState<string | null>(null);
   /** Éditeur de la signature mise en forme (lot T) : il gère son propre contenu. */
   const htmlEditor = useRef<HTMLDivElement>(null);
   /** Signature affichée dans la zone : en texte simple, sinon mise en forme. */
@@ -277,8 +283,13 @@ function MailSection({ accounts }: { accounts: Account[] }) {
     if (source === null) {
       setSource(el.innerHTML);
     } else {
-      setHtml(el, cleanSignatureHtml(source));
-      setSource(null);
+      cleanSignature(source)
+        .then((html) => {
+          setHtml(el, html);
+          setSource(null);
+          setSignatureError(null);
+        })
+        .catch((e: unknown) => setSignatureError(String(e)));
     }
   };
 
@@ -354,12 +365,13 @@ function MailSection({ accounts }: { accounts: Account[] }) {
 
   const update = (patch: Partial<MailSettings>) => saveSettings({ ...loadSettings(), ...patch });
 
-  const saveSignatures = () => {
+  const saveSignatures = async () => {
     const current = withEditor();
     const cleaned: SignatureSet = {
       ...current,
-      list: current.list.map((e) => ({ ...e, name: e.name.trim(), html: cleanSignatureHtml(e.html) })),
+      list: await Promise.all(current.list.map(async (e) => ({ ...e, name: e.name.trim(), html: await cleanSignature(e.html) }))),
     };
+    setSignatureError(null);
     saveAccountSignatures(accountId, cleaned);
     const html = cleaned.list.find((e) => e.id === selectedId)?.html ?? "";
     if (htmlEditor.current) setHtml(htmlEditor.current, html);
@@ -578,7 +590,11 @@ function MailSection({ accounts }: { accounts: Account[] }) {
                 />
               </div>
               <div className="mail-signature-actions">
-                <Button appearance="primary" disabled={saved} onClick={saveSignatures}>
+                <Button
+                  appearance="primary"
+                  disabled={saved}
+                  onClick={() => void saveSignatures().catch((e: unknown) => setSignatureError(String(e)))}
+                >
                   {t("Enregistrer les signatures")}
                 </Button>
                 {saved && hasSignature && <span className="muted">{t("Enregistrée")}</span>}
@@ -586,6 +602,11 @@ function MailSection({ accounts }: { accounts: Account[] }) {
                   {t("Vous pouvez insérer une signature dans un message avec le bouton « Signature » de la rédaction.")}
                 </span>
               </div>
+              {signatureError && (
+                <MessageBar intent="error">
+                  <MessageBarBody>{signatureError}</MessageBarBody>
+                </MessageBar>
+              )}
             </>
           )}
         </fieldset>
@@ -1042,7 +1063,7 @@ function AccountForm({
       <>
         <Button
           appearance="primary"
-          icon={busy === "oauth" ? <Spinner size="tiny" /> : undefined}
+          icon={busy === "oauth" ? <LibrixSpinner size={20} /> : undefined}
           disabled={busy !== null || !oauthUser.includes("@") || (form.oauthClientId.length < 30 && !hasClientId)}
           onClick={signIn}
         >
@@ -1061,7 +1082,7 @@ function AccountForm({
       <>
         <Button
           appearance="primary"
-          icon={googleBusy ? <Spinner size="tiny" /> : undefined}
+          icon={googleBusy ? <LibrixSpinner size={20} /> : undefined}
           disabled={
             googleBusy ||
             busy !== null ||
@@ -1372,7 +1393,7 @@ function AccountForm({
               <div className="oauth-row">
                 <Button
                   appearance={googleState?.signedIn ? "secondary" : "primary"}
-                  icon={googleBusy ? <Spinner size="tiny" /> : undefined}
+                  icon={googleBusy ? <LibrixSpinner size={20} /> : undefined}
                   disabled={
                     googleBusy ||
                     busy !== null ||
@@ -1429,7 +1450,7 @@ function AccountForm({
       {/* Zone toujours visible, juste au-dessus des boutons. */}
       {(busy === "test" || report || error) && (
         <div className="settings-status" aria-live="polite">
-          {busy === "test" && <Spinner size="tiny" label={t("Connexion aux serveurs…")} labelPosition="after" />}
+          {busy === "test" && <LibrixSpinner size={20} label={t("Connexion aux serveurs…")} />}
           {busy !== "test" && error && (
             <MessageBar intent="error" layout="multiline">
               <MessageBarBody>
@@ -1453,7 +1474,7 @@ function AccountForm({
         </Button>
         <span className="spacer" />
         <Button appearance="primary" onClick={save} disabled={busy !== null}>
-          {busy === "save" ? <Spinner size="tiny" label={t("Connexion…")} /> : editing ? t("Enregistrer") : t("Ajouter le compte")}
+          {busy === "save" ? <LibrixSpinner size={20} label={t("Connexion…")} /> : editing ? t("Enregistrer") : t("Ajouter le compte")}
         </Button>
         <Button onClick={onCancel} disabled={busy !== null}>
           {t("Annuler")}

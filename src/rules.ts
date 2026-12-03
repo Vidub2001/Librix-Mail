@@ -374,6 +374,11 @@ export interface InboxReport extends RulesReport {
    * produit plus de notification).
    */
   arrivals: MessageSummary[];
+  /**
+   * Nouveaux messages restés dans leur boîte après les règles, lus ou non :
+   * ceux auxquels l'absence répondue par Librix Mail peut répondre (lot AC).
+   */
+  kept: MessageSummary[];
 }
 
 /**
@@ -494,7 +499,7 @@ export async function runInboxRules(folders: Folder[]): Promise<InboxReport | nu
   if (running) return null;
   const rules = loadRules().filter(ruleReady);
   running = true;
-  const total: InboxReport = { matched: 0, moved: 0, failed: [], arrivals: [] };
+  const total: InboxReport = { matched: 0, moved: 0, failed: [], arrivals: [], kept: [] };
   try {
     const inboxes = folders.filter((f) => f.role === "inbox");
     if (inboxes.length === 0) return null;
@@ -545,7 +550,9 @@ export async function runInboxRules(folders: Folder[]): Promise<InboxReport | nu
         skipped = new Set(report.skipped ?? []);
         // Un message à retenter sera annoncé au passage où les règles l'auront vu.
         const handled = new Set(report.handled ?? []);
-        total.arrivals.push(...fresh.filter((m) => !m.flags.seen && !handled.has(m.id) && !skipped.has(m.id)));
+        const kept = fresh.filter((m) => !handled.has(m.id) && !skipped.has(m.id));
+        total.kept.push(...kept);
+        total.arrivals.push(...kept.filter((m) => !m.flags.seen));
       }
       // Repère avancé jusqu'au plus grand UID vu ; seuls les messages à retenter
       // restent en dessous (aucune liste qui grossit avec la boîte, relecture F3).

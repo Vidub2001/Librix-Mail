@@ -80,6 +80,17 @@ fn tls<S: Read + Write + std::fmt::Debug + 'static>(host: &str, pin: &str, strea
     connector.connect(host, stream).map_err(|e| handshake_failed(host, &e))
 }
 
+/// Chiffrement d'une connexion ouverte en clair puis passée par `STARTTLS`,
+/// hors IMAP et SMTP (lot AB, `ManageSieve`) : certificat et nom vérifiés par
+/// la bibliothèque du système, sans certificat épinglé.
+///
+/// # Errors
+///
+/// Négociation refusée, certificat ou nom invalides.
+pub(crate) fn tls_stream<S: Read + Write + std::fmt::Debug + 'static>(host: &str, stream: S) -> Result<native_tls::TlsStream<S>, String> {
+    tls(host, "", stream)
+}
+
 fn handshake_failed<S: std::fmt::Debug + 'static>(host: &str, e: &native_tls::HandshakeError<S>) -> String {
     tr!("négociation SSL/TLS avec {host} échouée : {e}", host = host, e = e)
 }
@@ -222,6 +233,19 @@ fn secret(cfg: &ServerConfig) -> Result<String, String> {
         .into());
     }
     Ok(cfg.password.clone())
+}
+
+/// Mot de passe IMAP d'un compte, pour le service d'absence du même serveur
+/// (lot AB) ; jamais un jeton `OAuth2`.
+///
+/// # Errors
+///
+/// Compte `OAuth2`, ou mot de passe absent du trousseau.
+pub(crate) fn password(cfg: &ServerConfig) -> Result<String, String> {
+    if cfg.auth == AuthMethod::OAuth2 {
+        return Err(tr!("Ce compte ne propose pas de réponse d'absence par Sieve.").into());
+    }
+    secret(cfg)
 }
 
 thread_local! {

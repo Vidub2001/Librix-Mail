@@ -244,7 +244,7 @@ pub(crate) fn error_reason(status: u16, body: &[u8]) -> String {
 }
 
 /// Requête à l'API ; la réponse est lue en JSON (`Null` si vide).
-fn call(method: &str, url: &str, token: &str, body: Option<&Json>) -> Result<Json, String> {
+pub(crate) fn call(method: &str, url: &str, token: &str, body: Option<&Json>) -> Result<Json, String> {
     call_ex(method, url, token, body, "").map_err(|(_, e)| e)
 }
 
@@ -516,6 +516,9 @@ pub(crate) fn contact_from(v: &Json, account: &str) -> Option<Contact> {
         phones: phone_slots(v).into_iter().map(|(_, p)| p).collect(),
         organization: v.get("companyName").text().to_string(),
         note: v.get("personalNotes").text().to_string(),
+        // Les contacts personnels de l'API n'ont pas de groupes (lot GR).
+        group: false,
+        members: Vec::new(),
     })
 }
 

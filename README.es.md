@@ -62,7 +62,7 @@ Flatpak: `flatpak install --user ./Librix.Mail_x86_64.flatpak`. Snap: después c
 Los datos del Flatpak y del Snap están separados de los del `.deb`: para cambiar, exporta una copia de seguridad
 (Configuración › Copia de seguridad) e impórtala en la nueva instalación.
 
-> **Estado:** versión 0.5.0, usada a diario por su autor. Se agradecen los comentarios y los avisos de errores.
+> **Estado:** versión 0.6.0, usada a diario por su autor. Se agradecen los comentarios y los avisos de errores.
 
 ## Funciones
 
@@ -88,7 +88,8 @@ Los datos del Flatpak y del Snap están separados de los del `.deb`: para cambia
   guardada en el llavero), botón «Firmar» al redactar, firma predeterminada opcional.
 - Mensajes cifrados con S/MIME: leídos con ese mismo certificado, descifrados en memoria (nada
   sin cifrar en el disco); enviados cifrados con el botón «Cifrar», gracias a los certificados de
-  los corresponsales guardados de sus mensajes firmados.
+  los corresponsales guardados de sus mensajes firmados; AES-256-GCM para los corresponsales que
+  lo leen, AES-CBC si no.
 - Redacción: HTML o texto sin formato (formato predeterminado configurable), hasta cinco firmas por cuenta (con formato y en texto simple),
   plantillas de mensajes, **deshacer el envío** y **envío programado**, responder y reenviar, adjuntos con arrastrar y soltar, borradores guardados automáticamente,
   sugerencias de destinatarios, **aviso de adjunto olvidado**.
@@ -103,6 +104,17 @@ Los datos del Flatpak y del Snap están separados de los del `.deb`: para cambia
   con confirmación (por defecto), siempre o nunca.
 - **Impresión** de un mensaje (Ctrl+P), con su encabezado (remitente, destinatarios, fecha,
   adjuntos).
+- **Darse de baja** de las listas de correo: en un clic (RFC 8058), por correo o desde la página de
+  la lista, solo para un remitente autenticado.
+- **Vista previa de los adjuntos**: imágenes y PDF mostrados en una ventana aparte, sin scripts ni
+  acceso a la red.
+- **Seguimientos**: «Avisarme si no hay respuesta» en un mensaje enviado; al vencer, una
+  notificación y la carpeta «Pendientes de seguimiento».
+- **Carpetas de búsqueda**: una búsqueda guardada aparece en el panel de carpetas y se vuelve a
+  lanzar con un clic.
+- **Respuesta de ausencia**: escrita en el servidor (Sieve, u Outlook.com mediante su API), que
+  responde aunque Librix Mail esté cerrado; para un servidor sin contestador, Librix Mail responde
+  por sí mismo mientras está abierto, una vez por remitente y solo a sus corresponsales.
 - Mover y eliminar entre cuentas, con diario: un movimiento interrumpido (corte de red, aplicación
   cerrada) se reanuda en el siguiente inicio, sin duplicados ni pérdidas. Clic derecho › «Mover»:
   carpetas recientes, búsqueda entre las carpetas de todas las cuentas o una carpeta nueva en la
@@ -140,6 +152,8 @@ Los datos del Flatpak y del Snap están separados de los del `.deb`: para cambia
   semana, las citas de la semana y las tareas pendientes; se muestra u oculta desde la barra de
   acciones.
 - Contactos por cuenta, con nombre y apellidos (orden de visualización configurable).
+- **Grupos de contactos**: elegidos en «Para», «CC» o «CCO», se sustituyen por las direcciones de
+  sus miembros; sincronizados por CardDAV, o guardados en este equipo.
 
 **Configuración**
 - Idioma de la interfaz y de los mensajes de error (francés, inglés, español), tema
@@ -323,8 +337,9 @@ Próximamente:
 - El inicio de sesión de Google usa su propia aplicación OAuth; mientras esa aplicación esté en
   modo «prueba» en Google, los tokens de Gmail caducan a los 7 días y aparece un aviso para
   reconectar con un clic.
-- Los recordatorios y las reglas solo funcionan mientras Librix Mail está en marcha (ventana
-  abierta o icono en el área de notificación).
+- Los recordatorios, las reglas, los seguimientos y la respuesta de ausencia enviada por Librix
+  Mail solo funcionan mientras Librix Mail está en marcha (ventana abierta o icono en el área de
+  notificación).
 - En GNOME sin la extensión AppIndicator (activada por defecto en Ubuntu), el icono del área de
   notificación no aparece, pero cerrar la ventana la oculta igualmente: volver a abrir Librix Mail
   la muestra, o se puede desactivar el ajuste en Configuración › General.
@@ -349,6 +364,10 @@ Las versiones se compilan a partir de este repositorio con GitHub Actions y se p
 ## Agradecimientos
 
 Gracias a Vincent Corlaix por probar la compatibilidad con Proton Mail (a través de Proton Mail Bridge) y por la idea del menú de selección de la lista de mensajes.
+
+## Autor
+
+Librix Mail está desarrollado por Fabrice Joffre: [joffre.me](https://joffre.me).
 
 ## Licencia
 

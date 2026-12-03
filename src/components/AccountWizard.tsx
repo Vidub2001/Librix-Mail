@@ -3,7 +3,8 @@
 // montrés avec leur source, puis le compte est testé et ajouté. Le formulaire
 // complet reste accessible (« Modifier à la main »), prérempli. Proton Mail
 // passe par Bridge, dont le certificat est confirmé puis épinglé (lot I3).
-import { Button, Checkbox, Field, Input, MessageBar, MessageBarBody, MessageBarTitle, Spinner } from "@fluentui/react-components";
+import { Button, Checkbox, Field, Input, MessageBar, MessageBarBody, MessageBarTitle } from "@fluentui/react-components";
+import { LibrixSpinner } from "./LibrixSpinner";
 import { ArrowLeft20Regular, CheckmarkCircle16Filled, DismissCircle16Filled } from "@fluentui/react-icons";
 import { useState } from "react";
 import { api } from "../api";
@@ -211,7 +212,7 @@ export function AccountWizard({ color, onManual, onCancel, onSaved, notify }: Pr
 
         {step.kind === "searching" && (
           <div className="wizard-search" aria-live="polite">
-            <Spinner size="small" label={t("Recherche des réglages de {domain}…", { domain: address.split("@")[1] ?? "" })} labelPosition="after" />
+            <LibrixSpinner size={28} label={t("Recherche des réglages de {domain}…", { domain: address.split("@")[1] ?? "" })} />
             <p className="muted small">
               {t(
                 "Fournisseurs connus, base de Thunderbird intégrée, DNS du domaine, fichier publié par le domaine, puis noms habituels. Votre mot de passe n'est envoyé nulle part pendant la recherche.",
@@ -339,7 +340,7 @@ export function AccountWizard({ color, onManual, onCancel, onSaved, notify }: Pr
 
       {(busy || report || error) && (
         <div className="settings-status" aria-live="polite">
-          {busy && <Spinner size="tiny" label={t("Connexion aux serveurs…")} labelPosition="after" />}
+          {busy && <LibrixSpinner size={20} label={t("Connexion aux serveurs…")} />}
           {!busy && error && (
             <MessageBar intent="error" layout="multiline">
               <MessageBarBody>

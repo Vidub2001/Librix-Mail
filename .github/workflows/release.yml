@@ -183,11 +183,14 @@ jobs:
           SNAPCRAFT_STORE_CREDENTIALS: ${{ secrets.SNAPCRAFT_STORE_CREDENTIALS }}
         # Une révision retenue pour relecture humaine par le Snap Store (slot
         # D-Bus de l'instance unique, 0.4.2) n'est pas une erreur de la version :
-        # avertissement, puis libération à la main après acceptation.
+        # avertissement, puis libération à la main après acceptation. Tant que
+        # cette relecture n'est pas faite, le Store refuse aussi les révisions
+        # suivantes (« Waiting for previous upload(s) to complete their review
+        # process ») : même avertissement.
         run: |
           set -o pipefail
           if ! snapcraft upload --release=edge target/librixmail_*_amd64.snap 2>&1 | tee upload.log; then
-            if grep -q "manual review" upload.log; then
+            if grep -qiE "manual review|review process" upload.log; then
               echo "::warning::Snap envoyé, en attente de relecture humaine par le Snap Store (snapcraft status librixmail)"
             else
               exit 1

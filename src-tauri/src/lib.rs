@@ -9,6 +9,7 @@ mod i18n;
 pub mod attachments;
 mod auth;
 mod authres;
+mod auto_reply;
 mod autoconfig;
 mod backup;
 mod cache;
@@ -19,6 +20,7 @@ mod dav;
 mod diag;
 mod dns;
 mod endpoints;
+mod follow_up;
 mod google;
 mod http;
 mod idle;
@@ -30,6 +32,7 @@ mod mdn;
 mod migrate;
 mod mimeparse;
 mod o365;
+mod o365_absence;
 mod oauth;
 mod outbox;
 mod packaging;
@@ -40,11 +43,13 @@ mod router;
 pub mod sanitize;
 mod scheduled;
 mod secrets;
+mod sieve;
 mod smime;
 mod threads;
 mod transport;
 mod tray;
 mod tz;
+mod unsubscribe;
 mod update;
 mod windows;
 mod xml;
@@ -523,6 +528,7 @@ pub fn run() {
             commands::set_label,
             commands::send_receipt,
             commands::dismiss_receipt,
+            commands::unsubscribe,
             commands::tasks_list,
             commands::task_save,
             commands::move_messages,
@@ -534,6 +540,13 @@ pub fn run() {
             commands::unschedule,
             commands::send_scheduled_now,
             commands::open_attachment,
+            commands::preview_attachment,
+            commands::follow_ups,
+            commands::follow_up_set,
+            commands::follow_up_cancel,
+            commands::absence_get,
+            commands::absence_set,
+            commands::absence_answer,
             commands::save_attachment,
             commands::test_account,
             commands::add_account,
@@ -553,6 +566,7 @@ pub fn run() {
             commands::smime_missing,
             commands::smime_correspondents,
             commands::smime_forget_correspondent,
+            commands::smime_set_cipher,
             commands::create_folder,
             commands::delete_folder,
             commands::empty_folder,

@@ -26,12 +26,18 @@ import { announceArrivals, exemptFromRules, newRule, runInboxRules, type Rule } 
 import { returnDue, snooze, type LaterDeps } from "./later";
 import { MDN_SENT, RECEIPT_ASK, receiptAction } from "./receipts";
 import { ReceiptBar } from "./components/ReceiptBar";
+import { UnsubscribeBar } from "./components/UnsubscribeBar";
+import { UNSUBSCRIBED, unsubscribeOffer } from "./unsubscribe";
 import { LaterDialog, LaterMenuList, LaterPanel } from "./components/Later";
 import { answerInvitation, applyInvitation, eventWhen } from "./invitation";
 import { announceInvitations, newInvitations } from "./invites";
-import { failedInit, newDraft, replyDraft } from "./compose";
+import { failedInit, followUpDraft, newDraft, replyDraft } from "./compose";
+import { FOLLOW_UP_ID, followUpOf, isDue, newlyDue } from "./follow-up";
+import { addSearch, inScope, removeSearch, renameSearch, saveSearches, searchOfEntry, SEARCH_PREFIX, useSavedSearches, type SavedSearch } from "./saved-searches";
+import { SaveSearchDialog } from "./components/SavedSearch";
+import { FollowUpDialog, FollowUpList, FollowUpPanel } from "./components/FollowUp";
 import { withViews } from "./body-views";
-import { onWindowEvent, openComposeWindow, openDraftWindow, openMessageWindow, type WindowEvent } from "./windows";
+import { onWindowEvent, openComposeWindow, openDraftWindow, openMessageWindow, openPreviewWindow, type WindowEvent } from "./windows";
 import { isUnified, members, mergeLists, unifiedFolder, unifiedId } from "./unified";
 import { applySync, knownRevisions, type KnownList } from "./lists";
 import { ActionBar } from "./components/ActionBar";
@@ -64,6 +70,7 @@ import type {
   FolderConversations,
   MoveReport,
   ScheduledItem,
+  FollowUp,
   SendReport,
 } from "./types";
 import { LibrixSpinner } from "./components/LibrixSpinner";
@@ -167,6 +174,11 @@ function Shell({ theme }: { theme: ReturnType<typeof useThemeMode> }) {
   /** Messages programmés (lot W2), et « À envoyer » affiché à la place de la liste. */
   const [scheduled, setScheduled] = useState<ScheduledItem[]>([]);
   const [showScheduled, setShowScheduled] = useState(false);
+  /** Relances (lot RL), et « À relancer » affiché à la place de la liste. */
+  const [followUps, setFollowUps] = useState<FollowUp[]>([]);
+  const [showFollowUps, setShowFollowUps] = useState(false);
+  /** Relances déjà annoncées dans cette session. */
+  const announcedFollowUps = useRef(new Set<string>());
   const [messages, setMessages] = useState<MessageSummary[]>([]);
   /**
    * Messages retirés de la liste dès la demande de déplacement ou de
@@ -183,6 +195,9 @@ function Shell({ theme }: { theme: ReturnType<typeof useThemeMode> }) {
   const [searchResults, setSearchResults] = useState<MessageSummary[] | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [searching, setSearching] = useState(false);
+  /** Recherches enregistrées (lot DR), et celle qui est affichée. */
+  const savedSearches = useSavedSearches();
+  const [activeSearch, setActiveSearch] = useState<string | null>(null);
   const searchSeq = useRef(0);
   /** Recherche lancée automatiquement après une pause dans la saisie. */
   const searchTimer = useRef<number | undefined>(undefined);
@@ -501,6 +516,7 @@ function Shell({ theme }: { theme: ReturnType<typeof useThemeMode> }) {
   useEffect(() => {
     folderRef.current = folderId;
     searchSeq.current++;
+    setActiveSearch(null);
     setSearchResults(null);
     setSearchQuery("");
     setSearching(false);
@@ -573,6 +589,13 @@ function Shell({ theme }: { theme: ReturnType<typeof useThemeMode> }) {
     const report = await runInboxRules(foldersRef.current);
     if (!report) return;
     if (announce) announceArrivals(report.arrivals, accountsRef.current);
+    // Absence répondue par Librix Mail (lot AC) : le backend ne répond qu'aux
+    // comptes concernés, une fois par expéditeur.
+    if (report.kept.length > 0) {
+      api.absenceAnswer(report.kept.map((m) => m.id)).catch(() => {
+        // réponse d'absence impossible : notée dans le journal de diagnostic
+      });
+    }
     if (report.matched > 0) {
       void reloadFolders();
       if (folderRef.current) void reloadMessages(folderRef.current);
@@ -888,7 +911,7 @@ function Shell({ theme }: { theme: ReturnType<typeof useThemeMode> }) {
   // ---------------------------------------------------------- recherche dans tous les dossiers
 
   /** Entrée dans la recherche : d'abord le cache (immédiat), puis les serveurs. */
-  const runSearch = async (raw: string) => {
+  const runSearch = async (raw: string, accountId: string | null = null) => {
     window.clearTimeout(searchTimer.current);
     const q = raw.trim();
     if (q.length < 2) return;
@@ -899,13 +922,14 @@ function Shell({ theme }: { theme: ReturnType<typeof useThemeMode> }) {
     // Étiquettes cherchées par leur nom : remplacé par leur mot-clé (lot ET).
     const sent = labelSearch(q, labelViews);
     try {
-      const local = await api.searchLocal(sent);
+      // Recherche enregistrée limitée à un compte (lot DR) : résultats des autres écartés.
+      const local = inScope(await api.searchLocal(sent), accountId);
       if (seq !== searchSeq.current) return;
       setSearchResults(local);
       const server = await api.searchMessages(sent);
       if (seq !== searchSeq.current) return;
       const found = new Set(server.results.map((m) => m.id));
-      setSearchResults([...server.results, ...local.filter((m) => !found.has(m.id))].sort((a, b) => b.date - a.date));
+      setSearchResults(inScope([...server.results, ...local.filter((m) => !found.has(m.id))], accountId).sort((a, b) => b.date - a.date));
       if (server.unfinished > 0) {
         notify(
           t("Recherche sur les serveurs arrêtée après 30 secondes"),
@@ -935,12 +959,69 @@ function Shell({ theme }: { theme: ReturnType<typeof useThemeMode> }) {
 
   const closeSearch = () => {
     searchSeq.current++;
+    setActiveSearch(null);
     setSearchResults(null);
     setSearchQuery("");
     setSearching(false);
     setSearch("");
     setSelectedIds([]);
   };
+
+  // ---------------------------------------------------------- dossiers de recherche (lot DR)
+
+  /** Ouvre une recherche enregistrée : relancée, dans les boîtes choisies. */
+  const openSavedSearch = (s: SavedSearch) => {
+    setShowScheduled(false);
+    setShowFollowUps(false);
+    setActiveSearch(s.id);
+    setSearch(s.query);
+    void runSearch(s.query, s.accountId);
+  };
+
+  const saveCurrentSearch = () =>
+    setDialog(
+      <SaveSearchDialog
+        query={searchQuery}
+        accounts={accounts}
+        existing={savedSearches}
+        onSave={(name, accountId) => {
+          const list = addSearch(savedSearches, { name, query: searchQuery, accountId });
+          saveSearches(list);
+          const added = list[list.length - 1];
+          setActiveSearch(added.id);
+          // Limitée à un compte : relancée telle qu'elle sera rouverte.
+          if (accountId !== null) void runSearch(searchQuery, accountId);
+          notify(t("Recherche enregistrée"), name);
+        }}
+        onClose={() => setDialog(null)}
+      />,
+    );
+
+  const renameSavedSearch = (s: SavedSearch) =>
+    setDialog(
+      <PromptDialog
+        title={t("Renommer la recherche")}
+        label={t("Nouveau nom")}
+        confirm={t("Renommer")}
+        initial={s.name}
+        onSubmit={async (name) => saveSearches(renameSearch(savedSearches, s.id, name))}
+        onClose={() => setDialog(null)}
+      />,
+    );
+
+  const deleteSavedSearch = (s: SavedSearch) =>
+    setDialog(
+      <ConfirmDialog
+        title={t("Supprimer la recherche")}
+        message={t("« {name} » disparaîtra du volet des dossiers. Les messages trouvés ne sont pas touchés.", { name: s.name })}
+        confirm={t("Supprimer")}
+        onConfirm={async () => {
+          saveSearches(removeSearch(savedSearches, s.id));
+          if (activeSearch === s.id) closeSearch();
+        }}
+        onClose={() => setDialog(null)}
+      />,
+    );
 
   // ---------------------------------------------------------- actions hors connexion
 
@@ -1610,6 +1691,91 @@ function Shell({ theme }: { theme: ReturnType<typeof useThemeMode> }) {
     );
   };
 
+  // ---------------------------------------------------------- relances (lot RL)
+
+  /**
+   * Relances relues dans le backend (qui retire celles qui ont reçu une
+   * réponse) ; celles qui arrivent à échéance sont annoncées une fois.
+   */
+  const reloadFollowUps = useCallback(() => {
+    api.followUps().then((list) => {
+      setFollowUps(list);
+      const due = newlyDue(list, Math.floor(Date.now() / 1000), announcedFollowUps.current);
+      if (due.length === 0) return;
+      const title = due.length > 1 ? t("{n} messages sans réponse", { n: due.length }) : t("Pas de réponse");
+      const body =
+        due.length > 1
+          ? t("Ils attendent dans « À relancer ».")
+          : t("« {subject} » attend toujours une réponse.", { subject: due[0].subject || t("(sans objet)") });
+      notify(title, body, "info");
+      api.showReminder(title, body).catch(() => {});
+    }, () => {});
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  // Toutes les minutes (échéances) ; les réponses arrivent avec la synchronisation.
+  useEffect(() => {
+    const first = window.setTimeout(reloadFollowUps, 10_000);
+    const timer = window.setInterval(reloadFollowUps, 60_000);
+    return () => {
+      window.clearTimeout(first);
+      window.clearInterval(timer);
+    };
+  }, [reloadFollowUps]);
+  // Plus rien de suivi : retour à la liste des messages.
+  useEffect(() => {
+    if (followUps.length === 0) setShowFollowUps(false);
+  }, [followUps.length]);
+
+  /** Suit les messages envoyés `ids` jusqu'à `at`, ou ne les suit plus (`null`). */
+  const setFollowUpIds = async (ids: number[], at: number | null) => {
+    try {
+      await api.followUpSet(ids, at);
+      reloadFollowUps();
+      if (at === null) notify(t("Relance retirée"), "", "info");
+      else notify(t("Relance prévue"), t("Échéance : {when}", { when: longDate(at) }), "success");
+    } catch (e) {
+      fail(e);
+    }
+  };
+  const chooseFollowUp = (ids: number[]) =>
+    setDialog(<FollowUpDialog onPick={(at) => void setFollowUpIds(ids, at)} onClose={() => setDialog(null)} />);
+
+  /** Clic droit › Me prévenir si pas de réponse, sur un message envoyé (ou la sélection qui le contient). */
+  const followUpPanel = (m: MessageSummary, close: () => void) => {
+    const ids = selectionWith(m);
+    return (
+      <FollowUpPanel
+        due={followUpOf(followUps, m.id)?.due ?? null}
+        onPick={(at) => void setFollowUpIds(ids, at)}
+        onChoose={() => chooseFollowUp(ids)}
+        onCancel={() => void setFollowUpIds(ids, null)}
+        close={close}
+      />
+    );
+  };
+  /** Seuls les messages d'« Éléments envoyés » se suivent. */
+  const followable = (m: MessageSummary) => folderById.get(m.folderId)?.role === "sent";
+
+  /** « Relancer » : réponse au message envoyé, à tous ses destinataires (citation comprise si sa copie est en cache). */
+  const followUpNow = (f: FollowUp) => {
+    if (f.sentId === null) {
+      openComposeWindow(followUpDraft(f)).catch(fail);
+      return;
+    }
+    api
+      .getMessage(f.sentId)
+      .then(withViews)
+      .then((m) => openComposeWindow(replyDraft("replyAll", m, accounts)))
+      .catch(() => openComposeWindow(followUpDraft(f)).catch(fail));
+  };
+  const cancelFollowUp = (f: FollowUp) => {
+    api.followUpCancel(f.accountId, f.messageId).then(() => {
+      reloadFollowUps();
+      notify(t("Relance retirée"), f.subject || t("(sans objet)"), "info");
+    }, fail);
+  };
+  const followUpsDue = followUps.filter((f) => isDue(f, Math.floor(Date.now() / 1000))).length;
+
   // ---------------------------------------------------------- messages programmés (lot W2)
 
   const reloadScheduled = useCallback(() => {
@@ -1813,6 +1979,14 @@ function Shell({ theme }: { theme: ReturnType<typeof useThemeMode> }) {
     }
   };
 
+  const previewAttachment = async (m: Message, a: AttachmentInfo) => {
+    try {
+      await openPreviewWindow(m.id, a.index, a.name);
+    } catch (e) {
+      notify(t("Ouverture impossible"), String(e), "error");
+    }
+  };
+
   const saveAttachments = async (m: Message, list: AttachmentInfo[]) => {
     const saved: string[] = [];
     for (const a of list) {
@@ -1924,6 +2098,8 @@ function Shell({ theme }: { theme: ReturnType<typeof useThemeMode> }) {
   windowEventRef.current = (e: WindowEvent) => {
     if (e.type === "sent") {
       afterSend(e.report, e.accountId, e.answeredId);
+      // Relance demandée, ou réponse à un message suivi (lot RL).
+      reloadFollowUps();
       return;
     }
     // Envoi en arrière-plan (lot E1) : la rédaction est déjà fermée.
@@ -2079,6 +2255,17 @@ function Shell({ theme }: { theme: ReturnType<typeof useThemeMode> }) {
       )
     : "none";
   const receipt = computedReceipt === "auto" && current && receiptAsked.has(current.id) ? "ask" : computedReceipt;
+  /** Désabonnement de la liste (lot DS) : le message est marqué, le bandeau disparaît. */
+  const unsubscribeFrom = async (id: number) => {
+    try {
+      await api.unsubscribe(id);
+      patchList((list) => withKeyword(list, [id], UNSUBSCRIBED, true));
+      notify(t("Désabonnement demandé"));
+    } catch (e) {
+      fail(e);
+    }
+  };
+  const unsubscribeWay = current ? unsubscribeOffer(current, currentKeywords, folderById.get(current.folderId)?.role) : null;
   const answerReceipt = async (id: number, send: boolean, automatic = false) => {
     try {
       // Refus noté par le backend (audit S10) : la question n'est plus posée, même
@@ -2171,8 +2358,15 @@ function Shell({ theme }: { theme: ReturnType<typeof useThemeMode> }) {
           <FolderPane
             accounts={focusAccount ? accounts.filter((a) => a.id === focusAccount) : accounts}
             folders={focusAccount ? folders.filter((f) => f.accountId === focusAccount) : folders}
-            selectedFolderId={showScheduled ? SCHEDULED_ID : folderId}
+            selectedFolderId={
+              showScheduled ? SCHEDULED_ID : showFollowUps ? FOLLOW_UP_ID : activeSearch ? `${SEARCH_PREFIX}${activeSearch}` : folderId
+            }
+            searches={savedSearches}
+            onRenameSearch={renameSavedSearch}
+            onDeleteSearch={deleteSavedSearch}
             scheduledCount={scheduled.length}
+            followUpCount={followUps.length}
+            followUpDue={followUpsDue}
             draggingIds={draggingIds}
             accountErrors={accountErrors}
             loading={foldersLoading}
@@ -2185,8 +2379,13 @@ function Shell({ theme }: { theme: ReturnType<typeof useThemeMode> }) {
             onAddAccount={() => setSettingsOpen(true)}
             onCompose={startCompose}
             onSelect={(id) => {
+              const saved = searchOfEntry(savedSearches, id);
+              if (saved) return openSavedSearch(saved);
               setShowScheduled(id === SCHEDULED_ID);
-              if (id === SCHEDULED_ID) return;
+              setShowFollowUps(id === FOLLOW_UP_ID);
+              if (id === SCHEDULED_ID || id === FOLLOW_UP_ID) return;
+              // Retour au dossier déjà ouvert : la recherche affichée se ferme.
+              if (id === folderId) closeSearch();
               setSearch("");
               setFolderId(id);
             }}
@@ -2219,6 +2418,14 @@ function Shell({ theme }: { theme: ReturnType<typeof useThemeMode> }) {
               onSendNow={sendScheduledNow}
               onDelete={deleteScheduled}
             />
+          ) : showFollowUps ? (
+            <FollowUpList
+              items={followUps}
+              accounts={accounts}
+              onFollowUp={followUpNow}
+              onOpen={(f) => f.sentId !== null && void openMessageWindow(f.sentId, f.subject).catch(fail)}
+              onCancel={cancelFollowUp}
+            />
           ) : (
           <MessageList
             folder={currentFolder}
@@ -2232,6 +2439,8 @@ function Shell({ theme }: { theme: ReturnType<typeof useThemeMode> }) {
             search={search}
             onSearch={(value) => {
               setSearch(value);
+              // Recherche modifiée : ce n'est plus la recherche enregistrée.
+              setActiveSearch(null);
               window.clearTimeout(searchTimer.current);
               if (value.trim() === "") {
                 if (searchResults !== null || searching) closeSearch();
@@ -2259,6 +2468,8 @@ function Shell({ theme }: { theme: ReturnType<typeof useThemeMode> }) {
             onSearchSubmit={runSearch}
             searchMode={searchResults !== null || searching ? { query: searchQuery, searching } : null}
             onCloseSearch={closeSearch}
+            savedSearchName={savedSearches.find((s) => s.id === activeSearch)?.name}
+            onSaveSearch={activeSearch === null && searchResults !== null && !searching ? saveCurrentSearch : undefined}
             folderLabel={(id) => {
               const f = folderById.get(id);
               const a = accounts.find((x) => x.id === f?.accountId);
@@ -2273,6 +2484,8 @@ function Shell({ theme }: { theme: ReturnType<typeof useThemeMode> }) {
             movePanel={movePanel}
             labelPanel={labelPanel}
             laterPanel={laterPanel}
+            followUpPanel={followUpPanel}
+            followable={followable}
             labelViews={labelViews}
             onMenuRestore={menuRestore}
             restorable={(m) => inTrash(m.id)}
@@ -2328,6 +2541,17 @@ function Shell({ theme }: { theme: ReturnType<typeof useThemeMode> }) {
                   />
                 )
               }
+              unsubscribe={
+                current &&
+                unsubscribeWay && (
+                  <UnsubscribeBar
+                    key={current.id}
+                    way={unsubscribeWay}
+                    to={current.unsubscribeTo ?? ""}
+                    onConfirm={() => unsubscribeFrom(current.id)}
+                  />
+                )
+              }
               loading={loadingMessage && !current}
               selectionCount={selectedIds.length}
               dark={theme.dark}
@@ -2368,6 +2592,7 @@ function Shell({ theme }: { theme: ReturnType<typeof useThemeMode> }) {
                 />
               }
               onOpenAttachment={openAttachment}
+              onPreviewAttachment={previewAttachment}
               onSaveAttachments={saveAttachments}
               onShowImages={showImages}
               onCheckSignature={checkSignature}
@@ -2408,6 +2633,7 @@ function Shell({ theme }: { theme: ReturnType<typeof useThemeMode> }) {
         offlinePending={offlinePending}
         pendingActions={pendingActions}
         accountCount={accounts.length}
+        accountName={(id) => accounts.find((a) => a.id === id)?.name}
       />
       {(settingsOpen || settingsLoaded) && (
         <Suspense fallback={null}>

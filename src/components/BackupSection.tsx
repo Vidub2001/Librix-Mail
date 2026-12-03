@@ -1,7 +1,8 @@
 // Paramètres › Sauvegarde : exporter toute la configuration dans un fichier
 // chiffré, et la reprendre sur une autre installation de Librix Mail.
 import { formatDate, formatTime } from "../general";
-import { Button, Field, Input, MessageBar, MessageBarBody, MessageBarTitle, Spinner } from "@fluentui/react-components";
+import { Button, Field, Input, MessageBar, MessageBarBody, MessageBarTitle } from "@fluentui/react-components";
+import { LibrixSpinner } from "./LibrixSpinner";
 import { ArrowDownload20Regular, ArrowUpload20Regular } from "@fluentui/react-icons";
 import { useEffect, useRef, useState } from "react";
 import { api, type BackupInfo } from "../api";
@@ -23,7 +24,9 @@ export function localOnly(key: string): boolean {
     key.startsWith("librix.rules.done") ||
     key.startsWith("librix.rules.marks") ||
     key === "librix.rules.moved" ||
-    key.startsWith("librix.reminders.")
+    key.startsWith("librix.reminders.") ||
+    // État de l'absence vu d'ici (lot AB) : la vérité est sur le serveur.
+    key === "librix.absence"
   );
 }
 
@@ -185,7 +188,7 @@ export function BackupSection({ accountCount }: { accountCount: number }) {
           <div className="backup-actions">
             <Button
               appearance="primary"
-              icon={exporting ? <Spinner size="tiny" /> : <ArrowDownload20Regular />}
+              icon={exporting ? <LibrixSpinner size={20} /> : <ArrowDownload20Regular />}
               disabled={!canExport}
               onClick={doExport}
             >
@@ -257,7 +260,7 @@ export function BackupSection({ accountCount }: { accountCount: number }) {
               </Field>
               <div className="backup-check">
                 <Button
-                  icon={busy === "check" ? <Spinner size="tiny" /> : undefined}
+                  icon={busy === "check" ? <LibrixSpinner size={20} /> : undefined}
                   disabled={!importPassword || busy !== null}
                   onClick={check}
                 >
@@ -307,7 +310,7 @@ export function BackupSection({ accountCount }: { accountCount: number }) {
               <Button
                 appearance="primary"
                 className="danger-button"
-                icon={busy === "import" ? <Spinner size="tiny" /> : undefined}
+                icon={busy === "import" ? <LibrixSpinner size={20} /> : undefined}
                 disabled={busy !== null}
                 onClick={doImport}
               >
@@ -386,7 +389,7 @@ export function PortablePassword() {
         </MessageBar>
       )}
       <div className="mail-signature-actions">
-        <Button appearance="primary" disabled={busy || !old || !next} onClick={change} icon={busy ? <Spinner size="tiny" /> : undefined}>
+        <Button appearance="primary" disabled={busy || !old || !next} onClick={change} icon={busy ? <LibrixSpinner size={20} /> : undefined}>
           {t("Changer le mot de passe maître")}
         </Button>
       </div>

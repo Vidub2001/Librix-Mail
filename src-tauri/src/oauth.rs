@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
 pub(crate) use crate::endpoints::{LOGIN_HOST, TENANT};
-use crate::endpoints::{MAIL_SCOPE as SCOPE, MAIL_SIGN_IN_SCOPE as SIGN_IN_SCOPE, PIM_CONSENT, SEND_SCOPE};
+use crate::endpoints::{MAIL_SCOPE as SCOPE, MAIL_SIGN_IN_SCOPE as SIGN_IN_SCOPE, PIM_CONSENT, SEND_SCOPE, SETTINGS_SCOPE};
 /// Temps laissé pour se connecter dans le navigateur.
 const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(300);
 
@@ -444,6 +444,48 @@ pub(crate) fn send_token(user: &str) -> Result<String, String> {
         )
     })?;
     Ok(response.access_token.unwrap_or_default())
+}
+
+/// Jeton de l'API d'Outlook.com pour la réponse d'absence de la boîte (lot
+/// AB2), tiré du jeton de renouvellement du courrier. Une connexion faite
+/// avant cette autorisation doit être refaite (« Se connecter à Outlook.com »).
+///
+/// # Errors
+///
+/// [`Problem::Unavailable`](crate::sieve::Problem) : autorisation pas encore
+/// donnée (Librix Mail répond alors lui-même, lot AC) ; `Failed` : compte non
+/// connecté, réseau.
+pub(crate) fn settings_token(user: &str) -> Result<String, crate::sieve::Problem> {
+    use crate::sieve::Problem;
+    let stored = load(user).map_err(Problem::Failed)?.ok_or_else(|| {
+        Problem::Failed(
+            tr!("Compte Outlook.com non connecté. Ouvrez Paramètres, modifiez le compte \
+                 et cliquez sur « Se connecter à Outlook.com ».")
+            .to_string(),
+        )
+    })?;
+    let response = token_request_ex(&[
+        ("client_id", &stored.client_id),
+        ("grant_type", "refresh_token"),
+        ("refresh_token", &stored.refresh_token),
+        ("scope", SETTINGS_SCOPE),
+    ]);
+    match response {
+        Ok(r) => Ok(r.access_token.unwrap_or_default()),
+        // Le service a répondu par un refus : autorisation pas encore donnée.
+        Err((true, _)) => Err(Problem::Unavailable(not_granted())),
+        Err((false, e)) if e.contains("invalid_scope") || e.contains("AADSTS65001") || e.contains("AADSTS70000") => {
+            Err(Problem::Unavailable(not_granted()))
+        }
+        Err((false, e)) => Err(Problem::Failed(e)),
+    }
+}
+
+/// Réponse d'absence d'Outlook.com pas encore autorisée (lot AB2).
+fn not_granted() -> String {
+    tr!("Pour qu'Outlook.com réponde lui-même, même quand Librix Mail est fermé, reconnectez ce compte : \
+         Paramètres, modifiez le compte puis « Se connecter à Outlook.com ».")
+    .to_string()
 }
 
 // ================================================================ connexion dans le navigateur

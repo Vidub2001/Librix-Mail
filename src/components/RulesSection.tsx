@@ -1,5 +1,6 @@
 // Paramètres › Règles : liste ordonnée des règles, éditeur, application à un dossier.
-import { Button, Checkbox, Field, Input, MessageBar, MessageBarBody, Select, Spinner, Switch } from "@fluentui/react-components";
+import { Button, Checkbox, Field, Input, MessageBar, MessageBarBody, Select, Switch } from "@fluentui/react-components";
+import { LibrixSpinner } from "./LibrixSpinner";
 import {
   Add20Regular,
   ArrowDown20Regular,
@@ -216,7 +217,7 @@ export function RulesSection({ accounts, notify, initialRule = null }: Props) {
           <p className="muted settings-hint">{t("Passe tous les messages d'un dossier par les règles actives.")}</p>
           <div className="rules-run">
             <FolderSelect folders={folders} accountName={accountName} value={target} onChange={setTarget} />
-            <Button icon={running ? <Spinner size="tiny" /> : <Play20Regular />} disabled={running || !target || rules.length === 0} onClick={runNow}>
+            <Button icon={running ? <LibrixSpinner size={20} /> : <Play20Regular />} disabled={running || !target || rules.length === 0} onClick={runNow}>
               {t("Appliquer")}
             </Button>
           </div>

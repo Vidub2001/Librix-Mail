@@ -1,7 +1,8 @@
 // Maquette JS utilisée seulement hors de Tauri (aperçu navigateur).
 // Mêmes règles que le Rust : même compte = déplacement simple,
 // autre compte = copie avec nouvel identifiant puis suppression de la source.
-import type { Account, AccountConfig, AttachmentInput, ReturnedMessage, ScheduledItem, FolderConversations, CalEvent, Contact, Draft, DraftContent, PimCollection, Suggestion, Folder, FolderListing, FolderRole, Message, MessageSummary, MoveReport, NewVersion, RestoreReport, SavedDraft, Task, TestReport, Detected } from "./types";
+import type { Absence, AbsenceMode, AbsenceState, Account, AccountConfig, AttachmentInput, FollowUp, ReturnedMessage, ScheduledItem, FolderConversations, CalEvent, Contact, Draft, DraftContent, PimCollection, Suggestion, Folder, FolderListing, FolderRole, Message, MessageSummary, MoveReport, NewVersion, RestoreReport, SavedDraft, Task, TestReport, Detected } from "./types";
+import { groupAddresses } from "./contact-groups";
 
 const now = Math.floor(Date.now() / 1000);
 const h = (hours: number) => now - hours * 3600;
@@ -103,6 +104,21 @@ add("pro:INBOX", "Thomas Leroy", "t.leroy@client-a.example.com", "RE: RE: TR: RE
 add("perso:INBOX", "Association des parents d'élèves", "bureau@ape.example.org", "Re: Re: Re: Fwd: Organisation de la kermesse de fin d'année : besoin de bénévoles pour les stands, la buvette et le rangement", "<p>Merci à tous pour vos réponses, voici le tableau des créneaux mis à jour.</p>", h(5), false);
 add("pro:INBOX", "Claire Martin", "claire.martin@client-b.example.com", "RE: RE: RE: RE: RE: Problème de connexion VPN depuis la mise à jour du poste – ticket n° 48213", "<p>Le correctif a été déployé, pouvez-vous retester ?</p>", h(30), true, true);
 add("pro:INBOX", "Cabinet comptable", "compta@cabinet.example.fr", "Pièces manquantes pour la clôture", "<p>Il nous manque trois justificatifs.</p>", h(48), false);
+// Lettre de l'association : désabonnement par courrier proposé (lot DS).
+for (const m of messages.values()) {
+  if (m.fromEmail === "bureau@ape.example.org") {
+    m.unsubscribe = "mail";
+    m.unsubscribeTo = "mailto:sortir@ape.example.org?subject=unsubscribe";
+  }
+}
+// Pièces jointes montrées en aperçu (lot AP) : un PDF et une image.
+for (const m of messages.values()) {
+  if (m.subject === "Devis pour l'audit d'architecture") {
+    m.attachments = [{ index: 0, name: "cahier-des-charges.pdf", contentType: "application/pdf", size: 1_024 }];
+  } else if (m.subject.startsWith("RE: RE: TR: RE: Réunion de lancement")) {
+    m.attachments = [{ index: 0, name: "plan-de-salle.png", contentType: "image/png", size: 2_048 }];
+  }
+}
 // Accusé de lecture demandé par le cabinet (lot AR).
 messages.get(nextId - 1)!.receiptTo = "compta@cabinet.example.fr";
 // Étiquettes de Thunderbird (lot ET) : Important et À faire.
@@ -234,6 +250,11 @@ export async function sendReceipt(id: number) {
   await setLabel([id], "$MDNSent", true);
 }
 
+/** Désabonnement « fait » (lot DS) : le message est marqué. */
+export async function unsubscribe(id: number) {
+  await setLabel([id], "$LibrixUnsubscribed", true);
+}
+
 export async function setLabel(ids: number[], keyword: string, on: boolean) {
   if (!/^[\x21-\x7e]{1,64}$/.test(keyword) || /[(){%*"\\\]]/.test(keyword)) throw new MockError(`Étiquette invalide : « ${keyword} »`);
   ids.forEach((id) => {
@@ -320,9 +341,56 @@ export async function sendMessage(
     });
     return;
   }
+  noteFollowUps(accountId, draft);
   announce({
     type: "sent", report: { recipients: recipients.length, savedIn: roleNames.sent, warning: null }, accountId, answeredId,
   });
+}
+
+// ---------------------------------------------------------- relances (lot RL)
+
+/** Relances de la maquette, gardées dans le stockage partagé par les fenêtres (la rédaction en ajoute). */
+const FOLLOW_UPS = "librix.demo.relances";
+const readFollowUps = (): FollowUp[] => JSON.parse(localStorage.getItem(FOLLOW_UPS) ?? "[]") as FollowUp[];
+const writeFollowUps = (list: FollowUp[]) => localStorage.setItem(FOLLOW_UPS, JSON.stringify(list));
+const bareId = (id: string) => id.trim().replace(/^</, "").replace(/>$/, "");
+
+/** Après un envoi, comme le backend : une réponse met fin au suivi, une relance demandée est notée. */
+function noteFollowUps(accountId: string, draft: Draft) {
+  const parents = [draft.inReplyTo ?? "", draft.references ?? ""].join(" ").split(/\s+/).filter(Boolean).map(bareId);
+  let list = readFollowUps().filter((f) => !(f.accountId === accountId && parents.includes(f.messageId)));
+  if (draft.followUp) {
+    list = [
+      ...list,
+      {
+        accountId, messageId: `demo-envoi-${Date.now()}@example.com`, due: draft.followUp, sentAt: Math.floor(Date.now() / 1000),
+        subject: draft.subject, to: [...draft.to, ...draft.cc], sentId: null,
+      },
+    ];
+  }
+  writeFollowUps(list);
+}
+
+export function followUps(): FollowUp[] {
+  return readFollowUps().sort((a, b) => a.due - b.due);
+}
+
+export function followUpSet(ids: number[], due: number | null) {
+  let list = readFollowUps();
+  for (const id of ids) {
+    const m = messages.get(id);
+    if (!m) continue;
+    const messageId = bareId(m.messageId);
+    list = list.filter((f) => !(f.accountId === m.accountId && f.messageId === messageId));
+    if (due !== null) {
+      list.push({ accountId: m.accountId, messageId, due, sentAt: m.date, subject: m.subject, to: [...m.toList, ...m.ccList], sentId: m.id });
+    }
+  }
+  writeFollowUps(list);
+}
+
+export function followUpCancel(accountId: string, messageId: string) {
+  writeFollowUps(readFollowUps().filter((f) => !(f.accountId === accountId && f.messageId === messageId)));
 }
 
 /** Messages programmés de la maquette (lot W2), gardés dans le stockage partagé par les fenêtres. */
@@ -536,6 +604,8 @@ let contactList: Contact[] = [
   { id: "local|1", source: "local", uid: "1", name: "Marie Dupont", emails: ["marie.dupont@example.com"], phones: ["06 12 34 56 78"], organization: "", note: "" },
   { id: "local|2", source: "local", uid: "2", name: "Sophie Bernard", emails: ["s.bernard@client-a.example.com"], phones: ["01 23 45 67 89"], organization: "Client A", note: "Responsable du projet de migration CI/CD" },
   { id: "local|3", source: "local", uid: "3", name: "Julien Petit", emails: ["julien.petit@client-b.example.com"], phones: [], organization: "Client B", note: "" },
+  // Groupe (lot GR) : deux membres du carnet et une adresse seule.
+  { id: "local|g1", source: "local", uid: "g1", name: "Équipe projet", emails: [], phones: [], organization: "", note: "", group: true, members: ["2", "3", "mailto:pmo@client-a.example.com"] },
 ];
 
 /** Date-heure locale au format iCalendar (sans fuseau). */
@@ -615,6 +685,11 @@ export async function suggest(query: string): Promise<Suggestion[]> {
   const q = query.trim().toLowerCase();
   if (!q) return [];
   const out: Suggestion[] = [];
+  // Groupes (lot GR) : proposés par leur nom, avec les adresses de leurs membres.
+  for (const g of contactList.filter((c) => c.group && c.name.toLowerCase().includes(q))) {
+    const { emails, missing } = groupAddresses(g, contactList);
+    out.push({ name: g.name, email: "", contact: true, group: true, members: emails, missing });
+  }
   for (const c of contactList)
     for (const e of c.emails)
       if (c.name.toLowerCase().includes(q) || e.toLowerCase().includes(q)) out.push({ name: c.name, email: e, contact: true });
@@ -650,4 +725,72 @@ export function folderConversations(folderId: string): Promise<FolderConversatio
           .map((m) => ({ conversation: keys.get(base(m.subject))!, message: summary(m) }))
       : [];
   return delay({ conversation, sent });
+}
+
+// ---------------------------------------------------------- aperçu (lot AP)
+
+/** Image d'exemple : damier bleu et blanc de 48 × 32 pixels. */
+const SAMPLE_PNG =
+  "iVBORw0KGgoAAAANSUhEUgAAADAAAAAgCAIAAADbtmxLAAAAQ0lEQVR42u3WsQ0AIAgEQCZxXhd1Dl1ASmPxRyg/4SqgxlzX3k29zhcQEFAc6NfgLg8EBJQHsqmBgID8Q04HEFA46AB1SpjE+701cAAAAABJRU5ErkJggg==";
+
+/** PDF d'exemple d'une page, avec une ligne de texte. */
+function samplePdf(): ArrayBuffer {
+  const content = "BT /F1 24 Tf 72 720 Td (Cahier des charges) Tj ET";
+  const objects = [
+    "<< /Type /Catalog /Pages 2 0 R >>",
+    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
+    "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+    `<< /Length ${content.length} >>\nstream\n${content}\nendstream`,
+  ];
+  let out = "%PDF-1.4\n";
+  const offsets: number[] = [];
+  objects.forEach((o, i) => {
+    offsets.push(out.length);
+    out += `${i + 1} 0 obj\n${o}\nendobj\n`;
+  });
+  const xref = out.length;
+  out += `xref\n0 ${objects.length + 1}\n0000000000 65535 f \n`;
+  out += offsets.map((o) => `${String(o).padStart(10, "0")} 00000 n \n`).join("");
+  out += `trailer\n<< /Size ${objects.length + 1} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`;
+  return new TextEncoder().encode(out).buffer as ArrayBuffer;
+}
+
+/** Octets d'une pièce jointe de démonstration (fenêtre d'aperçu). */
+export function previewAttachment(id: number, index: number): ArrayBuffer {
+  const a = messages.get(id)?.attachments.find((x) => x.index === index);
+  if (a?.name.endsWith(".pdf")) return samplePdf();
+  if (a?.name.endsWith(".png")) return Uint8Array.from(atob(SAMPLE_PNG), (c) => c.charCodeAt(0)).buffer as ArrayBuffer;
+  throw new MockError(desktopOnly);
+}
+
+// ---------------------------------------------------------- absence (lot AB)
+
+/** Absence de la maquette : le compte pro a un serveur Sieve ; pour le compte perso, Librix Mail répond lui-même (lot AC). */
+const absences = new Map<string, AbsenceState>();
+
+const NO_ABSENCE: Absence = { enabled: false, subject: "", message: "", start: "", end: "", contactsOnly: false, days: 7, previous: "" };
+
+export function absenceGet(accountId: string): AbsenceState {
+  const byApp = accountId !== "pro";
+  return (
+    absences.get(accountId) ?? {
+      available: true,
+      reason: byApp ? "Le serveur imap.example.com ne propose pas de réponse d'absence (ManageSieve)." : "",
+      absence: NO_ABSENCE,
+      active: false,
+      otherActive: "",
+      responder: byApp ? "app" : "sieve",
+      replied: byApp ? [{ email: "marie@example.com", name: "Marie Durand", at: 1_764_000_000 }] : [],
+    }
+  );
+}
+
+export function absenceSet(accountId: string, absence: Absence, mode: AbsenceMode): AbsenceState {
+  void mode;
+  if (absence.enabled && !absence.message.trim()) throw new MockError("Écrivez le message envoyé en réponse.");
+  const before = absenceGet(accountId);
+  const state: AbsenceState = { ...before, absence: { ...absence, previous: "" }, active: absence.enabled, otherActive: "" };
+  absences.set(accountId, state);
+  return state;
 }

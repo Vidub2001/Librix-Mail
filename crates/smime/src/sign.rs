@@ -7,7 +7,8 @@
 //! - [`Identity::new`] retrouve le certificat de la clé (celui dont la clé publique vérifie
 //!   une signature faite avec elle) et range la chaîne, le signataire d'abord ;
 //! - [`Identity::sign_detached`] écrit la signature CMS détachée (RFC 5652, RFC 8551 §3.5.3)
-//!   d'un contenu : attributs signés `contentType`, `signingTime` et `messageDigest`,
+//!   d'un contenu : attributs signés `contentType`, `signingTime`, `messageDigest` et
+//!   `SMIMECapabilities` (lot GC),
 //!   certificats joints, puis relue par [`crate::check`] avant d'être rendue.
 //!
 //! Clés prises : RSA de 2048 à 8192 bits (PKCS #1 v1.5, SHA-256), ECDSA P-256 (SHA-256) et
@@ -290,6 +291,9 @@ impl Identity {
             attribute(CONTENT_TYPE, Any::encode_from(&DATA).ok()?)?,
             attribute(SIGNING_TIME, Any::encode_from(&time).ok()?)?,
             attribute(MESSAGE_DIGEST, Any::encode_from(&OctetString::new(hash.digest(content)).ok()?).ok()?)?,
+            // Chiffrements que Librix Mail sait lire (RFC 8551 §2.5.2, lot GC) : un correspondant
+            // peut ainsi lui répondre en AES-GCM.
+            attribute(crate::capabilities::SMIME_CAPABILITIES, Any::from_der(&crate::capabilities::ours()).ok()?)?,
         ])
         .ok()?;
         // Ce qui est signé : les attributs en DER, sous leur étiquette SET OF (RFC 5652 §5.4).

@@ -1,6 +1,7 @@
 // Contacts : liste à gauche (recherche, regroupée par initiale), fiche à droite.
-import { Avatar, Button, Field, Input, SearchBox, Select, Spinner, Textarea } from "@fluentui/react-components";
-import { Add20Regular, Delete20Regular, Mail20Regular, PersonAdd20Regular, Save20Regular } from "@fluentui/react-icons";
+import { Avatar, Button, Field, Input, SearchBox, Select, Textarea } from "@fluentui/react-components";
+import { LibrixSpinner } from "./LibrixSpinner";
+import { Add20Regular, Delete20Regular, Mail20Regular, People20Regular, PeopleAdd20Regular, PersonAdd20Regular, Save20Regular } from "@fluentui/react-icons";
 import { useEffect, useMemo, useState } from "react";
 import { api } from "../api";
 import { locale, t } from "../i18n";
@@ -8,10 +9,11 @@ import type { Account, Contact, PimCollection } from "../types";
 import { contactName, useGeneral } from "../general";
 import { ConfirmDialog } from "./Dialogs";
 import { PimTransfer } from "./PimTransfer";
+import { ContactGroupForm } from "./ContactGroupForm";
 
 interface Props {
   accounts: Account[];
-  /** Écrire à ce contact (nouveau message). */
+  /** Écrire à ce contact (nouveau message) ; pour un groupe, ses adresses séparées par des points-virgules. */
   onWrite: (email: string, name: string) => void;
   notify: (title: string, body?: string, intent?: "success" | "error" | "info") => void;
   /** Incrémenté après une synchronisation : la liste est relue. */
@@ -32,6 +34,9 @@ const empty = (): Contact => ({
   organization: "",
   note: "",
 });
+
+/** Groupe neuf (lot GR) : un nom et des membres. */
+const emptyGroup = (): Contact => ({ ...empty(), emails: [], phones: [], group: true, members: [] });
 
 /** Prénom et nom de la fiche ; à défaut, déduits du nom affiché (dernier mot = nom). */
 function nameParts(c: Contact): { givenName: string; familyName: string } {
@@ -155,17 +160,42 @@ export function ContactsView({ accounts, onWrite, notify, version }: Props) {
     setBook(c.source === "local" ? "local:contacts" : (where ?? books.find((b) => b.account === c.source))?.url ?? "local:contacts");
   };
 
-  const create = () => {
+  const create = (group = false) => {
     setSelected(null);
     setOpened({ givenName: "", familyName: "", derived: false });
-    setDraft(empty());
+    setDraft(group ? emptyGroup() : empty());
     // Carnet du compte affiché, sinon le premier carnet synchronisé.
     const preferred = current !== "all" ? books.find((b) => b.account === current) : undefined;
     setBook((preferred ?? books.find((b) => b.account !== "local"))?.url ?? "local:contacts");
   };
 
+  /** Groupe (lot GR) : un nom et des membres ; gardé ici si le carnet n'a pas de groupes. */
+  const saveGroup = async (group: Contact) => {
+    const name = group.name.trim();
+    if (!name) return notify(t("Groupe sans nom"), t("Donnez un nom au groupe."), "info");
+    setBusy(true);
+    try {
+      const saved = await api.saveContact({ ...group, name, emails: [], phones: [], givenName: "", familyName: "" }, book);
+      await reload();
+      setSelected(saved.id);
+      show(saved);
+      const wanted = books.find((b) => b.url === book)?.account;
+      if (saved.source === "local" && wanted && wanted !== "local") {
+        setBook("local:contacts");
+        notify(t("Groupe gardé sur cet ordinateur"), t("Ce carnet ne garde pas de groupes : « {name} » reste sur cet ordinateur, ses membres restent dans leur carnet.", { name }), "info");
+      } else {
+        notify(t("Groupe enregistré"), name);
+      }
+    } catch (e) {
+      notify(t("Groupe non enregistré"), String(e), "error");
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const save = async () => {
     if (!draft) return;
+    if (draft.group) return saveGroup(draft);
     const givenName = (draft.givenName ?? "").trim();
     const familyName = (draft.familyName ?? "").trim();
     const unchanged = sameNames;
@@ -203,7 +233,7 @@ export function ContactsView({ accounts, onWrite, notify, version }: Props) {
       await reload();
       setDraft(null);
       setSelected(null);
-      notify(t("Contact supprimé"), draft.name);
+      notify(draft.group ? t("Groupe supprimé") : t("Contact supprimé"), draft.name);
     } catch (e) {
       notify(t("Suppression impossible"), String(e), "error");
     } finally {
@@ -228,8 +258,11 @@ export function ContactsView({ accounts, onWrite, notify, version }: Props) {
     <div className="pim-view contacts-view">
       <section className="pane contacts-list">
         <div className="pim-toolbar">
-          <Button appearance="primary" icon={<PersonAdd20Regular />} onClick={create}>
+          <Button appearance="primary" icon={<PersonAdd20Regular />} onClick={() => create()}>
             {t("Nouveau contact")}
+          </Button>
+          <Button icon={<PeopleAdd20Regular />} onClick={() => create(true)}>
+            {t("Nouveau groupe")}
           </Button>
           <PimTransfer
             kind="contacts"
@@ -241,14 +274,14 @@ export function ContactsView({ accounts, onWrite, notify, version }: Props) {
         </div>
         <SearchBox className="pim-search" placeholder={t("Rechercher un contact")} value={query} onChange={(_, d) => setQuery(d.value)} />
         <div className="contacts-scroll">
-          {list === null && <Spinner size="small" className="list-loading" />}
+          {list === null && <LibrixSpinner size={28} className="list-loading" />}
           {list !== null && shown.length === 0 && <div className="list-empty">{query ? t("Aucun résultat.") : t("Aucun contact.")}</div>}
           {groups.map(([letter, items]) => (
             <div key={letter}>
               <div className="group-label">{letter}</div>
               {items.map((c) => (
                 <button key={c.id} type="button" className={c.id === selected ? "contact-row selected" : "contact-row"} onClick={() => open(c)}>
-                  <Avatar name={display(c)} size={32} color="colorful" />
+                  {c.group ? <Avatar icon={<People20Regular />} aria-label={c.name} size={32} color="brand" /> : <Avatar name={display(c)} size={32} color="colorful" />}
                   <span className="contact-text">
                     <span className="contact-name">
                       {current === "all" && sources.length > 1 && (
@@ -256,7 +289,13 @@ export function ContactsView({ accounts, onWrite, notify, version }: Props) {
                       )}
                       {display(c)}
                     </span>
-                    <span className="muted">{c.emails[0] ?? c.organization}</span>
+                    <span className="muted">
+                      {c.group
+                        ? (c.members?.length ?? 0) > 1
+                          ? t("Groupe, {n} membres", { n: c.members?.length ?? 0 })
+                          : t("Groupe, {n} membre", { n: c.members?.length ?? 0 })
+                        : (c.emails[0] ?? c.organization)}
+                    </span>
                   </span>
                 </button>
               ))}
@@ -301,6 +340,21 @@ export function ContactsView({ accounts, onWrite, notify, version }: Props) {
             <p>{t("Sélectionnez un contact")}</p>
             <p className="muted">{t("ou créez-en un nouveau")}</p>
           </div>
+        ) : draft.group ? (
+          <ContactGroupForm
+            draft={draft}
+            onChange={setDraft}
+            all={list ?? []}
+            books={books}
+            book={book}
+            onBook={setBook}
+            bookLabel={bookLabel}
+            display={display}
+            busy={busy}
+            onSave={() => void save()}
+            onDelete={() => (draft.id ? setConfirmDelete(true) : void remove())}
+            onWrite={(addresses) => onWrite(addresses, "")}
+          />
         ) : (
           <div className="contact-form">
             <div className="contact-head">
@@ -312,7 +366,7 @@ export function ContactsView({ accounts, onWrite, notify, version }: Props) {
                     {t("Écrire")}
                   </Button>
                 )}
-                <Button appearance="primary" icon={busy ? <Spinner size="tiny" /> : <Save20Regular />} disabled={busy} onClick={save}>
+                <Button appearance="primary" icon={busy ? <LibrixSpinner size={20} /> : <Save20Regular />} disabled={busy} onClick={save}>
                   {t("Enregistrer")}
                 </Button>
                 <Button icon={<Delete20Regular />} disabled={busy} onClick={() => (draft.id ? setConfirmDelete(true) : remove())}>
@@ -369,8 +423,12 @@ export function ContactsView({ accounts, onWrite, notify, version }: Props) {
       </section>
       {confirmDelete && draft && (
         <ConfirmDialog
-          title={t("Supprimer le contact")}
-          message={t("La fiche de « {name} » sera supprimée.", { name: draftLabel || draft.emails[0] || t("(sans titre)") })}
+          title={draft.group ? t("Supprimer le groupe") : t("Supprimer le contact")}
+          message={
+            draft.group
+              ? t("Le groupe « {name} » sera supprimé. Ses membres restent dans le carnet.", { name: draft.name || t("(sans titre)") })
+              : t("La fiche de « {name} » sera supprimée.", { name: draftLabel || draft.emails[0] || t("(sans titre)") })
+          }
           confirm={t("Supprimer")}
           onConfirm={remove}
           onClose={() => setConfirmDelete(false)}

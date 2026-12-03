@@ -302,6 +302,40 @@ pub(crate) async fn dismiss_receipt(state: State<'_, AppState>, id: MessageId) -
     .await
 }
 
+/// Désabonne de la liste qui a envoyé le message `id` (lot DS), de la façon
+/// qu'il propose : en un clic, par courrier depuis son compte, ou en ouvrant la
+/// page dans le navigateur (ces deux-là confirmées dans l'interface). Le
+/// message est ensuite marqué ; un échec du mot-clé est seulement noté.
+#[tauri::command]
+pub(crate) async fn unsubscribe(state: State<'_, AppState>, id: MessageId) -> CmdResult<()> {
+    use crate::unsubscribe::Way;
+    let (router, cache) = (router(&state), cache(&state));
+    blocking(move || {
+        let (message, _) = receipt_message(&router, &cache, id)?;
+        if mail_core::keywords::contains(&message.summary.flags.keywords, crate::unsubscribe::KEYWORD) {
+            return Ok(());
+        }
+        let role = router.folder(&message.summary.folder_id).map(|f| f.role);
+        if matches!(role, Some(FolderRole::Junk | FolderRole::Trash | FolderRole::Sent | FolderRole::Drafts)) {
+            return Err(tr!("Pas de désabonnement pour un message de ce dossier.").into());
+        }
+        let way = Way::parse(&message.unsubscribe).ok_or_else(|| tr!("Ce message ne propose pas de désabonnement.").to_string())?;
+        match way {
+            Way::OneClick => crate::unsubscribe::one_click(&message.unsubscribe_to)?,
+            Way::Mail => {
+                let draft = crate::unsubscribe::mail_draft(&message.unsubscribe_to)?;
+                router.send(&message.summary.account_id, &draft, None, &[], None).map_err(|e| e.to_string())?;
+            }
+            Way::Link => crate::oauth::open_browser(&message.unsubscribe_to)?,
+        }
+        if let Err(e) = router.set_flag(&[id], crate::unsubscribe::KEYWORD, true) {
+            crate::diag::report(&e);
+        }
+        Ok(())
+    })
+    .await
+}
+
 /// Le message `id` et l'adresse de son compte.
 fn receipt_message(router: &Router, cache: &Arc<Mutex<Cache>>, id: MessageId) -> Result<(mail_core::Message, String), String> {
     let cached = lock_cache(cache).message(id)?;
@@ -1302,6 +1336,134 @@ pub(crate) async fn open_attachment(state: State<'_, AppState>, id: MessageId, i
     .await
 }
 
+/// Réponse automatique d'absence du compte (lot AB), lue sur son serveur
+/// (Sieve). Si le serveur n'en propose pas, Librix Mail répond lui-même (lot
+/// AC) : l'état le dit, avec la raison. Un serveur qui répond lui-même
+/// retire l'absence de Librix Mail : jamais deux réponses.
+#[tauri::command]
+pub(crate) async fn absence_get(state: State<'_, AppState>, account_id: String) -> CmdResult<crate::sieve::AbsenceState> {
+    let config = router(&state).config(&account_id).ok_or_else(|| tr!("compte {account} introuvable", account = account_id))?;
+    let cache = cache(&state);
+    blocking(move || {
+        let server = server_absence(&config)?;
+        if server.available {
+            crate::auto_reply::retire(&cache, &account_id)?;
+            Ok(server)
+        } else {
+            crate::auto_reply::state(&cache, &account_id, server.reason)
+        }
+    })
+    .await
+}
+
+/// Met en route, modifie ou arrête l'absence du compte (lot AB). `mode` dit
+/// que faire d'un autre script actif : rien sans accord (`ask`), prendre sa
+/// place (`take-over`), ou déposer le script sans l'activer (`store-only`).
+/// Serveur sans répondeur : l'absence est gardée ici, et Librix Mail répond
+/// lui-même (lot AC).
+#[tauri::command]
+pub(crate) async fn absence_set(
+    state: State<'_, AppState>,
+    account_id: String,
+    absence: crate::sieve::Absence,
+    mode: crate::sieve::Mode,
+) -> CmdResult<crate::sieve::AbsenceState> {
+    let config = router(&state).config(&account_id).ok_or_else(|| tr!("compte {account} introuvable", account = account_id))?;
+    let cache = cache(&state);
+    blocking(move || {
+        // Réponse aux seuls contacts : les adresses du carnet, groupes exclus.
+        let contacts: Vec<String> = if absence.contacts_only {
+            crate::pim::contacts(&cache)?.into_iter().filter(|c| !c.group).flat_map(|c| c.emails).collect()
+        } else {
+            Vec::new()
+        };
+        let written = if crate::pim::is_o365(&config) {
+            crate::o365_absence::set(crate::pim::google_user(&config), absence.clone())
+        } else {
+            crate::sieve::set(&config, absence.clone(), mode, &contacts)
+        };
+        match written {
+            Ok(server) => {
+                crate::auto_reply::retire(&cache, &account_id)?;
+                Ok(server)
+            }
+            Err(crate::sieve::Problem::Unavailable(reason)) => {
+                crate::auto_reply::save(&cache, &account_id, absence, unix_now())?;
+                crate::auto_reply::state(&cache, &account_id, reason)
+            }
+            Err(crate::sieve::Problem::Failed(e)) => Err(e),
+        }
+    })
+    .await
+}
+
+/// Absence réglée sur le serveur du compte : par l'API d'Outlook.com (lot
+/// AB2), sinon par Sieve (lot AB). Indisponible, avec la raison, si le
+/// serveur n'en propose pas ou si l'autorisation manque.
+fn server_absence(config: &AccountConfig) -> CmdResult<crate::sieve::AbsenceState> {
+    if !crate::pim::is_o365(config) {
+        return crate::sieve::get(config);
+    }
+    match crate::o365_absence::get(crate::pim::google_user(config)) {
+        Ok(state) => Ok(state),
+        Err(crate::sieve::Problem::Unavailable(reason)) => Ok(crate::sieve::AbsenceState { reason, ..Default::default() }),
+        Err(crate::sieve::Problem::Failed(e)) => Err(e),
+    }
+}
+
+/// Répond aux nouveaux messages `ids` des boîtes de réception pour les
+/// comptes dont l'absence est répondue par Librix Mail (lot AC) ; rend le
+/// nombre de réponses parties. Appelé après les règles de classement.
+#[tauri::command]
+pub(crate) async fn absence_answer(state: State<'_, AppState>, ids: Vec<MessageId>) -> CmdResult<u32> {
+    let (router, cache) = (router(&state), cache(&state));
+    blocking(move || Ok(crate::auto_reply::answer(&router, &cache, &ids, unix_now()))).await
+}
+
+/// Relances en cours (lot RL) ; celles qui ont reçu une réponse sont retirées.
+#[tauri::command]
+pub(crate) async fn follow_ups(state: State<'_, AppState>) -> CmdResult<Vec<crate::follow_up::FollowUp>> {
+    let router = router(&state);
+    blocking(move || router.follow_ups()).await
+}
+
+/// « Me prévenir si pas de réponse » sur des messages envoyés (lot RL) :
+/// échéance en secondes Unix, ou `None` pour ne plus les suivre.
+#[tauri::command]
+pub(crate) async fn follow_up_set(state: State<'_, AppState>, ids: Vec<MessageId>, due: Option<i64>) -> CmdResult<()> {
+    let router = router(&state);
+    blocking(move || router.set_follow_up(&ids, due)).await
+}
+
+/// Ne suit plus un message envoyé (lot RL), même sans sa copie en cache.
+#[tauri::command]
+pub(crate) async fn follow_up_cancel(state: State<'_, AppState>, account_id: String, message_id: String) -> CmdResult<()> {
+    let router = router(&state);
+    blocking(move || router.cancel_follow_up(&account_id, &message_id)).await
+}
+
+/// Octets d'une pièce jointe pour la fenêtre d'aperçu (lot AP) : seulement
+/// ceux de la pièce jointe que la fenêtre `preview-<id>-<index>` a été
+/// ouverte pour montrer, et seulement une image ou un PDF reconnus.
+#[tauri::command]
+pub(crate) async fn preview_attachment(
+    state: State<'_, AppState>,
+    caller: tauri::WebviewWindow,
+    id: MessageId,
+    index: u32,
+) -> CmdResult<tauri::ipc::Response> {
+    if caller.label() != crate::windows::preview_label(id, index) {
+        return Err(tr!("Aperçu refusé.").into());
+    }
+    let router = router(&state);
+    blocking(move || {
+        let a = router.attachment(id, index).map_err(|e| e.to_string())?;
+        attachments::check_preview(&attachments::safe_file_name(&a.name), &a.data)?;
+        Ok(tauri::ipc::Response::new(a.data))
+    })
+    .await
+}
+
 /// Enregistre la pièce jointe dans le dossier Téléchargements ; renvoie le chemin choisi.
 #[tauri::command]
 pub(crate) async fn save_attachment(state: State<'_, AppState>, id: MessageId, index: u32) -> CmdResult<String> {
@@ -1879,6 +2041,13 @@ pub(crate) async fn smime_missing(addresses: Vec<String>) -> CmdResult<crate::sm
 #[tauri::command]
 pub(crate) async fn smime_correspondents() -> CmdResult<Vec<crate::smime::CorrespondentInfo>> {
     blocking(|| Ok(crate::smime::correspondents())).await
+}
+
+/// Règle le chiffrement des messages à un correspondant (lot GC) :
+/// automatique, AES-GCM ou AES-CBC.
+#[tauri::command]
+pub(crate) async fn smime_set_cipher(address: String, cipher: crate::smime::CipherChoice) -> CmdResult<()> {
+    blocking(move || crate::smime::set_cipher(&address, cipher)).await
 }
 
 /// Oublie le certificat d'un correspondant.

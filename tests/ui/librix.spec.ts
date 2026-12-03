@@ -213,7 +213,7 @@ test("E6 : déplacer un message vers un dossier d'un autre nom", async ({ page }
   await page.getByTitle("Déplacer vers").click();
   await page.getByRole("menuitem", { name: "Clients", exact: true }).click();
   // Titre de la notification (le texte est aussi lu par la zone annoncée aux lecteurs d'écran).
-  await expect(page.getByText("1 élément déplacé vers « Clients » (OVH pro)", { exact: true })).toBeVisible();
+  await expect(page.locator(".fui-ToastTitle").getByText("1 élément déplacé vers « Clients » (OVH pro)", { exact: true })).toBeVisible();
   // Plus dans la boîte de réception unifiée.
   await expect(list.getByText("Pièces manquantes pour la clôture")).toHaveCount(0);
 });
@@ -254,6 +254,125 @@ test("PT : me le rappeler plus tard, rangé dans « Plus tard » avec son heure 
   await expect(list.getByRole("option").filter({ hasText: "Repas de dimanche" })).toContainText(/Revient/);
 });
 
+test("RL : relance d'un message envoyé, rangé dans « À relancer », puis plus suivi", async ({ page }) => {
+  const list = page.getByRole("listbox", { name: "Messages" });
+  const tree = page.getByRole("tree");
+  await tree.getByText("Éléments envoyés", { exact: true }).first().click();
+  await list.getByText("Compte rendu de la réunion").click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Me prévenir si pas de réponse" }).hover();
+  await page.getByRole("menuitem", { name: "Dans 3 jours" }).click();
+  await expect(page.locator(".fui-ToastTitle").getByText("Relance prévue")).toBeVisible();
+  await tree.getByText("À relancer", { exact: true }).click();
+  const pane = page.getByRole("region", { name: "À relancer" });
+  await expect(pane.getByText("En attente de réponse")).toBeVisible();
+  await expect(pane.getByText("Compte rendu de la réunion")).toBeVisible();
+  await pane.getByRole("button", { name: "Ne plus suivre" }).click();
+  await expect(tree.getByText("À relancer", { exact: true })).toHaveCount(0);
+});
+
+test("RL : relance demandée à la rédaction, suivie après l'envoi", async ({ context, page }) => {
+  const compose = await newMail(context, page);
+  await write(compose, "marie.dupont@example.com", "Proposition de date", "Qu'en pensez-vous ?");
+  const relance = compose.getByRole("button", { name: "Relance", exact: true });
+  await relance.click();
+  await compose.getByRole("menuitem", { name: /Dans une semaine/ }).click();
+  await expect(relance).toHaveAttribute("aria-pressed", "true");
+  await send(compose);
+  await page.getByRole("tree").getByText("À relancer", { exact: true }).click();
+  await expect(page.getByRole("region", { name: "À relancer" }).getByText("Proposition de date")).toBeVisible();
+});
+
+test("DR : recherche enregistrée, rouverte depuis le volet des dossiers, renommée puis supprimée", async ({ page }) => {
+  const list = page.getByRole("listbox", { name: "Messages" });
+  const tree = page.getByRole("tree");
+  const input = page.locator(".list-search input");
+  await input.fill("facture");
+  await input.press("Enter");
+  await expect(page.getByText("Résultats pour « facture »")).toBeVisible();
+  await page.getByRole("button", { name: "Enregistrer cette recherche" }).click();
+  const dialog = page.getByRole("dialog", { name: "Enregistrer cette recherche" });
+  // Nom distinct du dossier « Factures » du compte de démonstration.
+  await dialog.getByLabel("Nom").fill("Mes factures");
+  await dialog.getByRole("button", { name: "Enregistrer", exact: true }).click();
+  await expect(page.locator(".fui-ToastTitle").getByText("Recherche enregistrée")).toBeVisible();
+  // Retour à la boîte de réception, puis la recherche rouverte depuis le volet.
+  await tree.getByText("Boîte de réception", { exact: true }).first().click();
+  await expect(page.getByText("Résultats pour « facture »")).toHaveCount(0);
+  await tree.getByText("Mes factures", { exact: true }).click();
+  await expect(page.locator(".search-header")).toContainText("Mes factures");
+  await expect(list.getByText("Votre facture internet d'octobre")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Enregistrer cette recherche" })).toHaveCount(0);
+  // Renommer, puis supprimer, au clic droit.
+  await tree.getByText("Mes factures", { exact: true }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Renommer…" }).click();
+  await page.getByRole("dialog").getByRole("textbox").fill("Factures reçues");
+  await page.getByRole("dialog").getByRole("button", { name: "Renommer", exact: true }).click();
+  await expect(tree.getByText("Factures reçues", { exact: true })).toBeVisible();
+  await tree.getByText("Factures reçues", { exact: true }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Supprimer la recherche" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Supprimer", exact: true }).click();
+  await expect(tree.getByText("Factures reçues", { exact: true })).toHaveCount(0);
+  await expect(page.locator(".search-header")).toHaveCount(0);
+});
+
+test("GR : un groupe tapé dans « À » se remplace par les adresses de ses membres", async ({ context, page }) => {
+  const compose = await newMail(context, page);
+  const to = compose.getByPlaceholder("Nom ou adresse");
+  await to.fill("équipe");
+  await compose.getByRole("option", { name: /Équipe projet/ }).click();
+  await expect(to).toHaveValue("s.bernard@client-a.example.com; julien.petit@client-b.example.com; pmo@client-a.example.com; ");
+});
+
+test("GR : groupe créé dans Contacts, membres ajoutés puis retiré", async ({ page }) => {
+  await page.getByRole("button", { name: "Contacts" }).click();
+  await page.getByRole("button", { name: "Nouveau groupe" }).click();
+  await page.getByLabel("Nom du groupe").fill("Voisins");
+  const add = page.getByRole("textbox", { name: "Ajouter un membre" });
+  await add.fill("marie");
+  await page.getByRole("option", { name: /Marie Dupont/ }).click();
+  // Une adresse sans fiche s'ajoute telle quelle.
+  await add.fill("voisin@example.org");
+  await add.press("Enter");
+  await expect(page.getByText("Membres (2)")).toBeVisible();
+  await page.getByRole("button", { name: "Enregistrer", exact: true }).click();
+  await expect(page.locator(".fui-ToastTitle").getByText("Groupe enregistré")).toBeVisible();
+  await expect(page.getByText("Groupe, 2 membres").filter({ visible: true })).toBeVisible();
+  await page.getByRole("button", { name: "Retirer voisin@example.org du groupe" }).click();
+  await expect(page.getByText("Membres (1)")).toBeVisible();
+});
+
+test("AB : absence écrite sur le serveur qui l'offre, puis signalée dans la barre d'état", async ({ page }) => {
+  await page.getByRole("button", { name: "Comptes et paramètres" }).click();
+  const settings = page.getByRole("dialog", { name: "Paramètres" });
+  await settings.getByRole("button", { name: "Absence", exact: true }).click();
+  await settings.getByLabel("Compte", { exact: true }).selectOption({ label: "OVH pro" });
+  await expect(settings.getByText(/Librix Mail répond donc lui-même/)).toHaveCount(0);
+  await settings.getByLabel("Répondre automatiquement aux messages reçus").check();
+  await settings.getByRole("textbox", { name: "Message", exact: true }).fill("Je suis absent jusqu'au 5 janvier.");
+  await settings.getByRole("button", { name: "Enregistrer sur le serveur" }).click();
+  await expect(settings.getByText("Absence enregistrée sur le serveur.")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".statusbar").getByText("Absence active")).toBeVisible();
+});
+
+test("AC : serveur sans répondeur, Librix Mail répond lui-même une fois par expéditeur", async ({ page }) => {
+  await page.getByRole("button", { name: "Comptes et paramètres" }).click();
+  const settings = page.getByRole("dialog", { name: "Paramètres" });
+  await settings.getByRole("button", { name: "Absence", exact: true }).click();
+  // Compte sans service : la raison, et l'avertissement « tant qu'il est ouvert ».
+  await expect(settings.getByText(/ne propose pas de réponse d'absence/)).toBeVisible();
+  await expect(settings.getByText(/Librix Mail répond donc lui-même/)).toBeVisible();
+  await expect(settings.getByText(/Une seule réponse par expéditeur pendant toute l'absence/)).toBeVisible();
+  await expect(settings.getByText("Tous les expéditeurs")).toHaveCount(0);
+  await expect(settings.getByText("Marie Durand <marie@example.com>")).toBeVisible();
+  await settings.getByLabel("Répondre automatiquement aux messages reçus").check();
+  await settings.getByRole("textbox", { name: "Message", exact: true }).fill("Je suis absent jusqu'au 5 janvier.");
+  await settings.getByRole("button", { name: "Enregistrer", exact: true }).click();
+  await expect(settings.getByText("Absence enregistrée : Librix Mail répondra tant qu'il reste ouvert.")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(page.locator(".statusbar").getByText("Absence active")).toBeVisible();
+});
+
 test("AR : demande d'accusé de lecture, envoyé une fois, puis plus de question", async ({ page }) => {
   const list = page.getByRole("listbox", { name: "Messages" });
   await list.getByText("Pièces manquantes pour la clôture").click();
@@ -267,6 +386,52 @@ test("AR : demande d'accusé de lecture, envoyé une fois, puis plus de question
   await list.getByText("Pièces manquantes pour la clôture").click();
   await expect(page.locator(".reading-subject")).toHaveText("Pièces manquantes pour la clôture");
   await expect(bar).toHaveCount(0);
+});
+
+test("DS : se désabonner d'une liste par courrier, après confirmation, puis plus de bandeau", async ({ page }) => {
+  const list = page.getByRole("listbox", { name: "Messages" });
+  await list.getByText(/Organisation de la kermesse/).click();
+  const bar = page.getByText("Ce message vient d'une liste de diffusion qui permet de se désabonner.");
+  await expect(bar).toBeVisible();
+  await page.getByRole("button", { name: "Se désabonner" }).click();
+  await expect(page.getByText("Un message de désabonnement va partir vers sortir@ape.example.org, depuis ce compte.")).toBeVisible();
+  await page.getByRole("button", { name: "Envoyer", exact: true }).click();
+  await expect(page.locator(".fui-ToastTitle").getByText("Désabonnement demandé")).toBeVisible();
+  await expect(bar).toHaveCount(0);
+});
+
+test("AP : aperçu d'une image jointe dans sa propre fenêtre, puis taille réelle", async ({ context, page }) => {
+  const list = page.getByRole("listbox", { name: "Messages" });
+  await list.getByText(/Réunion de lancement du projet de refonte/).click();
+  // L'application du système reste proposée à côté de l'aperçu.
+  await expect(page.getByRole("button", { name: "Ouvrir plan-de-salle.png avec l'application par défaut" })).toBeVisible();
+  const [preview] = await Promise.all([context.waitForEvent("page"), page.getByTitle("Aperçu de plan-de-salle.png").click()]);
+  const image = preview.getByRole("img", { name: "Image jointe" });
+  await expect(image).toBeVisible();
+  await expect.poll(() => image.evaluate((img: HTMLImageElement) => img.naturalWidth)).toBe(48);
+  await expect(image).toHaveAttribute("src", /^blob:/);
+  const actual = preview.getByRole("button", { name: "Taille réelle" });
+  await actual.click();
+  await expect(actual).toHaveAttribute("aria-pressed", "true");
+});
+
+test("AP : aperçu d'un PDF joint avec pdf.js, sans aucune requête hors de l'application", async ({ context, page }) => {
+  const outside: string[] = [];
+  context.on("request", (r) => {
+    const url = r.url();
+    if (!url.startsWith("http://localhost:1430/") && !url.startsWith("blob:") && !url.startsWith("data:")) outside.push(url);
+  });
+  const list = page.getByRole("listbox", { name: "Messages" });
+  await list.getByRole("option").filter({ hasText: "Devis pour l'audit d'architecture" }).first().click();
+  const [preview] = await Promise.all([context.waitForEvent("page"), page.getByTitle("Aperçu de cahier-des-charges.pdf").click()]);
+  await expect(preview.getByText("Page 1 sur 1")).toBeVisible();
+  await expect(preview.locator(".pdfViewer .page canvas")).toBeVisible();
+  await expect(preview.locator(".textLayer")).toContainText("Cahier des charges");
+  const zoom = preview.locator(".preview-zoom");
+  const before = await zoom.textContent();
+  await preview.getByRole("button", { name: "Zoom avant" }).click();
+  await expect(zoom).not.toHaveText(before ?? "");
+  expect(outside).toEqual([]);
 });
 
 test("AR : demander un accusé de lecture depuis la rédaction", async ({ context, page }) => {
@@ -380,7 +545,7 @@ test("Q : clic droit › Déplacer, recherche parmi les dossiers puis dossier r�
   // « Client A » ne contient pas « lients » : un seul dossier reste.
   await expect(folders.getByRole("option")).toHaveCount(1);
   await page.keyboard.press("Enter");
-  await expect(page.getByText("1 élément déplacé vers « Clients » (OVH pro)", { exact: true })).toBeVisible();
+  await expect(page.locator(".fui-ToastTitle").getByText("1 élément déplacé vers « Clients » (OVH pro)", { exact: true })).toBeVisible();
   await expect(list.getByText("Pièces manquantes pour la clôture")).toHaveCount(0);
   // Au clic droit suivant, « Clients » est dans les récents.
   await list.getByText("Repas de dimanche").click({ button: "right" });
@@ -869,7 +1034,7 @@ test("Restaurer : un message supprimé revient dans son dossier d'origine", asyn
   await page.getByRole("treeitem").filter({ hasText: "Éléments supprimés" }).first().click();
   await list.getByText("Repas de dimanche").click();
   await page.getByRole("toolbar", { name: "Actions sur la sélection" }).getByRole("button", { name: "Restaurer" }).click();
-  await expect(page.getByText("1 élément restauré", { exact: true })).toBeVisible();
+  await expect(page.locator(".fui-ToastTitle").getByText("1 élément restauré", { exact: true })).toBeVisible();
   await expect(list.getByText("Repas de dimanche")).toHaveCount(0);
   await page.getByRole("treeitem").filter({ hasText: "Boîte de réception" }).first().click();
   await expect(list.getByText("Repas de dimanche")).toBeVisible();

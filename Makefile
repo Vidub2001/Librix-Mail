@@ -15,6 +15,9 @@
 #   make ci               make audit pour l'intégration continue (Jenkinsfile, lot G5) :
 #                         tests de l'interface obligatoires
 #   make audit-tools      vérifie que les outils sont installés
+#   make fusion LOT=lot-xx [MESSAGE="Fusion du lot XX (résumé)"]
+#                         fusionne un lot dans main, puis supprime sa branche
+#                         sur Gitea et en local (dépôt de travail seulement)
 #
 # Les rapports sont écrits dans target/audit/ (ignoré par git).
 
@@ -29,19 +32,19 @@ CLIPPY_JSON := $(OUT)/clippy.json
 # le « nouveau code » y est compté depuis la version précédente.
 VERSION := $(shell sed -n 's/^version = "\(.*\)"/\1/p' src-tauri/Cargo.toml | head -n 1)
 
-.PHONY: audit ci ispdb ispdb-age front-test front-coverage ui-test ui-test-if-ready audit-baseline audit-tools flatpak flatpak-sources flatpak-lint snap deny npm-audit semgrep semgrep-test \
-        fmt clippy clippy-strict panic-unwind fuzz-lock test corpus corpus-test sonar fuzz hooks help
+.PHONY: audit ci ispdb ispdb-age front-test typecheck front-coverage ui-test ui-test-if-ready audit-baseline audit-tools flatpak flatpak-sources flatpak-lint snap deny npm-audit semgrep semgrep-test \
+        fmt clippy clippy-strict panic-unwind fuzz-lock test corpus corpus-test sonar fuzz hooks help fusion
 
 help:
-	@sed -n '2,20p' Makefile
+	@sed -n '2,23p' Makefile
 
-audit: audit-tools deny npm-audit ispdb-age semgrep fmt clippy panic-unwind fuzz-lock test corpus front-test ui-test-if-ready
+audit: audit-tools deny npm-audit ispdb-age semgrep fmt clippy panic-unwind fuzz-lock test corpus typecheck front-test ui-test-if-ready
 	@echo
 	@echo "✔ make audit : vert (findings connus acceptés temporairement, voir security/)"
 
 # Intégration continue (lot G5) : les mêmes contrôles, mais un Chromium absent
 # fait échouer le build au lieu de sauter les tests de l'interface.
-ci: audit-tools deny npm-audit ispdb-age semgrep fmt clippy panic-unwind fuzz-lock test corpus front-test ui-test
+ci: audit-tools deny npm-audit ispdb-age semgrep fmt clippy panic-unwind fuzz-lock test corpus typecheck front-test ui-test
 	@echo
 	@echo "✔ make ci : vert"
 
@@ -145,6 +148,11 @@ corpus:
 	@$(PYTHON) scripts/audit/corpus_check.py tests/corpus
 	cargo test -p librixmail --test corpus --quiet
 
+# Types TypeScript (comme `npm run build`) : sans ce contrôle, une option
+# disparue d'une bibliothèque n'apparaissait qu'au build de Jenkins (lot AP).
+typecheck:
+	npx tsc --noEmit
+
 # Tests du frontend sans navigateur (Node 22.18 ou plus récent).
 front-test:
 	@npm test --silent
@@ -226,6 +234,13 @@ audit-baseline: | $(OUT)
 # URL et jeton viennent de l'environnement, jamais du dépôt. Le scanner les lit
 # directement dans SONAR_HOST_URL et SONAR_TOKEN (seuls les noms sont transmis
 # à Docker, pas les valeurs).
+# Fusion d'un lot (lot de rangement, 29 novembre 2026) : script de travail,
+# absent du dépôt public (scripts/publication-exclue.txt).
+fusion:
+	@test -n "$(LOT)" || { echo "Usage : make fusion LOT=lot-xx [MESSAGE=\"Fusion du lot XX (résumé)\"]"; exit 2; }
+	@test -x scripts/fusionner-lot.sh || { echo "make fusion : réservé au dépôt de travail (Gitea)"; exit 1; }
+	@scripts/fusionner-lot.sh "$(LOT)" $(if $(MESSAGE),"$(MESSAGE)")
+
 sonar: | $(OUT)
 	@test -n "$$SONAR_HOST_URL" || { echo "SONAR_HOST_URL non défini (ex. export SONAR_HOST_URL=http://sonarqube.exemple.lan:9000)"; exit 1; }
 	@test -n "$$SONAR_TOKEN"    || { echo "SONAR_TOKEN non défini (jeton à créer dans SonarQube › Mon compte › Sécurité)"; exit 1; }

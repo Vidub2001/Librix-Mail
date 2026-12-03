@@ -1,7 +1,7 @@
 // Champ de destinataires avec complétion : contacts, puis destinataires des
 // messages envoyés (lot J13), qu'on peut écarter de la liste.
 import { Input } from "@fluentui/react-components";
-import { Dismiss12Regular, Person16Regular, PersonMail16Regular } from "@fluentui/react-icons";
+import { Dismiss12Regular, People16Regular, Person16Regular, PersonMail16Regular } from "@fluentui/react-icons";
 import { forwardRef, useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import { mailboxEntry, splitAddressList } from "../compose";
@@ -28,6 +28,8 @@ export const AddressInput = forwardRef<HTMLInputElement, Props>(function Address
   const [items, setItems] = useState<Suggestion[]>([]);
   const [active, setActive] = useState(0);
   const [open, setOpen] = useState(false);
+  /** Membres d'un groupe sans adresse, signalés après son remplacement (lot GR). */
+  const [note, setNote] = useState("");
   const seq = useRef(0);
 
   useEffect(() => {
@@ -52,6 +54,22 @@ export const AddressInput = forwardRef<HTMLInputElement, Props>(function Address
 
   const pick = (s: Suggestion) => {
     const { head } = currentToken(p.value);
+    // Groupe (lot GR) : remplacé par les adresses de ses membres.
+    if (s.group) {
+      const list = (s.members ?? []).join("; ");
+      p.onChange(`${head}${head && list ? " " : ""}${list}${list ? "; " : ""}`);
+      const missing = s.missing ?? 0;
+      setNote(
+        missing === 0
+          ? ""
+          : missing > 1
+            ? t("« {group} » : {n} membres sans adresse n'ont pas été ajoutés.", { group: s.name, n: missing })
+            : t("« {group} » : un membre sans adresse n'a pas été ajouté.", { group: s.name }),
+      );
+      setItems([]);
+      setOpen(false);
+      return;
+    }
     // Nom entre guillemets s'il contient une virgule (« Dupont, Marie ») : sinon
     // la liste serait coupée à la virgule (relecture complète n° 12).
     const entry = mailboxEntry(s.name, s.email);
@@ -87,6 +105,7 @@ export const AddressInput = forwardRef<HTMLInputElement, Props>(function Address
         onChange={(_, d) => {
           p.onChange(d.value);
           setOpen(true);
+          setNote("");
         }}
         onBlur={() => window.setTimeout(() => setOpen(false), 150)}
         onKeyDown={(e) => {
@@ -113,7 +132,7 @@ export const AddressInput = forwardRef<HTMLInputElement, Props>(function Address
         <div className="address-suggestions" role="listbox">
           {items.map((s, i) => (
             <div
-              key={s.email}
+              key={s.group ? `group:${s.name}` : s.email}
               role="option"
               // Focus gardé dans le champ (le choix se fait au clavier depuis lui) :
               // l'option est focalisable par programme seulement.
@@ -123,9 +142,17 @@ export const AddressInput = forwardRef<HTMLInputElement, Props>(function Address
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => pick(s)}
             >
-              {s.contact ? <Person16Regular /> : <PersonMail16Regular />}
+              {s.group ? <People16Regular /> : s.contact ? <Person16Regular /> : <PersonMail16Regular />}
               <span>{s.name || s.email}</span>
-              {s.name && <span className="muted">{s.email}</span>}
+              {s.group ? (
+                <span className="muted">
+                  {(s.members?.length ?? 0) > 1
+                    ? t("Groupe, {n} adresses", { n: s.members?.length ?? 0 })
+                    : t("Groupe, {n} adresse", { n: s.members?.length ?? 0 })}
+                </span>
+              ) : (
+                s.name && <span className="muted">{s.email}</span>
+              )}
               {!s.contact && (
                 <button
                   type="button"
@@ -143,6 +170,11 @@ export const AddressInput = forwardRef<HTMLInputElement, Props>(function Address
               )}
             </div>
           ))}
+        </div>
+      )}
+      {note && (
+        <div className="muted small address-note" role="status">
+          {note}
         </div>
       )}
     </div>

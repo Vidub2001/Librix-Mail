@@ -212,6 +212,36 @@ CREATE TABLE IF NOT EXISTS receipts_done (
     PRIMARY KEY (account, message_id)
 );
 
+-- Relances (lot RL) : messages envoyés dont une réponse est attendue, par
+-- compte et `Message-ID` (sans chevrons) ; `due` et `sent_at` en secondes ;
+-- `recipients` séparés par un saut de ligne. Gardés que la copie « Éléments
+-- envoyés » existe ou non (Outlook.com la range lui-même).
+CREATE TABLE IF NOT EXISTS follow_ups (
+    account    TEXT    NOT NULL,
+    message_id TEXT    NOT NULL,
+    due        INTEGER NOT NULL,
+    sent_at    INTEGER NOT NULL,
+    subject    TEXT    NOT NULL,
+    recipients TEXT    NOT NULL,
+    PRIMARY KEY (account, message_id)
+);
+
+-- Absence répondue par Librix Mail (lot AC), pour les comptes dont le
+-- serveur n'a pas de répondeur : réglages (JSON), puis expéditeurs à qui la
+-- réponse est partie (clé : adresse en minuscules), une fois par absence.
+CREATE TABLE IF NOT EXISTS app_absences (
+    account TEXT PRIMARY KEY,
+    data    TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS absence_replies (
+    account TEXT    NOT NULL,
+    key     TEXT    NOT NULL,
+    email   TEXT    NOT NULL,
+    name    TEXT    NOT NULL,
+    at      INTEGER NOT NULL,
+    PRIMARY KEY (account, key)
+);
+
 CREATE TABLE IF NOT EXISTS accounts (
     id       TEXT    PRIMARY KEY,
     name     TEXT    NOT NULL,
@@ -230,6 +260,29 @@ CREATE TABLE IF NOT EXISTS scheduled_sends (
     data    TEXT    NOT NULL
 );
 ";
+
+/// Relance d'un message envoyé (lot RL), telle que gardée dans le cache.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FollowUpRow {
+    pub account: String,
+    /// `Message-ID` sans chevrons, comme dans la colonne `parents` des messages.
+    pub message_id: String,
+    /// Échéance, en secondes Unix.
+    pub due: i64,
+    pub sent_at: i64,
+    pub subject: String,
+    pub recipients: Vec<String>,
+}
+
+/// En-têtes d'un message en cache utiles à une relance (lot RL).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SentInfo {
+    /// `Message-ID` sans chevrons ; vide s'il n'est pas encore lu sur le serveur.
+    pub message_id: String,
+    pub subject: String,
+    pub recipients: Vec<String>,
+    pub date: i64,
+}
 
 /// Déplacement inter-comptes enregistré au journal.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -314,8 +367,20 @@ pub struct ImapRef {
 }
 
 /// Colonnes ajoutées à `bodies` après la première version (migration automatique).
-const BODY_EXTRA_COLUMNS: [&str; 10] =
-    ["to_list", "cc_list", "reply_to", "message_id", "refs", "files", "signature", "sender_check", "receipt_to", "receipt_check"];
+const BODY_EXTRA_COLUMNS: [&str; 12] = [
+    "to_list",
+    "cc_list",
+    "reply_to",
+    "message_id",
+    "refs",
+    "files",
+    "signature",
+    "sender_check",
+    "receipt_to",
+    "receipt_check",
+    "unsubscribe",
+    "unsubscribe_to",
+];
 
 /// Colonne `signature` d'un message examiné et non signé en S/MIME ; vide :
 /// pas encore examiné (corps gardé avant le lot D1).
@@ -354,6 +419,9 @@ pub struct BodyExtra {
     /// (voir `mdn::request`).
     pub receipt_to: String,
     pub receipt_check: String,
+    /// Désabonnement proposé (lot DS) : façon et adresse (voir `unsubscribe::offer`).
+    pub unsubscribe: String,
+    pub unsubscribe_to: String,
 }
 
 fn join(list: &[String]) -> String {
@@ -1119,6 +1187,9 @@ impl Cache {
             "collected_addresses",
             "scheduled_sends",
             "receipts_done",
+            "follow_ups",
+            "app_absences",
+            "absence_replies",
             // Réponses aux invitations du compte (audit S14).
             "invitation_answers",
         ] {
@@ -1800,6 +1871,8 @@ impl Cache {
             sender_check: extra.sender_check,
             receipt_to: extra.receipt_to,
             receipt_check: extra.receipt_check,
+            unsubscribe: extra.unsubscribe,
+            unsubscribe_to: extra.unsubscribe_to,
         }))
     }
 
@@ -2193,6 +2266,165 @@ impl Cache {
             .map_err(sql)
     }
 
+    // ------------------------------------------------------------ relances (lot RL)
+
+    /// Suit un message envoyé ; remplace le suivi du même message.
+    pub fn follow_up_put(&mut self, row: &FollowUpRow) -> Res<()> {
+        self.conn
+            .execute(
+                "INSERT OR REPLACE INTO follow_ups (account, message_id, due, sent_at, subject, recipients)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![row.account, row.message_id, row.due, row.sent_at, row.subject, row.recipients.join("\n")],
+            )
+            .map(|_| ())
+            .map_err(sql)
+    }
+
+    /// Réglages de l'absence répondue par Librix Mail pour `account` (lot AC), en JSON.
+    pub fn app_absence(&self, account: &str) -> Res<Option<String>> {
+        self.conn
+            .prepare_cached("SELECT data FROM app_absences WHERE account = ?1")
+            .map_err(sql)?
+            .query_row(params![account], |r| r.get(0))
+            .optional()
+            .map_err(sql)
+    }
+
+    /// Comptes qui ont une absence répondue par Librix Mail (lot AC).
+    pub fn app_absence_accounts(&self) -> Res<Vec<String>> {
+        let mut stmt = self.conn.prepare_cached("SELECT account FROM app_absences ORDER BY account").map_err(sql)?;
+        let rows = stmt.query_map(params![], |r| r.get(0)).map_err(sql)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(sql)
+    }
+
+    /// Enregistre (`Some`) ou retire (`None`) l'absence de `account` (lot AC) ;
+    /// `fresh` : nouvelle absence, la liste des expéditeurs répondus repart de zéro.
+    pub fn set_app_absence(&mut self, account: &str, data: Option<&str>, fresh: bool) -> Res<()> {
+        self.atomically(|c| {
+            let written = match data {
+                Some(d) => c.conn.execute("INSERT OR REPLACE INTO app_absences (account, data) VALUES (?1, ?2)", params![account, d]),
+                None => c.conn.execute("DELETE FROM app_absences WHERE account = ?1", params![account]),
+            };
+            written.map_err(sql)?;
+            if fresh {
+                c.conn.execute("DELETE FROM absence_replies WHERE account = ?1", params![account]).map_err(sql)?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Réserve la réponse d'absence à `email` (lot AC) : `false` si cet
+    /// expéditeur a déjà eu la sienne pendant cette absence.
+    pub fn claim_absence_reply(&mut self, account: &str, email: &str, name: &str, at: i64) -> Res<bool> {
+        self.conn
+            .execute(
+                "INSERT OR IGNORE INTO absence_replies (account, key, email, name, at) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![account, email.trim().to_lowercase(), email.trim(), name, at],
+            )
+            .map(|n| n > 0)
+            .map_err(sql)
+    }
+
+    /// Libère une réponse réservée qui n'a pas pu partir (lot AC).
+    pub fn release_absence_reply(&mut self, account: &str, email: &str) -> Res<()> {
+        self.conn
+            .execute("DELETE FROM absence_replies WHERE account = ?1 AND key = ?2", params![account, email.trim().to_lowercase()])
+            .map(|_| ())
+            .map_err(sql)
+    }
+
+    /// Réponses d'absence parties pour `account` (lot AC) : (adresse, nom,
+    /// heure), de la plus récente à la plus ancienne.
+    pub fn absence_replies(&self, account: &str) -> Res<Vec<(String, String, i64)>> {
+        let mut stmt = self
+            .conn
+            .prepare_cached("SELECT email, name, at FROM absence_replies WHERE account = ?1 ORDER BY at DESC, key")
+            .map_err(sql)?;
+        let rows = stmt.query_map(params![account], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).map_err(sql)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(sql)
+    }
+
+    /// Ne suit plus ce message ; `false` s'il n'était pas suivi.
+    pub fn follow_up_remove(&mut self, account: &str, message_id: &str) -> Res<bool> {
+        self.conn
+            .execute("DELETE FROM follow_ups WHERE account = ?1 AND message_id = ?2", params![account, message_id])
+            .map(|n| n > 0)
+            .map_err(sql)
+    }
+
+    /// Relances en cours, de la plus proche à la plus lointaine.
+    pub fn follow_ups(&self) -> Res<Vec<FollowUpRow>> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT account, message_id, due, sent_at, subject, recipients FROM follow_ups ORDER BY due, account, message_id")
+            .map_err(sql)?;
+        let rows = stmt
+            .query_map(params![], |r| {
+                Ok(FollowUpRow {
+                    account: r.get(0)?,
+                    message_id: r.get(1)?,
+                    due: r.get(2)?,
+                    sent_at: r.get(3)?,
+                    subject: r.get(4)?,
+                    recipients: r.get::<_, String>(5)?.split('\n').filter(|s| !s.is_empty()).map(str::to_owned).collect(),
+                })
+            })
+            .map_err(sql)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(sql)
+    }
+
+    /// Une réponse au message `message_id` est-elle en cache dans ce compte ?
+    /// Reconnue à `In-Reply-To` ou `References` (colonne `parents`, lot U1),
+    /// messages envoyés compris : une relance envoyée compte aussi.
+    pub fn has_reply(&self, account: &str, message_id: &str) -> Res<bool> {
+        if message_id.is_empty() {
+            return Ok(false);
+        }
+        self.conn
+            .prepare_cached(
+                "SELECT 1 FROM messages WHERE account = ?1 AND parents IS NOT NULL
+                 AND instr(' ' || parents || ' ', ' ' || ?2 || ' ') > 0 LIMIT 1",
+            )
+            .map_err(sql)?
+            .query_row(params![account, message_id], |_| Ok(()))
+            .optional()
+            .map(|found| found.is_some())
+            .map_err(sql)
+    }
+
+    /// Copie en cache d'un message de ce compte, la plus récente (en principe
+    /// celle d'« Éléments envoyés »).
+    pub fn copy_of(&self, account: &str, message_id: &str) -> Res<Option<ImapRef>> {
+        self.conn
+            .query_row(
+                "SELECT path, uid FROM messages WHERE account = ?1 AND message_id = ?2 ORDER BY date DESC LIMIT 1",
+                params![account, message_id],
+                |r| Ok(ImapRef { account: account.to_owned(), mailbox: r.get(0)?, uid: r.get(1)? }),
+            )
+            .optional()
+            .map_err(sql)
+    }
+
+    /// `Message-ID`, objet, destinataires et date d'un message en cache.
+    pub fn sent_info(&self, r: &ImapRef) -> Res<Option<SentInfo>> {
+        self.conn
+            .query_row(
+                "SELECT COALESCE(message_id, ''), subject, COALESCE(recipients, ''), date
+                 FROM messages WHERE account = ?1 AND path = ?2 AND uid = ?3",
+                params![r.account, r.mailbox, r.uid],
+                |row| {
+                    Ok(SentInfo {
+                        message_id: row.get(0)?,
+                        subject: row.get(1)?,
+                        recipients: row.get::<_, String>(2)?.split_whitespace().map(str::to_owned).collect(),
+                        date: row.get(3)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(sql)
+    }
+
     /// Copies de secours restantes : (clé, copie).
     pub fn backups(&self) -> Res<Vec<(String, String)>> {
         let mut stmt = self.conn.prepare("SELECT key, data FROM draft_backups ORDER BY key").map_err(sql)?;
@@ -2479,7 +2711,8 @@ impl Cache {
     fn body_extra(&self, account: &str, path: &str, uid: u32) -> Res<BodyExtra> {
         self.conn
             .query_row(
-                "SELECT to_list, cc_list, reply_to, message_id, refs, files, images, signature, sender_check, receipt_to, receipt_check
+                "SELECT to_list, cc_list, reply_to, message_id, refs, files, images, signature, sender_check, receipt_to, receipt_check,
+                        unsubscribe, unsubscribe_to
                  FROM bodies
                  WHERE account = ?1 AND path = ?2 AND uid = ?3",
                 params![account, path, uid],
@@ -2501,6 +2734,8 @@ impl Cache {
                         sender_check: r.get(8)?,
                         receipt_to: r.get(9)?,
                         receipt_check: r.get(10)?,
+                        unsubscribe: r.get(11)?,
+                        unsubscribe_to: r.get(12)?,
                     })
                 },
             )
@@ -2534,8 +2769,8 @@ impl Cache {
             .execute(
                 "INSERT OR REPLACE INTO bodies
                    (account, path, uid, to_addr, html, to_list, cc_list, reply_to, message_id, refs, files, signature, ciphertext, sender_check,
-                    receipt_to, receipt_check)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+                    receipt_to, receipt_check, unsubscribe, unsubscribe_to)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
                 params![
                     account,
                     path,
@@ -2552,7 +2787,9 @@ impl Cache {
                     (!extra.ciphertext.is_empty()).then_some(&extra.ciphertext),
                     extra.sender_check,
                     extra.receipt_to,
-                    extra.receipt_check
+                    extra.receipt_check,
+                    extra.unsubscribe,
+                    extra.unsubscribe_to
                 ],
             )
             .map_err(sql)?;
@@ -2902,6 +3139,8 @@ mod tests {
             sender_check: "dmarc".into(),
             receipt_to: "marie@x.fr".into(),
             receipt_check: "return-path".into(),
+            unsubscribe: "one-click".into(),
+            unsubscribe_to: "https://liste.example/u/42".into(),
         };
         c.save_body("a", "INBOX", 3, "moi@x", "<p>corps</p>", &extra).unwrap();
         assert_eq!(c.message(id3).unwrap().unwrap().sender_check, "dmarc", "lot G1 : gardé avec le corps");
@@ -2910,6 +3149,11 @@ mod tests {
             (kept.receipt_to.as_str(), kept.receipt_check.as_str()),
             ("marie@x.fr", "return-path"),
             "lot AR : demande d'accusé gardée"
+        );
+        assert_eq!(
+            (kept.unsubscribe.as_str(), kept.unsubscribe_to.as_str()),
+            ("one-click", "https://liste.example/u/42"),
+            "lot DS : désabonnement gardé"
         );
         assert_eq!(c.body("a", "INBOX", 3).unwrap().unwrap().1, "<p>corps</p>");
         let m = c.message(id3).unwrap().expect("lisible hors ligne");
@@ -3492,6 +3736,55 @@ mod tests {
         c.delete_account("a1").unwrap();
         assert!(c.scheduled_all().unwrap().is_empty(), "compte retiré : ses messages programmés aussi");
     }
+    #[test]
+    fn rl_relance_suivie_puis_annulee_par_une_reponse() {
+        let mut c = Cache::in_memory().unwrap();
+        let row = |id: &str, due: i64| FollowUpRow {
+            account: "a1".into(),
+            message_id: id.into(),
+            due,
+            sent_at: 1_000,
+            subject: "Devis".into(),
+            recipients: vec!["marie@example.com".into(), "paul@example.com".into()],
+        };
+        c.follow_up_put(&row("tard@x.fr", 9_000)).unwrap();
+        c.follow_up_put(&row("tot@x.fr", 5_000)).unwrap();
+        c.follow_up_put(&row("tard@x.fr", 8_000)).unwrap();
+        let all = c.follow_ups().unwrap();
+        assert_eq!(all, vec![row("tot@x.fr", 5_000), row("tard@x.fr", 8_000)], "la plus proche d'abord, échéance remplacée");
+
+        // Copie dans « Éléments envoyés », puis une réponse dans la boîte de réception.
+        let sent = Header {
+            thread: Some(ThreadHeaders { message_id: "tot@x.fr".into(), parents: vec![], recipients: vec!["marie@example.com".into()] }),
+            ..header(7, 1_000, true)
+        };
+        c.upsert_headers("a1", "Sent", &[sent]).unwrap();
+        let copy = c.copy_of("a1", "tot@x.fr").unwrap().expect("copie en cache");
+        assert_eq!((copy.mailbox.as_str(), copy.uid), ("Sent", 7));
+        let info = c.sent_info(&copy).unwrap().expect("en-têtes");
+        assert_eq!((info.message_id.as_str(), info.recipients.as_slice()), ("tot@x.fr", &["marie@example.com".to_string()][..]));
+        assert!(!c.has_reply("a1", "tot@x.fr").unwrap(), "sa propre copie n'est pas une réponse");
+
+        let reply = Header {
+            thread: Some(ThreadHeaders {
+                message_id: "re@y.fr".into(),
+                parents: vec!["debut@x.fr".into(), "tot@x.fr".into()],
+                recipients: vec![],
+            }),
+            ..header(3, 2_000, false)
+        };
+        c.upsert_headers("a1", "INBOX", &[reply]).unwrap();
+        assert!(c.has_reply("a1", "tot@x.fr").unwrap());
+        assert!(!c.has_reply("a2", "tot@x.fr").unwrap(), "par compte");
+        assert!(!c.has_reply("a1", "ot@x.fr").unwrap(), "identifiant entier, pas une partie");
+        assert!(!c.has_reply("a1", "").unwrap());
+
+        assert!(c.follow_up_remove("a1", "tot@x.fr").unwrap());
+        assert!(!c.follow_up_remove("a1", "tot@x.fr").unwrap(), "déjà retirée");
+        c.delete_account("a1").unwrap();
+        assert!(c.follow_ups().unwrap().is_empty(), "compte retiré : ses relances aussi");
+    }
+
     #[test]
     fn s10_accuses_de_lecture_notes() {
         let mut c = Cache::in_memory().unwrap();

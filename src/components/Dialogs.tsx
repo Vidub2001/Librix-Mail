@@ -9,8 +9,8 @@ import {
   Field,
   Input,
   Select,
-  Spinner,
 } from "@fluentui/react-components";
+import { LibrixSpinner } from "./LibrixSpinner";
 import { useState } from "react";
 import { t } from "../i18n";
 import type { Account } from "../types";
@@ -60,7 +60,7 @@ export function PromptDialog(p: {
           </DialogContent>
           <DialogActions>
             <Button appearance="primary" disabled={!value.trim() || busy} onClick={submit}
-              icon={busy ? <Spinner size="tiny" /> : undefined}>
+              icon={busy ? <LibrixSpinner size={20} /> : undefined}>
               {p.confirm}
             </Button>
             <Button disabled={busy} onClick={p.onClose}>
@@ -107,7 +107,7 @@ export function ConfirmDialog(p: {
           </DialogContent>
           <DialogActions>
             <Button appearance="primary" className="danger-button" disabled={busy} onClick={run}
-              icon={busy ? <Spinner size="tiny" /> : undefined}>
+              icon={busy ? <LibrixSpinner size={20} /> : undefined}>
               {p.confirm}
             </Button>
             <Button disabled={busy} onClick={p.onClose}>
@@ -213,7 +213,7 @@ export function ChoiceDialog(p: {
           </DialogContent>
           <DialogActions>
             <Button appearance="primary" disabled={busy} onClick={submit}
-              icon={busy ? <Spinner size="tiny" /> : undefined}>
+              icon={busy ? <LibrixSpinner size={20} /> : undefined}>
               {p.confirm}
             </Button>
             <Button disabled={busy} onClick={p.onClose}>
@@ -283,7 +283,7 @@ export function NewFolderDialog(p: {
             )}
           </DialogContent>
           <DialogActions>
-            <Button appearance="primary" disabled={!name.trim() || busy} onClick={submit} icon={busy ? <Spinner size="tiny" /> : undefined}>
+            <Button appearance="primary" disabled={!name.trim() || busy} onClick={submit} icon={busy ? <LibrixSpinner size={20} /> : undefined}>
               {t("Créer et déplacer")}
             </Button>
             <Button disabled={busy} onClick={p.onClose}>

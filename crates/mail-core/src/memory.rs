@@ -146,6 +146,8 @@ impl MemoryStore {
             sender_check: String::new(),
             receipt_to: String::new(),
             receipt_check: String::new(),
+            unsubscribe: String::new(),
+            unsubscribe_to: String::new(),
         })
     }
 

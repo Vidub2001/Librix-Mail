@@ -1,4 +1,5 @@
-import { Button, Checkbox, Field, Input, MessageBar, MessageBarBody, Spinner } from "@fluentui/react-components";
+import { Button, Checkbox, Field, Input, MessageBar, MessageBarBody } from "@fluentui/react-components";
+import { LibrixSpinner } from "./LibrixSpinner";
 import { ArrowUpload20Regular, ShieldCheckmark20Regular } from "@fluentui/react-icons";
 import { useEffect, useRef, useState } from "react";
 import { api } from "../api";
@@ -69,7 +70,7 @@ export function SmimeSection({ accountId, email }: { accountId: string; email: s
     }
   };
 
-  if (identity === undefined) return <Spinner size="tiny" />;
+  if (identity === undefined) return <LibrixSpinner size={20} />;
   const now = Date.now() / 1000;
   const expired = !!identity && (identity.notAfter < now || identity.notBefore > now);
 
@@ -140,7 +141,7 @@ export function SmimeSection({ accountId, email }: { accountId: string; email: s
               />
             </Field>
             <Button appearance="primary" disabled={busy} onClick={() => void doImport()}>
-              {busy ? <Spinner size="tiny" /> : t("Importer")}
+              {busy ? <LibrixSpinner size={20} /> : t("Importer")}
             </Button>
           </>
         )}

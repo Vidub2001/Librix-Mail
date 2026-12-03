@@ -8,6 +8,7 @@ import { t } from "./i18n";
 import { secureStore } from "./secure-store";
 import type { ComposeInit } from "./compose";
 import type { AttachmentInput, Draft, SendReport } from "./types";
+import { previewLabel } from "./preview";
 
 /** Ce qu'une fenêtre secondaire signale à la fenêtre principale. */
 export type WindowEvent =
@@ -118,10 +119,11 @@ async function open(
   height: number,
   sources: number[] = [],
   init: string | null = null,
+  page = "index.html",
 ) {
-  const url = `index.html?${query}`;
+  const url = `${page}?${query}`;
   if (!runningInTauri) {
-    window.open(`/?${query}`, label, `popup,width=${width},height=${height}`);
+    window.open(page === "index.html" ? `/?${query}` : `/${page}?${query}`, label, `popup,width=${width},height=${height}`);
     return;
   }
   // Stockage séparé : réglages et brouillon de départ passent par le backend.
@@ -131,6 +133,15 @@ async function open(
 /** Ouvre (ou ramène au premier plan) la fenêtre d'un message. */
 export function openMessageWindow(id: number, subject: string): Promise<void> {
   return open(`message-${id}`, `view=message&id=${id}`, subject || t("Message"), 980, 760);
+}
+
+/**
+ * Ouvre (ou ramène au premier plan) l'aperçu d'une image ou d'un PDF joints
+ * (lot AP). Le backend n'accepte cette fenêtre que pour la fenêtre principale
+ * et la fenêtre du même message ; elle ne lit que cette pièce jointe.
+ */
+export function openPreviewWindow(id: number, index: number, name: string): Promise<void> {
+  return open(previewLabel(id, index), `id=${id}&index=${index}`, name || t("Aperçu"), 960, 860, [], null, "preview.html");
 }
 
 /**

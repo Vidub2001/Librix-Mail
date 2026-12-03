@@ -1,6 +1,6 @@
 [package]
 name = "librixmail"
-version = "0.5.0"
+version = "0.6.0"
 description = "Client mail multi-comptes IMAP, avec agenda et contacts"
 edition = "2021"
 # Version minimale de Rust : celle qu'exige mail-parser 1.0.
@@ -49,6 +49,13 @@ mail-core = { path = "../crates/mail-core", features = ["serde"] }
 imap-lite = { path = "../crates/imap-lite" }
 # Vérification des signatures S/MIME (lot D1), reprise de MailCraft (MIT OR Apache-2.0).
 librix-smime = { path = "../crates/smime" }
+# Primitives des sauvegardes et du coffre portable (lot CR) : SHA-256, HMAC,
+# PBKDF2 et ChaCha20 de RustCrypto, déjà dans l'arbre par librix-smime et
+# p12-keystore, à la place du code écrit à la main (crypto.rs).
+sha2 = { version = "0.11", default-features = false }
+hmac = "0.13"
+pbkdf2 = { version = "0.13", default-features = false, features = ["hmac"] }
+chacha20 = { version = "0.10", default-features = false, features = ["cipher"] }
 
 # Trousseau du système, propre à chaque plateforme. Sans ces options, keyring
 # utiliserait un stockage factice en mémoire (mots de passe perdus à la fermeture).

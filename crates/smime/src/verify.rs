@@ -75,6 +75,9 @@ pub struct Checked {
     /// puis celles des autorités intermédiaires du chemin de confiance (Librix Mail, lots G2c et
     /// S4), pour que l'hôte les télécharge.
     pub crl_urls: Vec<String>,
+    /// Le signataire annonce-t-il savoir lire AES-256-GCM (attribut signé `SMIMECapabilities`,
+    /// Librix Mail, lot GC) ? `None` sans cet attribut.
+    pub aes256_gcm: Option<bool>,
 }
 
 /// Check `signed` against `context`. `None` when the CMS isn't SignedData at all (an Encrypted
@@ -178,7 +181,12 @@ impl<'a> Digests<'a> {
 }
 
 fn unchecked(why: Why) -> Checked {
-    Checked { signature: DigitalSignature::bare(SignatureFormat::Smime, Verdict::Unchecked, why), certificate: None, crl_urls: Vec::new() }
+    Checked {
+        signature: DigitalSignature::bare(SignatureFormat::Smime, Verdict::Unchecked, why),
+        certificate: None,
+        crl_urls: Vec::new(),
+        aes256_gcm: None,
+    }
 }
 
 struct ContentInfoParts<'a> {
@@ -372,6 +380,7 @@ fn one_signer(
                 signature: DigitalSignature::bare(SignatureFormat::Smime, Verdict::Changed, Why::Altered),
                 certificate: None,
                 crl_urls: Vec::new(),
+                aes256_gcm: None,
             },
             Some(f) => unchecked(why_not(f)),
         };
@@ -389,6 +398,8 @@ fn one_signer(
         },
         certificate: None,
         crl_urls: Vec::new(),
+        // Lu dans les attributs signés : la signature les couvre (lot GC).
+        aes256_gcm: attribute(&info, crate::capabilities::SMIME_CAPABILITIES).map(|v| crate::capabilities::announces_aes256_gcm(&v)),
     };
     if attributes.is_some() {
         // The attributes are the signer's own words now: what they say of the content holds.

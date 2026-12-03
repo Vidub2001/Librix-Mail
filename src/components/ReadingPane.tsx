@@ -13,8 +13,8 @@ import {
   MenuList,
   MenuPopover,
   MenuTrigger,
-  Spinner,
 } from "@fluentui/react-components";
+import { LibrixSpinner } from "./LibrixSpinner";
 import {
   ArrowDownload16Regular,
   CalendarLtr20Regular,
@@ -22,6 +22,7 @@ import {
   ImageOff20Regular,
   LockClosed20Regular,
   MailRead20Regular,
+  Open16Regular,
   PersonWarning20Regular,
   Warning24Regular,
 } from "@fluentui/react-icons";
@@ -36,6 +37,7 @@ import { preparedPage } from "../safe-html";
 import { addPrintHead } from "../print";
 import { shortcutFor } from "../shortcuts";
 import { onLinkRequest, openComposeWindow } from "../windows";
+import { canPreview } from "../preview";
 import type { Attendee, AttachmentInfo, CalEvent, InvitationAnswer, Message, MyAddress } from "../types";
 import { FileTypeIcon } from "./FileTypeIcon";
 import { SignatureBar } from "./SignatureBar";
@@ -56,9 +58,13 @@ interface Props {
   labels?: ReactNode;
   /** Bandeau de demande d'accusé de lecture (lot AR). */
   receipt?: ReactNode;
+  /** Bandeau de désabonnement d'une liste (lot DS). */
+  unsubscribe?: ReactNode;
   /** Thème sombre : le corps du message suit (fond sombre, texte clair). */
   dark: boolean;
   onOpenAttachment: (message: Message, a: AttachmentInfo) => Promise<void>;
+  /** Image ou PDF : aperçu dans sa propre fenêtre (lot AP), au lieu de l'application du système. */
+  onPreviewAttachment?: (message: Message, a: AttachmentInfo) => Promise<void>;
   onSaveAttachments: (message: Message, list: AttachmentInfo[]) => Promise<void>;
   /** « Afficher les images » : téléchargées, intégrées et mémorisées pour ce message. */
   onShowImages: (message: Message) => Promise<void>;
@@ -235,7 +241,7 @@ function InvitationBar({
               </Button>
             ))}
           </div>
-          {busy && <Spinner size="extra-tiny" />}
+          {busy && <LibrixSpinner size={16} />}
         </div>
         <Checkbox label={t("Envoyer la réponse à l'organisateur")} checked={send} disabled={busy} onChange={(_, d) => setSend(d.checked === true)} />
       </section>
@@ -253,7 +259,7 @@ function InvitationBar({
           size="small"
           appearance="primary"
           disabled={busy}
-          icon={busy ? <Spinner size="extra-tiny" /> : undefined}
+          icon={busy ? <LibrixSpinner size={16} /> : undefined}
           onClick={async () => {
             // Autre organisateur : un premier clic ne fait que demander confirmation.
             if (otherOrganizer && !confirming) {
@@ -292,8 +298,10 @@ export function ReadingPane({
   thread,
   labels,
   receipt,
+  unsubscribe,
   dark,
   onOpenAttachment,
+  onPreviewAttachment,
   onSaveAttachments,
   onShowImages,
   onAddInvitation,
@@ -427,7 +435,7 @@ export function ReadingPane({
       </>,
     );
   }
-  if (loading) return empty(<Spinner size="small" />);
+  if (loading) return empty(<LibrixSpinner size={28} />);
   if (!message) {
     return empty(
       <>
@@ -524,6 +532,8 @@ export function ReadingPane({
 
       {receipt}
 
+      {unsubscribe}
+
       {(() => {
         const ics = onAddInvitation ? invitationOf(message) : undefined;
         return ics && onAddInvitation ? <InvitationBar key={`${message.id}|${ics.index}`} message={message} ics={ics} onApply={onAddInvitation} onAnswer={onAnswerInvitation} /> : null;
@@ -531,21 +541,34 @@ export function ReadingPane({
 
       {message.attachments.length > 0 && (
         <div className="attachment-list">
-          {message.attachments.map((a) => (
+          {message.attachments.map((a) => {
+            const preview = canPreview(a.name) ? onPreviewAttachment : undefined;
+            return (
             <div key={a.index} className="attachment-card">
               <button
                 type="button"
                 className="attachment-open"
-                title={t("Ouvrir {name}", { name: a.name })}
+                title={preview ? t("Aperçu de {name}", { name: a.name }) : t("Ouvrir {name}", { name: a.name })}
                 disabled={busy.includes(a.index)}
-                onClick={() => run(a.index, () => onOpenAttachment(message, a))}
+                onClick={() => run(a.index, () => (preview ? preview(message, a) : onOpenAttachment(message, a)))}
               >
-                {busy.includes(a.index) ? <Spinner size="extra-tiny" /> : <FileTypeIcon name={a.name} contentType={a.contentType} />}
+                {busy.includes(a.index) ? <LibrixSpinner size={16} /> : <FileTypeIcon name={a.name} contentType={a.contentType} />}
                 <span className="attachment-text">
                   <span className="attachment-name">{a.name}</span>
                   <span className="attachment-size">{fileSize(a.size)}</span>
                 </span>
               </button>
+              {preview && (
+                <Button
+                  size="small"
+                  appearance="subtle"
+                  icon={<Open16Regular />}
+                  title={t("Ouvrir avec l'application par défaut")}
+                  aria-label={t("Ouvrir {name} avec l'application par défaut", { name: a.name })}
+                  disabled={busy.includes(a.index)}
+                  onClick={() => run(a.index, () => onOpenAttachment(message, a))}
+                />
+              )}
               <Button
                 size="small"
                 appearance="subtle"
@@ -556,12 +579,13 @@ export function ReadingPane({
                 onClick={() => run(a.index, () => onSaveAttachments(message, [a]))}
               />
             </div>
-          ))}
+            );
+          })}
           {message.attachments.length > 1 && (
             <Button
               size="small"
               appearance="transparent"
-              icon={busy.includes(-1) ? <Spinner size="extra-tiny" /> : <ArrowDownload16Regular />}
+              icon={busy.includes(-1) ? <LibrixSpinner size={16} /> : <ArrowDownload16Regular />}
               disabled={busy.includes(-1)}
               onClick={() => run(-1, () => onSaveAttachments(message, message.attachments))}
             >
@@ -578,7 +602,7 @@ export function ReadingPane({
           <Button
             size="small"
             appearance="secondary"
-            icon={busy.includes(-2) ? <Spinner size="extra-tiny" /> : undefined}
+            icon={busy.includes(-2) ? <LibrixSpinner size={16} /> : undefined}
             disabled={busy.includes(-2)}
             onClick={() => run(-2, () => onShowImages(message))}
           >

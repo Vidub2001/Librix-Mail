@@ -16,9 +16,9 @@ import {
   MessageBar,
   MessageBarBody,
   Select,
-  Spinner,
   ToggleButton,
 } from "@fluentui/react-components";
+import { LibrixSpinner } from "./LibrixSpinner";
 import { formatTime, loadGeneral } from "../general";
 import {
   Attach20Regular,
@@ -26,6 +26,7 @@ import {
   Delete20Regular,
   Dismiss16Regular,
   MailCheckmark20Regular,
+  MailClock20Regular,
   LockClosed20Regular,
   Save20Regular,
   Send20Regular,
@@ -41,15 +42,16 @@ import { parseSendLater, sendLaterChoices, toLocalInput } from "../schedule";
 import { randomId, trimEndOf } from "../text";
 import type { Account, AttachmentInput, Draft, SigningAccount } from "../types";
 import { FileTypeIcon } from "./FileTypeIcon";
+import { FollowUpDialog, FollowUpMenuList } from "./FollowUp";
 import { FormatToolbar } from "./FormatToolbar";
 import { parseHtml, setHtml } from "../safe-html";
+import { cleanSignature } from "../signature-html";
 import { AddressInput } from "./AddressInput";
 import { notifyMain, onCloseRequested } from "../windows";
 import { clearBackup, writeBackup } from "../drafts";
 import {
   accountSignatures,
   attachmentMention,
-  cleanSignatureHtml,
   loadSettings,
   ownText,
   plainSignatureContent,
@@ -185,6 +187,9 @@ export function Compose({ init, accounts, onSend, onDiscard, onSchedule }: Props
   const [encrypt, setEncrypt] = useState(init.encrypt ?? false);
   /** Accusé de lecture demandé (lot AR). */
   const [readReceipt, setReadReceipt] = useState(false);
+  /** Relance (lot RL) : prévenir si pas de réponse à cette heure. */
+  const [followUp, setFollowUp] = useState<number | null>(init.followUp ?? null);
+  const [choosingFollowUp, setChoosingFollowUp] = useState(false);
   const [unencryptable, setUnencryptable] = useState<string[]>([]);
   /** Destinataires dont le certificat vient d'une autorité inconnue (lot D4). */
   const [unverified, setUnverified] = useState<string[]>([]);
@@ -319,6 +324,7 @@ export function Compose({ init, accounts, onSend, onDiscard, onSchedule }: Props
       sendKey: sendKey.current,
       ...secureFlags(sign, encrypt, canSign),
       readReceipt,
+      followUp,
     };
     const attachments: AttachmentInput[] = files.map(({ key, size, ...input }) => {
       void key;
@@ -496,13 +502,13 @@ export function Compose({ init, accounts, onSend, onDiscard, onSchedule }: Props
    * sélection ; sans curseur dans le message, en tête. Son objet ne remplit
    * que celui d'un message qui n'en a pas encore.
    */
-  const insertTemplate = (id: string) => {
+  const insertTemplate = async (id: string) => {
     const el = editor.current;
     const m = templateChoices.find((c) => c.id === id);
     if (!el || !m) return;
     if (m.subject && !subject.trim()) setSubject(m.subject);
     // Nettoyé de nouveau : un modèle peut venir d'une version antérieure ou d'une sauvegarde importée.
-    const html = cleanSignatureHtml(m.html);
+    const html = await cleanSignature(m.html);
     if (html && plain) {
       document.execCommand("insertText", false, htmlToPlain(html));
     } else if (html) {
@@ -714,7 +720,7 @@ export function Compose({ init, accounts, onSend, onDiscard, onSchedule }: Props
       <div className="compose-actions">
         <Button
           appearance="primary"
-          icon={sending ? <Spinner size="tiny" /> : <Send20Regular />}
+          icon={sending ? <LibrixSpinner size={20} /> : <Send20Regular />}
           disabled={sending}
           onClick={sendNow}
           title={t("Envoyer (Ctrl+Entrée)")}
@@ -787,6 +793,27 @@ export function Compose({ init, accounts, onSend, onDiscard, onSchedule }: Props
         >
           {t("Accusé de lecture")}
         </ToggleButton>
+        <Menu positioning="below-start">
+          <MenuTrigger disableButtonEnhancement>
+            <ToggleButton
+              appearance="subtle"
+              checked={followUp !== null}
+              icon={<MailClock20Regular />}
+              disabled={sending}
+              title={
+                followUp !== null
+                  ? t("Relance : {date}, si personne n'a répondu", { date: longDate(followUp) })
+                  : t("Être prévenu si personne ne répond à ce message")
+              }
+            >
+              {t("Relance")}
+            </ToggleButton>
+          </MenuTrigger>
+          <MenuPopover>
+            <FollowUpMenuList value={followUp} onPick={setFollowUp} onChoose={() => setChoosingFollowUp(true)} />
+          </MenuPopover>
+        </Menu>
+        {choosingFollowUp && <FollowUpDialog onPick={setFollowUp} onClose={() => setChoosingFollowUp(false)} />}
         {(canSign || encrypt) && (
           <ToggleButton
             appearance="subtle"
@@ -943,7 +970,7 @@ export function Compose({ init, accounts, onSend, onDiscard, onSchedule }: Props
         signatures={signatureChoices}
         onSignature={insertSignature}
         templates={templateChoices}
-        onTemplate={insertTemplate}
+        onTemplate={(id) => void insertTemplate(id).catch((e: unknown) => setError(String(e)))}
       />
 
       <div

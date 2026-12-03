@@ -1,5 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { Account, AccountConfig, AttachmentInput, CalEvent, Contact, CorrespondentInfo, Detected, Draft, DraftContent, FlushReport, FolderConversations, FolderListing, FolderRole, ImportReport, Invitation, InvitationAnswer, Message, MessageSummary, MoveReport, NewVersion, PimCollection, PimSyncReport, PrefetchReport, RecipientCheck, RestoreReport, ReturnedMessage, SavedDraft, ScheduledItem, SearchReport, Security, SigningAccount, SmimeIdentity, Suggestion, Task, TestReport, UpdateChannel } from "./types";
+import type { Absence, AbsenceMode, AbsenceState, Account, AccountConfig, AttachmentInput, FollowUp, CalEvent, CipherChoice, Contact, CorrespondentInfo, Detected, Draft, DraftContent, FlushReport, FolderConversations, FolderListing, FolderRole, ImportReport, Invitation, InvitationAnswer, Message, MessageSummary, MoveReport, NewVersion, PimCollection, PimSyncReport, PrefetchReport, RecipientCheck, RestoreReport, ReturnedMessage, SavedDraft, ScheduledItem, SearchReport, Security, SigningAccount, SmimeIdentity, Suggestion, Task, TestReport, UpdateChannel } from "./types";
 import type { ListSync } from "./lists";
 import type * as Mock from "./mock";
 
@@ -107,6 +107,8 @@ export const api = {
   /** Accusé refusé (« Ignorer »), noté pour ne plus être demandé (audit S10). */
   dismissReceipt: (id: number): Promise<void> =>
     inTauri ? invoke("dismiss_receipt", { id }) : mock.sendReceipt(id),
+  /** Désabonnement de la liste qui a envoyé le message (lot DS). */
+  unsubscribe: (id: number): Promise<void> => (inTauri ? invoke("unsubscribe", { id }) : mock.unsubscribe(id)),
 
   /** Pose ou retire une étiquette, par son mot-clé IMAP (lot ET). */
   setLabel: (ids: number[], keyword: string, on: boolean): Promise<void> =>
@@ -151,6 +153,9 @@ export const api = {
   smimeCorrespondents: (): Promise<CorrespondentInfo[]> => (inTauri ? invoke("smime_correspondents") : Promise.resolve([])),
   smimeForgetCorrespondent: (address: string): Promise<void> =>
     inTauri ? invoke("smime_forget_correspondent", { address }) : desktopOnly(),
+  /** Chiffrement des messages à un correspondant (lot GC). */
+  smimeSetCipher: (address: string, cipher: CipherChoice): Promise<void> =>
+    inTauri ? invoke("smime_set_cipher", { address, cipher }) : desktopOnly(),
 
   /** Nouveau dossier (sous `parentId` s'il est donné) ; renvoie l'arborescence à jour. */
   createFolder: (accountId: string, parentId: string | null, name: string): Promise<FolderListing> =>
@@ -357,9 +362,38 @@ export const api = {
   /** Messages concernés par des actions en attente du réseau. */
   pendingCount: (): Promise<number> => (inTauri ? invoke("pending_count") : Promise.resolve(0)),
 
+  /** Réponse automatique d'absence du compte (lot AB), lue sur son serveur. */
+  absenceGet: (accountId: string): Promise<AbsenceState> =>
+    inTauri ? invoke("absence_get", { accountId }) : mock.absenceGet(accountId),
+
+  /** Met en route, modifie ou arrête l'absence du compte (lot AB). */
+  absenceSet: (accountId: string, absence: Absence, mode: AbsenceMode): Promise<AbsenceState> =>
+    inTauri ? invoke("absence_set", { accountId, absence, mode }) : mock.absenceSet(accountId, absence, mode),
+
+  /** Répond aux nouveaux messages des comptes dont l'absence est répondue par Librix Mail (lot AC). */
+  absenceAnswer: (ids: number[]): Promise<number> => (inTauri ? invoke("absence_answer", { ids }) : Promise.resolve(0)),
+
+  /** Relances en cours (lot RL) ; celles qui ont reçu une réponse sont retirées par le backend. */
+  followUps: (): Promise<FollowUp[]> => (inTauri ? invoke("follow_ups") : mock.followUps()),
+
+  /** « Me prévenir si pas de réponse » sur des messages envoyés (lot RL) ; `null` : ne plus suivre. */
+  followUpSet: (ids: number[], due: number | null): Promise<void> =>
+    inTauri ? invoke("follow_up_set", { ids, due }) : mock.followUpSet(ids, due),
+
+  /** Ne plus suivre un message envoyé (lot RL). */
+  followUpCancel: (accountId: string, messageId: string): Promise<void> =>
+    inTauri ? invoke("follow_up_cancel", { accountId, messageId }) : mock.followUpCancel(accountId, messageId),
+
   /** Ouvre la pièce jointe avec l'application par défaut du système. */
   openAttachment: (id: number, index: number): Promise<string> =>
     inTauri ? invoke("open_attachment", { id, index }) : desktopOnly(),
+
+  /**
+   * Octets d'une image ou d'un PDF joints, pour la fenêtre d'aperçu (lot AP) :
+   * le backend ne les donne qu'à la fenêtre ouverte pour cette pièce jointe.
+   */
+  previewAttachment: (id: number, index: number): Promise<ArrayBuffer> =>
+    inTauri ? invoke<ArrayBuffer>("preview_attachment", { id, index }) : mock.previewAttachment(id, index),
 
   /** Enregistre la pièce jointe dans Téléchargements ; renvoie le chemin. */
   saveAttachment: (id: number, index: number): Promise<string> =>

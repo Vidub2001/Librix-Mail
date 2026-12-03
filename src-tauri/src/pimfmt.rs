@@ -181,6 +181,41 @@ pub(crate) struct Contact {
     pub phones: Vec<String>,
     pub organization: String,
     pub note: String,
+    /// Groupe de contacts (lot GR) : `KIND:group` (vCard 4) ou
+    /// `X-ADDRESSBOOKSERVER-KIND:group` (serveurs Apple et leurs semblables).
+    pub group: bool,
+    /// Membres d'un groupe : `UID` de leurs fiches (sans `urn:uuid:`), ou
+    /// `mailto:adresse` ; vide pour une fiche ordinaire.
+    pub members: Vec<String>,
+}
+
+/// Membres d'un groupe, au plus (lot GR).
+pub(crate) const MAX_MEMBERS: usize = 500;
+/// Préfixe des `UID` en forme d'URN (RFC 4122), retiré pour comparer.
+const URN_UUID: &str = "urn:uuid:";
+
+/// `s` sans `prefix`, sans tenir compte de la casse.
+fn strip_prefix_ci<'a>(s: &'a str, prefix: &str) -> Option<&'a str> {
+    s.get(..prefix.len()).filter(|head| head.eq_ignore_ascii_case(prefix)).map(|_| &s[prefix.len()..])
+}
+
+/// `UID` comparable d'une fiche ou d'un membre : sans `urn:uuid:`, en minuscules.
+pub(crate) fn uid_key(uid: &str) -> String {
+    let uid = uid.trim();
+    strip_prefix_ci(uid, URN_UUID).unwrap_or(uid).to_lowercase()
+}
+
+/// Membre tel que lu dans `MEMBER` ou `X-ADDRESSBOOKSERVER-MEMBER` : `UID` de
+/// la fiche (sans `urn:uuid:`), ou `mailto:adresse` ; `None` s'il est vide ou démesuré.
+fn member_ref(value: &str) -> Option<String> {
+    let value = unescape(value).trim().to_string();
+    if value.is_empty() || value.len() > 320 {
+        return None;
+    }
+    if let Some(address) = strip_prefix_ci(&value, "mailto:") {
+        return Some(format!("mailto:{}", address.trim()));
+    }
+    Some(strip_prefix_ci(&value, URN_UUID).unwrap_or(&value).trim().to_string())
 }
 
 pub(crate) fn parse_vcard(text: &str) -> Option<Contact> {
@@ -213,11 +248,20 @@ pub(crate) fn parse_vcard(text: &str) -> Option<Contact> {
             "ORG" => c.organization = l.value.split(';').map(unescape).find(|s| !s.is_empty()).unwrap_or_default(),
             "NOTE" => c.note = unescape(&l.value),
             "UID" => c.uid = l.value.trim().to_string(),
+            "KIND" | "X-ADDRESSBOOKSERVER-KIND" => c.group = l.value.trim().eq_ignore_ascii_case("group"),
+            "MEMBER" | "X-ADDRESSBOOKSERVER-MEMBER" => {
+                if let Some(member) = member_ref(&l.value).filter(|m| c.members.len() < MAX_MEMBERS && !c.members.contains(m)) {
+                    c.members.push(member);
+                }
+            }
             _ => {}
         }
     }
     if !seen {
         return None;
+    }
+    if !c.group {
+        c.members.clear();
     }
     if c.name.is_empty() {
         c.name = if structured.is_empty() { c.emails.first().cloned().unwrap_or_default() } else { structured };
@@ -324,7 +368,21 @@ pub(crate) fn write_vcard(c: &Contact, raw: Option<&str>) -> String {
     if !c.note.trim().is_empty() {
         out.push_str(&fold(&format!("NOTE:{}", escape(&c.note))));
     }
-    let rewritten = ["VERSION", "UID", "FN", "N", "EMAIL", "TEL", "ORG", "NOTE", "REV", "PRODID"];
+    let mut rewritten = vec!["VERSION", "UID", "FN", "N", "EMAIL", "TEL", "ORG", "NOTE", "REV", "PRODID"];
+    if c.group {
+        // Groupe (lot GR) : dans la forme que la fiche utilise déjà ; vCard 3
+        // (la forme des fiches neuves) dans celle des serveurs Apple, que
+        // les serveurs CardDAV courants lisent aussi.
+        let apple = !v4 || first("X-ADDRESSBOOKSERVER-KIND").is_some();
+        let (kind, member) = if apple { ("X-ADDRESSBOOKSERVER-KIND", "X-ADDRESSBOOKSERVER-MEMBER") } else { ("KIND", "MEMBER") };
+        out.push_str(&fold(&format!("{kind}:group")));
+        for m in c.members.iter().map(|m| m.trim()).filter(|m| !m.is_empty()).take(MAX_MEMBERS) {
+            let value =
+                if m.starts_with("mailto:") { m.to_string() } else { format!("{URN_UUID}{}", strip_prefix_ci(m, URN_UUID).unwrap_or(m)) };
+            out.push_str(&fold(&format!("{member}:{value}")));
+        }
+        rewritten.extend(["KIND", "MEMBER", "X-ADDRESSBOOKSERVER-KIND", "X-ADDRESSBOOKSERVER-MEMBER"]);
+    }
     for line in kept_lines(raw, "VCARD", &rewritten) {
         out.push_str(&fold(&line));
     }
@@ -1121,6 +1179,58 @@ mod tests {
         let plain = Contact { uid: "u".into(), name: "Mairie de Lyon".into(), ..Default::default() };
         let out = write_vcard(&plain, None);
         assert!(out.contains("FN:Mairie de Lyon\r\nN:;;;;\r\n"), "{out}");
+    }
+
+    #[test]
+    fn gr_groupes_en_vcard_4_et_a_la_maniere_d_apple() {
+        // vCard 4 (RFC 6350) : KIND et MEMBER, membres en URN ou en adresse.
+        let v4 = "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:urn:uuid:g1\r\nFN:Équipe\r\nKIND:group\r\n\
+                  MEMBER:urn:uuid:AAA-1\r\nMEMBER:mailto:paul@example.com\r\nMEMBER:urn:uuid:AAA-1\r\nX-FOO:garde\r\nEND:VCARD\r\n";
+        let g = parse_vcard(v4).expect("groupe lu");
+        assert!(g.group);
+        assert_eq!(g.members, ["AAA-1", "mailto:paul@example.com"], "sans urn:uuid:, sans doublon");
+        let written = write_vcard(&g, Some(v4));
+        assert!(written.contains("KIND:group\r\nMEMBER:urn:uuid:AAA-1\r\nMEMBER:mailto:paul@example.com\r\n"), "{written}");
+        assert!(!written.contains("X-ADDRESSBOOKSERVER"), "forme de la fiche gardée : {written}");
+        assert!(written.contains("X-FOO:garde"));
+        assert_eq!(written.matches("KIND:").count(), 1, "pas de doublon");
+
+        // vCard 3 des serveurs Apple : X-ADDRESSBOOKSERVER-KIND et -MEMBER.
+        let apple = "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:g2\r\nN:Famille\r\nFN:Famille\r\n\
+                     X-ADDRESSBOOKSERVER-KIND:group\r\nX-ADDRESSBOOKSERVER-MEMBER:urn:uuid:bbb\r\nEND:VCARD\r\n";
+        let mut g = parse_vcard(apple).expect("groupe lu");
+        assert!(g.group);
+        assert_eq!(g.members, ["bbb"]);
+        g.members.push("ccc".into());
+        let written = write_vcard(&g, Some(apple));
+        assert!(written.contains("X-ADDRESSBOOKSERVER-KIND:group\r\n"), "{written}");
+        assert!(written.contains("X-ADDRESSBOOKSERVER-MEMBER:urn:uuid:bbb\r\nX-ADDRESSBOOKSERVER-MEMBER:urn:uuid:ccc\r\n"), "{written}");
+        assert_eq!(written.matches("X-ADDRESSBOOKSERVER-MEMBER").count(), 2);
+
+        // Groupe neuf : vCard 3, à la manière d'Apple ; un membre déjà en URN n'est pas doublé.
+        let fresh =
+            Contact { uid: "g3".into(), name: "Voisins".into(), group: true, members: vec!["urn:uuid:d".into()], ..Default::default() };
+        let written = write_vcard(&fresh, None);
+        assert!(written.contains("X-ADDRESSBOOKSERVER-MEMBER:urn:uuid:d\r\n"), "{written}");
+        // Fiche ordinaire : ni KIND de groupe, ni membres, et son KIND:individual gardé.
+        let person = "BEGIN:VCARD\r\nVERSION:4.0\r\nUID:p\r\nFN:Marie\r\nKIND:individual\r\nMEMBER:urn:uuid:x\r\nEND:VCARD\r\n";
+        let p = parse_vcard(person).expect("fiche lue");
+        assert!(!p.group && p.members.is_empty());
+        assert!(write_vcard(&p, Some(person)).contains("KIND:individual"));
+    }
+
+    #[test]
+    fn gr_membres_bornes_et_uid_comparables() {
+        use std::fmt::Write as _;
+        let mut text = String::from("BEGIN:VCARD\r\nVERSION:4.0\r\nUID:g\r\nFN:Tous\r\nKIND:group\r\n");
+        for i in 0..(MAX_MEMBERS + 20) {
+            let _ = write!(text, "MEMBER:urn:uuid:m{i}\r\n");
+        }
+        let _ = write!(text, "MEMBER:urn:uuid:{}\r\nEND:VCARD\r\n", "x".repeat(400));
+        assert_eq!(parse_vcard(&text).expect("groupe lu").members.len(), MAX_MEMBERS);
+        assert_eq!(uid_key("urn:uuid:ABC-1"), "abc-1");
+        assert_eq!(uid_key(" URN:UUID:abc-1 "), "abc-1");
+        assert_eq!(uid_key("marie@x"), "marie@x");
     }
 
     #[test]

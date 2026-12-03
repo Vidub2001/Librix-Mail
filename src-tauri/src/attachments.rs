@@ -180,6 +180,38 @@ pub fn check_open(name: &str, data: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
+/// Plafonds de l'aperçu (lot AP) : au-delà, « Ouvrir » ou « Télécharger ».
+const MAX_PREVIEW_IMAGE: usize = 30 * 1024 * 1024;
+const MAX_PREVIEW_PDF: usize = 60 * 1024 * 1024;
+
+/// Peut-on montrer ce fichier dans la fenêtre d'aperçu (lot AP) ? Images PNG,
+/// JPEG, GIF et WebP, ou PDF, reconnus à leur contenu et à leur extension ;
+/// jamais de SVG, qui peut porter du script. `name` est déjà passé par
+/// [`safe_file_name`].
+///
+/// # Errors
+///
+/// Message à afficher (traduit) : type non pris en charge, contenu qui ne
+/// correspond pas à l'extension, ou fichier trop volumineux.
+pub fn check_preview(name: &str, data: &[u8]) -> Result<(), String> {
+    let expected = match extension(name).as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "pdf" => "application/pdf",
+        _ => return Err(tr!("« {name} » ne peut pas être affiché en aperçu.", name = name)),
+    };
+    if infer::get(data).map(|t| t.mime_type()) != Some(expected) {
+        return Err(tr!("« {name} » ne peut pas être affiché en aperçu.", name = name));
+    }
+    let max = if expected == "application/pdf" { MAX_PREVIEW_PDF } else { MAX_PREVIEW_IMAGE };
+    if data.len() > max {
+        return Err(tr!("« {name} » est trop volumineux pour l'aperçu. Utilisez « Ouvrir » ou « Télécharger ».", name = name));
+    }
+    Ok(())
+}
+
 /// Écrit une pièce jointe à ouvrir dans un dossier temporaire privé (0700
 /// sous Linux et macOS), en lecture seule, marquée comme venant d'Internet.
 ///
@@ -322,6 +354,38 @@ mod tests {
         assert!(check_open("raccourci.lnk", b"L\0\0\0").is_err());
         assert!(check_open("image.svg", b"<svg/>").is_err());
         assert!(check_open("sans-extension", b"x").is_err());
+    }
+
+    #[test]
+    fn ap_apercu_images_et_pdf_seulement() {
+        const JPEG: &[u8] = b"\xff\xd8\xff\xe0\0\x10JFIF\0";
+        const GIF: &[u8] = b"GIF89a\x01\0\x01\0";
+        const WEBP: &[u8] = b"RIFF\x1a\0\0\0WEBPVP8 ";
+        assert!(check_preview("rapport.pdf", PDF).is_ok());
+        assert!(check_preview("photo.PNG", PNG).is_ok());
+        assert!(check_preview("photo.jpeg", JPEG).is_ok());
+        assert!(check_preview("anim.gif", GIF).is_ok());
+        assert!(check_preview("image.webp", WEBP).is_ok());
+        // SVG (script possible), BMP et texte : ouverts par le système, pas d'aperçu.
+        assert!(check_preview("logo.svg", b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>").is_err());
+        assert!(check_preview("ancien.bmp", b"BM\x1e\0\0\0\0\0\0\0").is_err());
+        assert!(check_preview("notes.txt", b"Bonjour").is_err());
+        // Contenu qui ne correspond pas : programme, autre image, PDF nommé .png.
+        assert!(check_preview("facture.pdf", PE).is_err());
+        assert!(check_preview("photo.jpg", PNG).is_err());
+        assert!(check_preview("photo.png", PDF).is_err());
+    }
+
+    #[test]
+    fn ap_apercu_plafonne() {
+        let mut big = PDF.to_vec();
+        big.resize(MAX_PREVIEW_PDF + 1, b' ');
+        assert!(check_preview("gros.pdf", &big).is_err());
+        big.truncate(MAX_PREVIEW_PDF);
+        assert!(check_preview("gros.pdf", &big).is_ok());
+        let mut image = PNG.to_vec();
+        image.resize(MAX_PREVIEW_IMAGE + 1, 0);
+        assert!(check_preview("grande.png", &image).is_err());
     }
 
     #[test]

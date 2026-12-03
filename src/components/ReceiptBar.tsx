@@ -1,6 +1,7 @@
 // Demande d'accusé de lecture (lot AR) : bandeau du volet de lecture, avec
 // « Envoyer l'accusé » et « Ignorer » (le message est marqué dans les deux cas).
-import { Button, Spinner } from "@fluentui/react-components";
+import { Button } from "@fluentui/react-components";
+import { LibrixSpinner } from "./LibrixSpinner";
 import { MailCheckmark20Regular } from "@fluentui/react-icons";
 import { useState } from "react";
 import { t } from "../i18n";
@@ -35,7 +36,7 @@ export function ReceiptBar({
           {check === "unverified" && ` ${t("Le serveur de réception n'a pas pu authentifier l'expéditeur.")}`}
         </span>
         {busy ? (
-          <Spinner size="extra-tiny" />
+          <LibrixSpinner size={16} />
         ) : (
           <>
             <Button size="small" appearance="primary" onClick={() => void answer(true)}>

@@ -14,8 +14,8 @@ import {
   DialogSurface,
   DialogTitle,
   Select,
-  Spinner,
 } from "@fluentui/react-components";
+import { LibrixSpinner } from "./LibrixSpinner";
 import {
   Alert20Regular,
   ArrowRepeatAll20Regular,
@@ -99,7 +99,7 @@ export function SourceDialog({ id, onClose }: { id: string; onClose: () => void 
       <DialogSurface className="source-dialog">
         <DialogBody>
           <DialogTitle>{t("Source du rendez-vous")}</DialogTitle>
-          <DialogContent>{text === null ? <Spinner size="small" /> : <pre className="source-text">{text}</pre>}</DialogContent>
+          <DialogContent>{text === null ? <LibrixSpinner size={28} /> : <pre className="source-text">{text}</pre>}</DialogContent>
           <DialogActions>
             <Button disabled={!text} onClick={() => text && void navigator.clipboard.writeText(text)}>
               {t("Copier")}
@@ -239,7 +239,7 @@ export function EventSheet({ draft, calendars, accounts, onClose, onEdit, onSave
                       </Button>
                     ))}
                   </div>
-                  {busy && <Spinner size="tiny" />}
+                  {busy && <LibrixSpinner size={20} />}
                   <Checkbox
                     className="sheet-send"
                     label={t("Envoyer la réponse à l'organisateur")}

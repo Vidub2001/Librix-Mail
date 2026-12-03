@@ -19,6 +19,7 @@
     "allow-set-seen",
     "allow-set-flagged",
     "allow-set-label",
+    "allow-unsubscribe",
     "allow-move-messages",
     "allow-move-to-role",
     "allow-open-attachment",
