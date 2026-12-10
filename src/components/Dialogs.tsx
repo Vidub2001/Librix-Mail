@@ -14,6 +14,7 @@ import { LibrixSpinner } from "./LibrixSpinner";
 import { useState } from "react";
 import { t } from "../i18n";
 import type { Account } from "../types";
+import { ActionButtons } from "./ActionButtons";
 
 /** Demande d'un nom (nouveau dossier…). `onSubmit` rejette avec le message d'erreur. */
 export function PromptDialog(p: {
@@ -51,6 +52,7 @@ export function PromptDialog(p: {
             <Field label={p.label} validationMessage={error ?? undefined} validationState={error ? "error" : "none"}>
               <Input
                 autoFocus
+                data-initial-focus=""
                 value={value}
                 disabled={busy}
                 onChange={(_, d) => setValue(d.value)}
@@ -59,13 +61,15 @@ export function PromptDialog(p: {
             </Field>
           </DialogContent>
           <DialogActions>
-            <Button appearance="primary" disabled={!value.trim() || busy} onClick={submit}
-              icon={busy ? <LibrixSpinner size={20} /> : undefined}>
-              {p.confirm}
-            </Button>
-            <Button disabled={busy} onClick={p.onClose}>
-              {t("Annuler")}
-            </Button>
+            <ActionButtons>
+              <Button appearance="primary" disabled={!value.trim() || busy} onClick={submit}
+                icon={busy ? <LibrixSpinner size={20} /> : undefined}>
+                {p.confirm}
+              </Button>
+              <Button disabled={busy} onClick={p.onClose}>
+                {t("Annuler")}
+              </Button>
+            </ActionButtons>
           </DialogActions>
         </DialogBody>
       </DialogSurface>
@@ -106,13 +110,15 @@ export function ConfirmDialog(p: {
             {error && <p className="dialog-error">{error}</p>}
           </DialogContent>
           <DialogActions>
-            <Button appearance="primary" className="danger-button" disabled={busy} onClick={run}
-              icon={busy ? <LibrixSpinner size={20} /> : undefined}>
-              {p.confirm}
-            </Button>
-            <Button disabled={busy} onClick={p.onClose}>
-              {t("Annuler")}
-            </Button>
+            <ActionButtons>
+              <Button appearance="primary" className="danger-button" disabled={busy} onClick={run}
+                icon={busy ? <LibrixSpinner size={20} /> : undefined}>
+                {p.confirm}
+              </Button>
+              <Button disabled={busy} onClick={p.onClose}>
+                {t("Annuler")}
+              </Button>
+            </ActionButtons>
           </DialogActions>
         </DialogBody>
       </DialogSurface>
@@ -156,12 +162,14 @@ export function AnswerDialog(p: {
             {error && <p className="dialog-error">{error}</p>}
           </DialogContent>
           <DialogActions>
-            <Button appearance="primary" disabled={busy} onClick={() => void answer(true)}>
-              {p.yes}
-            </Button>
-            <Button disabled={busy} onClick={() => void answer(false)}>
-              {p.no}
-            </Button>
+            <ActionButtons>
+              <Button appearance="primary" disabled={busy} onClick={() => void answer(true)}>
+                {p.yes}
+              </Button>
+              <Button disabled={busy} onClick={() => void answer(false)}>
+                {p.no}
+              </Button>
+            </ActionButtons>
           </DialogActions>
         </DialogBody>
       </DialogSurface>
@@ -212,13 +220,15 @@ export function ChoiceDialog(p: {
             </Field>
           </DialogContent>
           <DialogActions>
-            <Button appearance="primary" disabled={busy} onClick={submit}
-              icon={busy ? <LibrixSpinner size={20} /> : undefined}>
-              {p.confirm}
-            </Button>
-            <Button disabled={busy} onClick={p.onClose}>
-              {t("Annuler")}
-            </Button>
+            <ActionButtons>
+              <Button appearance="primary" disabled={busy} onClick={submit}
+                icon={busy ? <LibrixSpinner size={20} /> : undefined}>
+                {p.confirm}
+              </Button>
+              <Button disabled={busy} onClick={p.onClose}>
+                {t("Annuler")}
+              </Button>
+            </ActionButtons>
           </DialogActions>
         </DialogBody>
       </DialogSurface>
@@ -264,6 +274,7 @@ export function NewFolderDialog(p: {
             <Field label={t("Nom du dossier")} validationMessage={error ?? undefined} validationState={error ? "error" : "none"}>
               <Input
                 autoFocus
+                data-initial-focus=""
                 value={name}
                 disabled={busy}
                 onChange={(_, d) => setName(d.value)}
@@ -283,12 +294,14 @@ export function NewFolderDialog(p: {
             )}
           </DialogContent>
           <DialogActions>
-            <Button appearance="primary" disabled={!name.trim() || busy} onClick={submit} icon={busy ? <LibrixSpinner size={20} /> : undefined}>
-              {t("Créer et déplacer")}
-            </Button>
-            <Button disabled={busy} onClick={p.onClose}>
-              {t("Annuler")}
-            </Button>
+            <ActionButtons>
+              <Button appearance="primary" disabled={!name.trim() || busy} onClick={submit} icon={busy ? <LibrixSpinner size={20} /> : undefined}>
+                {t("Créer et déplacer")}
+              </Button>
+              <Button disabled={busy} onClick={p.onClose}>
+                {t("Annuler")}
+              </Button>
+            </ActionButtons>
           </DialogActions>
         </DialogBody>
       </DialogSurface>

@@ -134,6 +134,51 @@ In the same commit as the fix:
 
 Since batch 8, Semgrep (batch 8b) and Clippy (batch 8c) are blocking with no tolerance at all.
 
+## Accessibility
+
+### What `make ui-test` checks
+
+In the three themes, light and dark, on mail, the context menu, the calendar, contacts and every settings section:
+
+- no text below a contrast of 4.5:1 (3:1 for large text);
+- no control without a name for screen readers.
+
+Increased contrast and system-forced colors, simulated by the test browser, are checked as well.
+
+These checks do not see icons, field placeholder text, the compose and preview windows, or what a screen reader actually announces. The manual test below completes them.
+
+### Screen reader test
+
+To be redone before each release, and after any batch that touches the interface. One test per system: Orca on Linux (`Super` + `Alt` + `S` to start and stop it), NVDA on Windows.
+
+Preparation: a mail account with a few messages, including one unread, one flagged and one with an attachment; a calendar with an appointment; a contact. Screen off or eyes elsewhere: only what is spoken counts.
+
+Walkthrough, keyboard only:
+
+1. Start Librix Mail: the window name is announced.
+2. `F6` several times: each zone is named (modules and accounts, folders, messages, reading pane).
+3. In the folders, up and down arrows: folder name, unread count, expanded or collapsed state.
+4. In the list, arrows: sender, subject, date, “Unread”, “Flag”, presence of an attachment, account of the message.
+5. `Enter` on a message: subject, sender and body are read; a warning banner is announced before the body.
+6. `Menu` key or `Shift` + `F10` on a message: each command is read with its shortcut; `Esc` returns focus to the list.
+7. Reply, type a word, send: “To”, “Subject” and body fields are named; sending is announced.
+8. Delete a message: the notice and its “Cancel” button are announced without focus leaving the list.
+9. Calendar: day and time of the chosen slot; title, time and calendar of an appointment; creating an appointment from start to finish.
+10. Contacts: name and address of each row; card read field by field, label included.
+11. Settings: name of each section, open section indicated; label and state of each setting.
+12. A confirmation dialog: title, text and buttons read, focus on the safe button, `Esc` closes it.
+
+For each defect, note: the screen, the element, what is spoken and what should be. A silent element, a name that does not say the action (“button” alone) or lost focus is a defect to fix before the release.
+
+### System settings
+
+To check in the same test:
+
+- **Large text**: Librix Mail text grows, message body included, with nothing cut off.
+- **Increased contrast** (Linux): stronger borders and rules, frame around the selection.
+- **Forced colors** (Windows contrast themes): selection, active module and current day framed; account dots, labels and appointments still colored.
+- **Reduced motion**: no more transitions.
+
 ## SonarQube
 
 SonarQube Community Build runs in an LXC container on the author's Proxmox cluster. It serves as a technical-debt dashboard; it is not a safeguard.

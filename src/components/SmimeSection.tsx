@@ -1,6 +1,6 @@
 import { Button, Checkbox, Field, Input, MessageBar, MessageBarBody } from "@fluentui/react-components";
 import { LibrixSpinner } from "./LibrixSpinner";
-import { ArrowUpload20Regular, ShieldCheckmark20Regular } from "@fluentui/react-icons";
+import { Icon } from "../icons";
 import { useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import { dayDate } from "../format";
@@ -70,7 +70,7 @@ export function SmimeSection({ accountId, email }: { accountId: string; email: s
     }
   };
 
-  if (identity === undefined) return <LibrixSpinner size={20} />;
+  if (identity === undefined) return <LibrixSpinner size={20} aria-label={t("Chargement")} />;
   const now = Date.now() / 1000;
   const expired = !!identity && (identity.notAfter < now || identity.notBefore > now);
 
@@ -79,7 +79,7 @@ export function SmimeSection({ accountId, email }: { accountId: string; email: s
       {identity ? (
         <div className="smime-identity">
           <div className="smime-identity-title">
-            <ShieldCheckmark20Regular />
+            <Icon name="signature-ok" />
             <strong>{identity.name || identity.addresses[0]}</strong>
             <span className="muted">{identity.addresses.join(", ")}</span>
           </div>
@@ -126,7 +126,7 @@ export function SmimeSection({ accountId, email }: { accountId: string; email: s
         }}
       />
       <div className="form-row smime-import">
-        <Button icon={<ArrowUpload20Regular />} disabled={busy} onClick={() => picker.current?.click()}>
+        <Button icon={<Icon name="upload" />} disabled={busy} onClick={() => picker.current?.click()}>
           {file ? file.name : identity ? t("Remplacer le certificat…") : t("Choisir un fichier…")}
         </Button>
         {file && (
@@ -141,7 +141,7 @@ export function SmimeSection({ accountId, email }: { accountId: string; email: s
               />
             </Field>
             <Button appearance="primary" disabled={busy} onClick={() => void doImport()}>
-              {busy ? <LibrixSpinner size={20} /> : t("Importer")}
+              {busy ? <LibrixSpinner size={20} aria-label={t("Import en cours…")} /> : t("Importer")}
             </Button>
           </>
         )}

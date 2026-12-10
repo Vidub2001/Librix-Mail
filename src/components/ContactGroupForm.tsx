@@ -1,10 +1,11 @@
 // Groupes de contacts (lot GR) : nom, carnet et membres d'un groupe.
 import { Avatar, Button, Field, Input, Select } from "@fluentui/react-components";
-import { Delete20Regular, Dismiss16Regular, Mail20Regular, People20Regular, PersonAdd16Regular, Save20Regular, Warning16Regular } from "@fluentui/react-icons";
+import { Icon } from "../icons";
 import { useState } from "react";
 import { groupAddresses, looksLikeAddress, MAX_MEMBERS, memberCandidates, membersOf } from "../contact-groups";
 import { t } from "../i18n";
 import { LibrixSpinner } from "./LibrixSpinner";
+import { incomplete } from "../required";
 import type { Contact, PimCollection } from "../types";
 
 interface Props {
@@ -40,18 +41,18 @@ export function ContactGroupForm({ draft, onChange, all, books, book, onBook, bo
   return (
     <div className="contact-form">
       <div className="contact-head">
-        <Avatar icon={<People20Regular />} size={56} color="brand" aria-hidden />
+        <Avatar icon={<Icon name="group" />} size={56} color="brand" aria-hidden />
         <h2>{draft.name.trim() || t("Nouveau groupe")}</h2>
         <span className="contact-actions">
           {emails.length > 0 && (
-            <Button icon={<Mail20Regular />} onClick={() => onWrite(emails.join("; "))}>
+            <Button icon={<Icon name="mail" />} onClick={() => onWrite(emails.join("; "))}>
               {t("Écrire au groupe")}
             </Button>
           )}
-          <Button appearance="primary" icon={busy ? <LibrixSpinner size={16} aria-label={t("Enregistrement…")} /> : <Save20Regular />} disabled={busy} onClick={onSave}>
+          <Button appearance="primary" icon={busy ? <LibrixSpinner size={16} aria-label={t("Enregistrement…")} /> : <Icon name="save" />} {...incomplete(draft.name.trim() ? undefined : t("Donnez un nom au groupe."), busy)} onClick={onSave}>
             {t("Enregistrer")}
           </Button>
-          <Button icon={<Delete20Regular />} disabled={busy} onClick={onDelete}>
+          <Button icon={<Icon name="delete" />} disabled={busy} onClick={onDelete}>
             {draft.id ? t("Supprimer") : t("Annuler")}
           </Button>
         </span>
@@ -79,7 +80,7 @@ export function ContactGroupForm({ draft, onChange, all, books, book, onBook, bo
               disabled={full}
               placeholder={full ? t("{max} membres au plus", { max: MAX_MEMBERS }) : t("Ajouter un membre : nom ou adresse")}
               aria-label={t("Ajouter un membre")}
-              contentBefore={<PersonAdd16Regular />}
+              contentBefore={<Icon name="contact-add" size={16} />}
               onChange={(_, d) => setQuery(d.value)}
               onKeyDown={(e) => {
                 if (e.key !== "Enter") return;
@@ -113,13 +114,13 @@ export function ContactGroupForm({ draft, onChange, all, books, book, onBook, bo
                   m.contact && <span className="muted">{m.email}</span>
                 ) : (
                   <span className="group-member-problem">
-                    <Warning16Regular /> {m.problem === "missing" ? t("fiche introuvable") : t("sans adresse")}
+                    <Icon name="warning" size={16} /> {m.problem === "missing" ? t("fiche introuvable") : t("sans adresse")}
                   </span>
                 )}
                 <Button
                   size="small"
                   appearance="subtle"
-                  icon={<Dismiss16Regular />}
+                  icon={<Icon name="close" size={16} />}
                   aria-label={t("Retirer {name} du groupe", { name: m.contact ? display(m.contact) : (m.email ?? m.ref) })}
                   title={t("Retirer du groupe")}
                   onClick={() => remove(m.ref)}

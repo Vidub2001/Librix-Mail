@@ -1,11 +1,11 @@
 // Mode portable : mot de passe maître au démarrage (création au premier lancement).
 import { Button, Field, FluentProvider, Input, MessageBar, MessageBarBody } from "@fluentui/react-components";
 import { LibrixSpinner } from "./LibrixSpinner";
-import { LockClosed20Regular } from "@fluentui/react-icons";
+import { Icon } from "../icons";
 import { useState } from "react";
 import { api } from "../api";
 import { t } from "../i18n";
-import { darkTheme, lightTheme, useThemeMode } from "../theme";
+import { useThemeMode } from "../theme";
 
 interface Props {
   /** Premier lancement : le coffre n'existe pas encore, on choisit le mot de passe. */
@@ -35,7 +35,7 @@ export function UnlockScreen({ creating, onUnlocked }: Props) {
   };
 
   return (
-    <FluentProvider theme={theme.dark ? darkTheme : lightTheme} className={theme.dark ? "provider dark" : "provider light"}>
+    <FluentProvider theme={theme.theme} className={theme.className}>
       <div className="unlock-screen">
         <form
           className="unlock-card"
@@ -44,7 +44,7 @@ export function UnlockScreen({ creating, onUnlocked }: Props) {
             void submit();
           }}
         >
-          <LockClosed20Regular className="unlock-icon" />
+          <Icon name="encrypted" className="unlock-icon" />
           <h1>Librix Mail</h1>
           <p className="muted">
             {creating

@@ -2,7 +2,7 @@
 // crédits et licences des composants tiers.
 import { Button, SearchBox } from "@fluentui/react-components";
 import { LibrixSpinner } from "./LibrixSpinner";
-import { ArrowSync16Regular, ChevronDown16Regular, ChevronRight16Regular, Open16Regular } from "@fluentui/react-icons";
+import { Icon } from "../icons";
 import { getVersion } from "@tauri-apps/api/app";
 import { useEffect, useMemo, useState } from "react";
 import { api, runningInTauri } from "../api";
@@ -70,7 +70,7 @@ function UpdateCheck() {
   };
   return (
     <div className="about-update">
-      <Button size="small" icon={<ArrowSync16Regular />} disabled={state.kind === "checking"} onClick={() => void check()}>
+      <Button size="small" icon={<Icon name="sync" size={16} />} disabled={state.kind === "checking"} onClick={() => void check()}>
         {t("Rechercher une mise à jour")}
       </Button>
       <span className="muted" role="status">
@@ -143,7 +143,7 @@ export function AboutSection() {
           return (
             <div key={key} className={expanded ? "about-pkg open" : "about-pkg"}>
               <button type="button" className="about-pkg-row" onClick={() => setOpen(expanded ? null : key)} aria-expanded={expanded}>
-                {expanded ? <ChevronDown16Regular /> : <ChevronRight16Regular />}
+                {expanded ? <Icon name="chevron-down" size={16} /> : <Icon name="chevron-right" size={16} />}
                 <span className="about-pkg-name">{p.name}</span>
                 <span className="muted about-pkg-version">{p.version}</span>
                 <span className="about-pkg-license">{p.license}</span>
@@ -151,7 +151,7 @@ export function AboutSection() {
               {expanded && (
                 <div className="about-pkg-detail">
                   {p.url && (
-                    <Button size="small" appearance="transparent" icon={<Open16Regular />} onClick={() => openLink(p.url)}>
+                    <Button size="small" appearance="transparent" icon={<Icon name="open-window" size={16} />} onClick={() => openLink(p.url)}>
                       {p.url.replace(/^https?:\/\//, "")}
                     </Button>
                   )}
@@ -212,7 +212,7 @@ export function AboutSection() {
               })}
             </p>
           ) : !inventory ? (
-            <LibrixSpinner size={20} />
+            <LibrixSpinner size={20} aria-label={t("Chargement")} />
           ) : (
             <>
               <p className="about-intro">

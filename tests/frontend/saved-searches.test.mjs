@@ -67,3 +67,16 @@ test("DR : entrée du volet des dossiers et boîtes de la recherche", () => {
   assert.deepEqual(inScope(found, "pro").map((m) => m.id), [2]);
   assert.deepEqual(inScope(found, null).map((m) => m.id), [1, 2]);
 });
+
+test("IF3 : « Annuler » remet une recherche supprimée à sa place", async () => {
+  const { removeSearch, restoreSearch, MAX_SAVED_SEARCHES } = await import("../../src/saved-searches.ts");
+  const list = ["a", "b", "c"].map((id) => ({ id, name: `Recherche ${id}`, query: id, accountId: null }));
+  const without = removeSearch(list, "b");
+  assert.deepEqual(restoreSearch(without, list[1], 1).map((s) => s.id), ["a", "b", "c"], "remise à sa place");
+  assert.deepEqual(restoreSearch(list, list[1], 1).map((s) => s.id), ["a", "b", "c"], "déjà là : rien");
+  assert.deepEqual(restoreSearch([], list[1], 5).map((s) => s.id), ["b"], "rang borné à la liste");
+  const taken = [...without, { id: "z", name: "recherche B", query: "z", accountId: null }];
+  assert.deepEqual(restoreSearch(taken, list[1], 1).map((s) => s.id), ["a", "c", "z"], "nom repris entre-temps : rien");
+  const full = Array.from({ length: MAX_SAVED_SEARCHES }, (_, i) => ({ id: `f${i}`, name: `Pleine ${i}`, query: "q", accountId: null }));
+  assert.equal(restoreSearch(full, list[1], 0).length, MAX_SAVED_SEARCHES, "liste pleine : rien");
+});

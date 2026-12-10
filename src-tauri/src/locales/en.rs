@@ -345,6 +345,7 @@ pub(super) static EN: &[(&str, &str)] = &[
     ("Certificat révoqué par son autorité : {addresses}. Demandez-leur un nouveau message signé avec leur nouveau certificat.", "Certificate revoked by its authority: {addresses}. Ask them for a new signed message with their new certificate."),
     ("liste illisible", "unreadable list"),
     ("{n} nouveaux messages", "{n} new messages"),
+    ("Ouvrir", "Open"),
     ("Message non envoyé", "Message not sent"),
     // Annuler l'envoi (lot W1).
     ("Ce message est déjà en attente d'envoi.", "This message is already waiting to be sent."),

@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import { api } from "../api";
 import { t } from "../i18n";
 import type { NewVersion } from "../types";
+import { ActionButtons } from "./ActionButtons";
 
 /** Nouvelle version publiée (lot K1) : lien vers sa page, rien n'est installé ici. */
 export function UpdateDialog(p: { found: NewVersion; onLater: () => void; onSkip: () => void }) {
@@ -31,16 +32,18 @@ export function UpdateDialog(p: { found: NewVersion; onLater: () => void; onSkip
             </Button>
           </DialogActions>
           <DialogActions position="end">
-            <Button onClick={p.onLater}>{t("Plus tard")}</Button>
-            <Button
-              appearance="primary"
-              onClick={() => {
-                void api.openUrl(p.found.url);
-                p.onLater();
-              }}
-            >
-              {t("Voir la version")}
-            </Button>
+            <ActionButtons>
+              <Button
+                appearance="primary"
+                onClick={() => {
+                  void api.openUrl(p.found.url);
+                  p.onLater();
+                }}
+              >
+                {t("Voir la version")}
+              </Button>
+              <Button onClick={p.onLater}>{t("Plus tard")}</Button>
+            </ActionButtons>
           </DialogActions>
         </DialogBody>
       </DialogSurface>

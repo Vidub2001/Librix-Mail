@@ -1,29 +1,21 @@
-import {
-  Archive20Regular,
-  Delete20Regular,
-  Drafts20Regular,
-  Folder20Regular,
-  MailInbox20Regular,
-  Send20Regular,
-  Warning20Regular,
-} from "@fluentui/react-icons";
+import { Icon } from "../icons";
 import type { FolderRole } from "../types";
 
 export function FolderIcon({ role }: { role: FolderRole }) {
   switch (role) {
     case "inbox":
-      return <MailInbox20Regular />;
+      return <Icon name="inbox" />;
     case "drafts":
-      return <Drafts20Regular />;
+      return <Icon name="drafts" />;
     case "sent":
-      return <Send20Regular />;
+      return <Icon name="sent" />;
     case "archive":
-      return <Archive20Regular />;
+      return <Icon name="archive" />;
     case "trash":
-      return <Delete20Regular />;
+      return <Icon name="delete" />;
     case "junk":
-      return <Warning20Regular />;
+      return <Icon name="warning" />;
     default:
-      return <Folder20Regular />;
+      return <Icon name="folder" />;
   }
 }

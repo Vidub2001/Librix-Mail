@@ -19,6 +19,37 @@
   --preview-accent: #6cb1ef;
   color-scheme: dark;
 }
+/* Thèmes Graphite et Brume (lot IFT) : mêmes couleurs que la fenêtre principale. */
+:root[data-lx-theme="graphite"] {
+  --preview-bg: #e4e4e1;
+  --preview-fg: #15181c;
+  --preview-line: #d2d2ce;
+  --preview-hover: #dededa;
+  --preview-accent: #0b5cad;
+}
+:root[data-lx-theme="graphite"][data-theme="dark"] {
+  --preview-bg: #1c1d20;
+  --preview-bar: #202124;
+  --preview-fg: #ececed;
+  --preview-line: #303236;
+  --preview-hover: #2c2e33;
+  --preview-accent: #8ab8f0;
+}
+:root[data-lx-theme="mist"] {
+  --preview-bg: #dfe9f5;
+  --preview-fg: #14263a;
+  --preview-line: #cddaea;
+  --preview-hover: #d5e3f3;
+  --preview-accent: #1565c0;
+}
+:root[data-lx-theme="mist"][data-theme="dark"] {
+  --preview-bg: #16263a;
+  --preview-bar: #18283a;
+  --preview-fg: #e8f0f8;
+  --preview-line: #25384d;
+  --preview-hover: #24384f;
+  --preview-accent: #8cc8ff;
+}
 html,
 body,
 #root {

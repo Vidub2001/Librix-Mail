@@ -25,7 +25,7 @@ SHELL  := /bin/bash
 PYTHON ?= python3
 # Image du scanner SonarQube, épinglée par son empreinte (audit 0.5.0) : elle
 # reçoit le jeton SonarQube et le réseau de l'hôte. Voir `make sonar`.
-SONAR_SCANNER_IMAGE ?=
+SONAR_SCANNER_IMAGE ?= sonarsource/sonar-scanner-cli@sha256:8bb84373f00346f9a579adb7ccb2999f8cd050ab7167fa9ae08a16069de03c84
 OUT    := target/audit
 CLIPPY_JSON := $(OUT)/clippy.json
 # Version de l'application (src-tauri/Cargo.toml), envoyée à SonarQube (lot L1) :

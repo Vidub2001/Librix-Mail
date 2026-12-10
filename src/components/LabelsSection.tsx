@@ -3,7 +3,7 @@
 // rangé sur le serveur avec le message : Thunderbird et les autres
 // ordinateurs la retrouvent.
 import { Button, Input, Menu, MenuPopover, MenuTrigger } from "@fluentui/react-components";
-import { Add20Regular, ArrowDown20Regular, ArrowUp20Regular, Delete20Regular } from "@fluentui/react-icons";
+import { Icon } from "../icons";
 import { useState } from "react";
 import { colorName } from "../colors";
 import { t } from "../i18n";
@@ -87,7 +87,7 @@ export function LabelsSection() {
               />
               <Button
                 appearance="subtle"
-                icon={<ArrowUp20Regular />}
+                icon={<Icon name="move-up" />}
                 disabled={i === 0}
                 aria-label={t("Monter « {name} »", { name: v.name })}
                 title={t("Monter")}
@@ -95,7 +95,7 @@ export function LabelsSection() {
               />
               <Button
                 appearance="subtle"
-                icon={<ArrowDown20Regular />}
+                icon={<Icon name="move-down" />}
                 disabled={i === defs.length - 1}
                 aria-label={t("Descendre « {name} »", { name: v.name })}
                 title={t("Descendre")}
@@ -103,7 +103,7 @@ export function LabelsSection() {
               />
               <Button
                 appearance="subtle"
-                icon={<Delete20Regular />}
+                icon={<Icon name="delete" />}
                 disabled={v.builtin}
                 aria-label={t("Supprimer « {name} »", { name: v.name })}
                 title={v.builtin ? t("Étiquette de Thunderbird : elle peut être renommée, pas supprimée") : t("Supprimer")}
@@ -126,7 +126,7 @@ export function LabelsSection() {
             maxLength={40}
             onChange={(_, d) => setName(d.value)}
           />
-          <Button type="submit" icon={<Add20Regular />} disabled={!name.trim() || defs.length >= MAX_LABELS}>
+          <Button type="submit" icon={<Icon name="add" />} disabled={!name.trim() || defs.length >= MAX_LABELS}>
             {t("Ajouter")}
           </Button>
         </form>

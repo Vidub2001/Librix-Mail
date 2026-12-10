@@ -1,23 +1,15 @@
-import { Button } from "@fluentui/react-components";
-import {
-  CalendarLtr24Regular,
-  QuestionCircle24Regular,
-  Mail24Filled,
-  PeopleList24Regular,
-  Settings24Regular,
-  WeatherMoon20Regular,
-  WeatherSunny20Regular,
-} from "@fluentui/react-icons";
+import { Icon } from "../icons";
+import type { ReactElement } from "react";
 import logo from "../assets/logo.png";
 import type { Account } from "../types";
 import { t } from "../i18n";
 import { withKeys } from "../shortcuts";
+import { LibrixSpinner } from "./LibrixSpinner";
 
 interface Props {
   accounts: Account[];
   /** Compte du dossier affiché ; null pour la vue unifiée. */
   activeAccountId: string | null;
-  unifiedActive: boolean;
   dark: boolean;
   onUnified: () => void;
   onAccount: (accountId: string) => void;
@@ -28,6 +20,9 @@ interface Props {
   /** Vue affichée : courrier, agenda ou contacts. */
   view: "mail" | "calendar" | "contacts";
   onView: (view: "calendar" | "contacts") => void;
+  /** Courrier, agendas et contacts relus sur les serveurs (lot IFD). */
+  onSync: () => void;
+  syncing: boolean;
 }
 
 /** Deux initiales : « Mailo 1 » → « M1 », « Gmail perso » → « GP ». */
@@ -37,19 +32,55 @@ function initials(name: string): string {
   return letters.toUpperCase();
 }
 
-/** Barre verticale de gauche : logo, boîte unifiée, un avatar par compte, réglages. */
+/** Entrée de la barre latérale : une icône et son nom dessous (docs/CHARTE.md). */
+function Entry(p: {
+  icon: ReactElement;
+  label: string;
+  /** Nom accessible, s'il en dit plus que le nom affiché (qu'il contient). */
+  name?: string;
+  title?: string;
+  active?: boolean;
+  /** Travail en cours : l'entrée le dit et ne relance rien. */
+  busy?: boolean;
+  /** Raccourci clavier annoncé (`aria-keyshortcuts`). */
+  keys?: string;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      className={p.active ? "navrail-entry active" : "navrail-entry"}
+      title={p.title}
+      aria-label={p.name}
+      aria-current={p.active ? "page" : undefined}
+      aria-busy={p.busy || undefined}
+      aria-keyshortcuts={p.keys}
+      onClick={p.busy ? undefined : p.onClick}
+    >
+      {p.icon}
+      <span className="navrail-entry-label">{p.label}</span>
+    </button>
+  );
+}
+
+/**
+ * Barre latérale (lot IFD) : icône de Librix Mail, modules nommés, comptes ;
+ * en bas, « Synchroniser », « Aide », la bascule clair/sombre et « Paramètres »,
+ * l'un sous l'autre.
+ */
 export function NavRail(p: Props) {
   return (
-    <nav className="navrail" aria-label={t("Comptes")}>
+    <nav className="navrail" aria-label={t("Modules et comptes")}>
       <img className="navrail-logo" src={logo} alt="Librix Mail" title="Librix Mail" />
-      <Button
-        appearance="subtle"
-        className={p.view === "mail" && p.unifiedActive ? "navrail-btn active" : "navrail-btn"}
-        icon={<Mail24Filled />}
+      <Entry
+        icon={<Icon name="mail" />}
+        label={t("Courrier")}
         title={t("Boîte de réception unifiée")}
-        aria-label={t("Boîte de réception unifiée")}
+        active={p.view === "mail"}
         onClick={p.onUnified}
       />
+      <Entry icon={<Icon name="calendar" />} label={t("Agenda")} active={p.view === "calendar"} onClick={() => p.onView("calendar")} />
+      <Entry icon={<Icon name="contacts" />} label={t("Contacts")} active={p.view === "contacts"} onClick={() => p.onView("contacts")} />
       <div className="navrail-accounts">
         {p.accounts.map((a) => (
           <button
@@ -67,47 +98,29 @@ export function NavRail(p: Props) {
         ))}
       </div>
       <span className="navrail-spacer" />
-      <Button
-        appearance="subtle"
-        className={p.view === "calendar" ? "navrail-btn active" : "navrail-btn"}
-        icon={<CalendarLtr24Regular />}
-        title={t("Agenda")}
-        aria-label={t("Agenda")}
-        onClick={() => p.onView("calendar")}
+      <Entry
+        icon={p.syncing ? <LibrixSpinner size={20} /> : <Icon name="sync" />}
+        label={t("Synchroniser")}
+        name={t("Tout synchroniser")}
+        title={t("Relire le courrier, les agendas et les contacts sur les serveurs")}
+        busy={p.syncing}
+        onClick={p.onSync}
       />
-      <Button
-        appearance="subtle"
-        className={p.view === "contacts" ? "navrail-btn active" : "navrail-btn"}
-        icon={<PeopleList24Regular />}
-        title={t("Contacts")}
-        aria-label={t("Contacts")}
-        onClick={() => p.onView("contacts")}
-      />
-      <Button
-        appearance="subtle"
-        className="navrail-btn"
-        icon={<QuestionCircle24Regular />}
+      <Entry
+        icon={<Icon name="help" />}
+        label={t("Aide")}
+        name={t("Aide : raccourcis clavier")}
         title={withKeys(t("Raccourcis clavier"), "help")}
-        aria-label={t("Raccourcis clavier")}
-        aria-keyshortcuts="?"
+        keys="?"
         onClick={p.onShortcuts}
       />
-      <Button
-        appearance="subtle"
-        className="navrail-btn"
-        icon={p.dark ? <WeatherSunny20Regular /> : <WeatherMoon20Regular />}
-        title={p.dark ? t("Thème clair") : t("Thème sombre")}
-        aria-label={p.dark ? t("Thème clair") : t("Thème sombre")}
+      <Entry
+        icon={p.dark ? <Icon name="theme-light" /> : <Icon name="theme-dark" />}
+        label={p.dark ? t("Clair") : t("Sombre")}
+        name={p.dark ? t("Thème clair") : t("Thème sombre")}
         onClick={p.onToggleTheme}
       />
-      <Button
-        appearance="subtle"
-        className="navrail-btn"
-        icon={<Settings24Regular />}
-        title={t("Comptes et paramètres")}
-        aria-label={t("Comptes et paramètres")}
-        onClick={p.onSettings}
-      />
+      <Entry icon={<Icon name="settings" />} label={t("Paramètres")} name={t("Comptes et paramètres")} onClick={p.onSettings} />
     </nav>
   );
 }

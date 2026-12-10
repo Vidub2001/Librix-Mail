@@ -14,7 +14,7 @@ import { MovePicker } from "./components/MovePicker";
 import { rememberMoveTarget } from "./move-targets";
 import { ReconnectBar } from "./components/ReconnectBar";
 import { listen } from "@tauri-apps/api/event";
-import { api, runningInTauri } from "./api";
+import { api, NOTIFICATION_OPENED, runningInTauri, type NotificationTarget } from "./api";
 import { backups, clearBackup } from "./drafts";
 import { loadLabels, useMailSettings } from "./settings";
 import { labelSearch, labelsOf } from "./labels";
@@ -22,7 +22,7 @@ import { LabelChips, LabelMenuList, LabelPanel, labelState } from "./components/
 import { conversationsIn, useGeneral } from "./general";
 import { mergeConversations, threadRows, withConversations } from "./conversations";
 import { useReminders } from "./reminders";
-import { announceArrivals, exemptFromRules, newRule, runInboxRules, type Rule } from "./rules";
+import { announceArrivals, announcedSeen, exemptFromRules, newRule, runInboxRules, settleAnnounced, type Rule } from "./rules";
 import { returnDue, snooze, type LaterDeps } from "./later";
 import { MDN_SENT, RECEIPT_ASK, receiptAction } from "./receipts";
 import { ReceiptBar } from "./components/ReceiptBar";
@@ -33,7 +33,7 @@ import { answerInvitation, applyInvitation, eventWhen } from "./invitation";
 import { announceInvitations, newInvitations } from "./invites";
 import { failedInit, followUpDraft, newDraft, replyDraft } from "./compose";
 import { FOLLOW_UP_ID, followUpOf, isDue, newlyDue } from "./follow-up";
-import { addSearch, inScope, removeSearch, renameSearch, saveSearches, searchOfEntry, SEARCH_PREFIX, useSavedSearches, type SavedSearch } from "./saved-searches";
+import { addSearch, inScope, loadSearches, removeSearch, renameSearch, restoreSearch, saveSearches, searchOfEntry, SEARCH_PREFIX, useSavedSearches, type SavedSearch } from "./saved-searches";
 import { SaveSearchDialog } from "./components/SavedSearch";
 import { FollowUpDialog, FollowUpList, FollowUpPanel } from "./components/FollowUp";
 import { withViews } from "./body-views";
@@ -42,7 +42,8 @@ import { isUnified, members, mergeLists, unifiedFolder, unifiedId } from "./unif
 import { applySync, knownRevisions, type KnownList } from "./lists";
 import { ActionBar } from "./components/ActionBar";
 import { StatusBar } from "./components/StatusBar";
-import { darkTheme, lightTheme, useThemeMode } from "./theme";
+import { focusNextZone, isZoneKey } from "./zones";
+import { useThemeMode } from "./theme";
 import { locale, t } from "./i18n";
 import { FolderPane, SCHEDULED_ID } from "./components/FolderPane";
 import { ScheduledList } from "./components/ScheduledList";
@@ -56,8 +57,10 @@ import { UpdateDialog } from "./components/UpdateDialog";
 import { AgendaColumn } from "./components/AgendaColumn";
 import { loadAgendaShown, saveAgendaShown } from "./agenda";
 import { PIM_CHANGED } from "./api";
+import { CommandPalette } from "./components/CommandPalette";
 import { ShortcutsDialog } from "./components/ShortcutsDialog";
-import { shortcutFor, type ShortcutId } from "./shortcuts";
+import { shortcutCommands, type PaletteCommand } from "./palette";
+import { isHelpKey, shortcutFor, type ShortcutId } from "./shortcuts";
 import type {
   Account,
   MailChanged,
@@ -74,6 +77,7 @@ import type {
   SendReport,
 } from "./types";
 import { LibrixSpinner } from "./components/LibrixSpinner";
+import { defaultPaneWidths, rootFontSize } from "./text-scale";
 import { ConversationStrip } from "./components/ConversationStrip";
 
 /** Erreur due à l'absence de réseau (et non à un compte mal configuré) ? */
@@ -145,7 +149,7 @@ function Loading() {
 export default function App() {
   const theme = useThemeMode();
   return (
-    <FluentProvider theme={theme.dark ? darkTheme : lightTheme} className={theme.dark ? "provider dark" : "provider light"}>
+    <FluentProvider theme={theme.theme} className={theme.className}>
       <Shell theme={theme} />
     </FluentProvider>
   );
@@ -189,6 +193,8 @@ function Shell({ theme }: { theme: ReturnType<typeof useThemeMode> }) {
   const [syncingList, setSyncingList] = useState(false);
   const [selectedIds, setSelectedIds] = useState<number[]>([]);
   const [current, setCurrent] = useState<Message | null>(null);
+  /** Message à sélectionner quand le dossier demandé s'affiche (clic sur une notification, lot IF7b). */
+  const openOnArrival = useRef<number | null>(null);
   const [loadingMessage, setLoadingMessage] = useState(false);
   const [search, setSearch] = useState("");
   /** Recherche dans tous les dossiers : résultats affichés à la place du dossier. */
@@ -290,6 +296,7 @@ function Shell({ theme }: { theme: ReturnType<typeof useThemeMode> }) {
   const [dialog, setDialog] = useState<JSX.Element | null>(null);
   /** Fenêtre d'aide des raccourcis clavier (lot V). */
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
 
   // Le menu du moteur web (Précédent, Recharger, Inspecter…) n'a rien à faire ici ;
   // il reste dans les champs de saisie pour copier-coller.
@@ -312,7 +319,7 @@ function Shell({ theme }: { theme: ReturnType<typeof useThemeMode> }) {
     } catch {
       // valeurs par défaut
     }
-    return { folder: 250, list: 400 };
+    return defaultPaneWidths(rootFontSize(), window.innerWidth);
   });
 
   useEffect(() => {
@@ -520,7 +527,10 @@ function Shell({ theme }: { theme: ReturnType<typeof useThemeMode> }) {
     setSearchResults(null);
     setSearchQuery("");
     setSearching(false);
-    setSelectedIds([]);
+    // Message à ouvrir à l'arrivée dans le dossier (clic sur une notification, lot IF7b).
+    const opening = openOnArrival.current;
+    openOnArrival.current = null;
+    setSelectedIds(opening === null ? [] : [opening]);
     setCurrent(null);
     setMessages([]);
     setSyncingList(false);
@@ -589,6 +599,8 @@ function Shell({ theme }: { theme: ReturnType<typeof useThemeMode> }) {
     const report = await runInboxRules(foldersRef.current);
     if (!report) return;
     if (announce) announceArrivals(report.arrivals, accountsRef.current);
+    // Messages annoncés lus ailleurs ou partis de la boîte : notification retirée (lot IF7b).
+    void settleAnnounced();
     // Absence répondue par Librix Mail (lot AC) : le backend ne répond qu'aux
     // comptes concernés, une fois par expéditeur.
     if (report.kept.length > 0) {
@@ -720,6 +732,8 @@ function Shell({ theme }: { theme: ReturnType<typeof useThemeMode> }) {
       .then(async (m) => {
         if (cancelled) return;
         setCurrent(m);
+        // Message ouvert : s'il venait d'être annoncé, sa notification n'a plus d'objet (lot IF7b).
+        announcedSeen([m.id]);
         // Aperçu recalculé sur le message entier (le backend met aussi son cache à jour).
         patchList((list) => list.map((x) => (x.id === m.id && x.preview !== m.preview ? { ...x, preview: m.preview } : x)));
         if (!m.flags.seen) {
@@ -825,7 +839,9 @@ function Shell({ theme }: { theme: ReturnType<typeof useThemeMode> }) {
   };
 
   /** Retire `ids` de la liste affichée, ou les y remet (`false`). */
-  const hide = (ids: number[], hidden = true) =>
+  const hide = (ids: number[], hidden = true) => {
+    // Messages supprimés, déplacés ou mis de côté : plus rien à annoncer pour eux (lot IF7b).
+    if (hidden) announcedSeen(ids);
     setHiding((old) => {
       const next = new Set(old);
       for (const id of ids) {
@@ -834,6 +850,7 @@ function Shell({ theme }: { theme: ReturnType<typeof useThemeMode> }) {
       }
       return next;
     });
+  };
 
   /**
    * Déplacement ou suppression en tâche de fond (lot J11a) : les messages
@@ -1009,19 +1026,29 @@ function Shell({ theme }: { theme: ReturnType<typeof useThemeMode> }) {
       />,
     );
 
-  const deleteSavedSearch = (s: SavedSearch) =>
-    setDialog(
-      <ConfirmDialog
-        title={t("Supprimer la recherche")}
-        message={t("« {name} » disparaîtra du volet des dossiers. Les messages trouvés ne sont pas touchés.", { name: s.name })}
-        confirm={t("Supprimer")}
-        onConfirm={async () => {
-          saveSearches(removeSearch(savedSearches, s.id));
-          if (activeSearch === s.id) closeSearch();
-        }}
-        onClose={() => setDialog(null)}
-      />,
+  /**
+   * Supprimer une recherche enregistrée : sans confirmation (lot IF3), puisque
+   * rien n'est perdu d'autre que son nom et ses critères ; l'avis propose
+   * « Annuler », qui la remet à sa place.
+   */
+  const deleteSavedSearch = (s: SavedSearch) => {
+    const index = savedSearches.findIndex((x) => x.id === s.id);
+    saveSearches(removeSearch(savedSearches, s.id));
+    if (activeSearch === s.id) closeSearch();
+    const toastId = `search-removed-${s.id}`;
+    const undo = () => {
+      dismissToast(toastId);
+      // Liste relue : d'autres recherches ont pu changer depuis la suppression.
+      saveSearches(restoreSearch(loadSearches(), s, index));
+    };
+    dispatchToast(
+      <Toast>
+        <ToastTitle action={<Link onClick={undo}>{t("Annuler")}</Link>}>{t("Recherche supprimée")}</ToastTitle>
+        <ToastBody>{s.name}</ToastBody>
+      </Toast>,
+      { toastId, intent: "info", timeout: 8000 },
     );
+  };
 
   // ---------------------------------------------------------- actions hors connexion
 
@@ -1043,6 +1070,7 @@ function Shell({ theme }: { theme: ReturnType<typeof useThemeMode> }) {
       api.setSeen(ids, seen),
       () => {
         patchList((list) => withFlag(list, ids, "seen", seen));
+        if (seen) announcedSeen(ids);
         setFolders((fs) =>
           fs.map((f) => (f.id === m.folderId ? { ...f, unread: Math.max(0, f.unread + (seen ? -changed : changed)) } : f)),
         );
@@ -1276,6 +1304,12 @@ function Shell({ theme }: { theme: ReturnType<typeof useThemeMode> }) {
       setPimVersion((v) => v + 1);
     }
   };
+  /** « Synchroniser » de la barre latérale (lot IFD) : dossiers, liste affichée, agendas et contacts. */
+  const syncAll = () => {
+    void reloadFolders();
+    if (folderRef.current) void reloadMessages(folderRef.current);
+    void syncPim(true);
+  };
   const syncPimRef = useRef(syncPim);
   syncPimRef.current = syncPim;
 
@@ -1343,6 +1377,7 @@ function Shell({ theme }: { theme: ReturnType<typeof useThemeMode> }) {
       api.setSeen(actionIds, !allSeen),
       () => {
         patchList((list) => withFlag(list, actionIds, "seen", !allSeen));
+        if (!allSeen) announcedSeen(actionIds);
         void reloadFolders();
       },
       fail,
@@ -1409,6 +1444,7 @@ function Shell({ theme }: { theme: ReturnType<typeof useThemeMode> }) {
       api.setSeen(ids, seen),
       () => {
         patchList((list) => withFlag(list, ids, "seen", seen));
+        if (seen) announcedSeen(ids);
         void reloadFolders();
       },
       fail,
@@ -1515,6 +1551,29 @@ function Shell({ theme }: { theme: ReturnType<typeof useThemeMode> }) {
     );
   };
 
+  /**
+   * Ce que fait chaque raccourci de la vue Mail : une seule table, pour les
+   * touches et pour la palette de commandes (lot IFP).
+   */
+  const shortcutActions = (): Partial<Record<ShortcutId, () => void>> => {
+    const some = selectedIds.length > 0;
+    return {
+      compose: startCompose,
+      reply: () => startReply("reply"),
+      replyAll: () => startReply("replyAll"),
+      forward: () => startReply("forward"),
+      seen: () => some && void toggleSeen(),
+      flag: () => some && void toggleFlag(),
+      archive: () => some && moveToRole("archive", t("Archive")),
+      delete: () => some && deleteIds(actionIds),
+      // Suivant, précédent : comme les flèches dans la liste (pages chargées au besoin).
+      next: () => listKey("ArrowDown"),
+      previous: () => listKey("ArrowUp"),
+      search: () => document.querySelector<HTMLInputElement>(".list-search input")?.focus(),
+      help: () => setShortcutsOpen(true),
+    };
+  };
+
   // Raccourcis clavier (lot V ; Suppr depuis le lot F5). Seulement dans la vue
   // Mail, hors d'un champ de saisie, sans paramètres ni fenêtre de dialogue
   // ouverts : la sélection de mails reste en mémoire dans l'agenda ou les
@@ -1523,29 +1582,36 @@ function Shell({ theme }: { theme: ReturnType<typeof useThemeMode> }) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement;
-      if (target.closest("input, textarea, select, [contenteditable], [role='dialog'], [role='menu']")) return;
-      if (view !== "mail" || settingsOpen || dialog !== null || shortcutsOpen) return;
+      const covered = settingsOpen || dialog !== null || shortcutsOpen || paletteOpen;
+      // F6, Maj+F6 (lot IF2) : zone suivante ou précédente, dans tous les modules,
+      // champs de saisie compris ; pas sous un dialogue ni dans un menu.
+      if (isZoneKey(e) && !target.closest("[role='dialog'], [role='menu']") && !covered) {
+        if (focusNextZone(e.shiftKey)) e.preventDefault();
+        return;
+      }
       const id = shortcutFor(e);
+      // Ctrl+K (lot IFP) et F1 (lot IF7) : palette de commandes et aide, dans tous
+      // les modules, champs de saisie compris ; pas sous un dialogue ni dans un menu.
+      if (id === "palette" || isHelpKey(e)) {
+        if (covered || target.closest("[role='dialog'], [role='menu']")) return;
+        e.preventDefault();
+        if (id === "palette") setPaletteOpen(true);
+        else setShortcutsOpen(true);
+        return;
+      }
+      if (target.closest("input, textarea, select, [contenteditable], [role='dialog'], [role='menu']")) return;
+      if (covered) return;
+      // « ? » : l'aide aussi dans l'agenda et les contacts (lot IF7).
+      if (id === "help") {
+        e.preventDefault();
+        setShortcutsOpen(true);
+        return;
+      }
+      if (view !== "mail") return;
       if (id === null) return;
-      const some = selectedIds.length > 0;
-      const run: Partial<Record<ShortcutId, () => void>> = {
-        compose: startCompose,
-        reply: () => startReply("reply"),
-        replyAll: () => startReply("replyAll"),
-        forward: () => startReply("forward"),
-        seen: () => some && void toggleSeen(),
-        flag: () => some && void toggleFlag(),
-        archive: () => some && moveToRole("archive", t("Archive")),
-        delete: () => some && deleteIds(actionIds),
-        // Suivant, précédent : comme les flèches dans la liste (pages chargées au besoin).
-        next: () => listKey("ArrowDown"),
-        previous: () => listKey("ArrowUp"),
-        search: () => document.querySelector<HTMLInputElement>(".list-search input")?.focus(),
-        help: () => setShortcutsOpen(true),
-      };
       // Étiquettes au clavier (lot ET) : 1 à 9 dans l'ordre de la liste, 0 pour toutes les retirer.
       if (id === "label" || id === "unlabel") {
-        if (!some) return;
+        if (selectedIds.length === 0) return;
         e.preventDefault();
         if (id === "unlabel") return void clearLabels(actionIds);
         const view = labelViews[Number(e.key) - 1];
@@ -1554,7 +1620,7 @@ function Shell({ theme }: { theme: ReturnType<typeof useThemeMode> }) {
         void setLabel(actionIds, view.key, labelState(lists, view.key) !== true);
         return;
       }
-      const action = run[id];
+      const action = shortcutActions()[id];
       if (!action) return;
       e.preventDefault();
       action();
@@ -1562,6 +1628,56 @@ function Shell({ theme }: { theme: ReturnType<typeof useThemeMode> }) {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   });
+
+  /**
+   * Commandes de la palette (lot IFP) : celles des raccourcis, puis les modules
+   * et les réglages. Une commande sans objet dans le contexte reste affichée,
+   * avec la raison.
+   */
+  const paletteCommands = (): PaletteCommand[] => {
+    const elsewhere = view === "mail" ? undefined : t("Disponible dans le courrier");
+    const noSelection = elsewhere ?? (selectedIds.length > 0 ? undefined : t("Aucun message sélectionné"));
+    const noMessage = elsewhere ?? (current ? undefined : t("Aucun message ouvert"));
+    // Imprimer et passer d'un lien à l'autre appartiennent au volet de lecture,
+    // qui écoute les touches : la palette lui envoie celle du raccourci.
+    const press = (key: string, ctrlKey = false) => () =>
+      document.body.dispatchEvent(new KeyboardEvent("keydown", { key, ctrlKey, bubbles: true }));
+    return [
+      ...shortcutCommands(
+        {
+          ...shortcutActions(),
+          unlabel: () => void clearLabels(actionIds),
+          print: press("p", true),
+          link: press("l"),
+        },
+        {
+          reply: noMessage,
+          replyAll: noMessage,
+          forward: noMessage,
+          print: noMessage,
+          link: noMessage,
+          seen: noSelection,
+          flag: noSelection,
+          archive: noSelection,
+          delete: noSelection,
+          unlabel: noSelection,
+          next: elsewhere,
+          previous: elsewhere,
+          search: elsewhere,
+        },
+      ),
+      { id: "view-mail", label: t("Courrier"), run: () => setView("mail") },
+      { id: "view-calendar", label: t("Agenda"), run: () => openView("calendar") },
+      { id: "view-contacts", label: t("Contacts"), run: () => openView("contacts") },
+      { id: "sync", label: t("Tout synchroniser"), run: syncAll },
+      {
+        id: "theme",
+        label: theme.dark ? t("Thème clair") : t("Thème sombre"),
+        run: () => theme.setMode(theme.dark ? "light" : "dark"),
+      },
+      { id: "settings", label: t("Comptes et paramètres"), run: () => setSettingsOpen(true) },
+    ];
+  };
 
   /** Touche transmise à la liste des messages, qui prend le focus. */
   const listKey = (key: string) => {
@@ -2038,6 +2154,36 @@ function Shell({ theme }: { theme: ReturnType<typeof useThemeMode> }) {
     };
   }, []);
 
+  // Clic sur une notification du bureau (lot IF7b) : le backend a montré la
+  // fenêtre ; ici, on l'amène sur ce que la notification annonçait.
+  const openTargetRef = useRef<(target: NotificationTarget) => void>(() => {});
+  openTargetRef.current = (target) => {
+    if (settingsOpen || dialog !== null) return; // un formulaire est ouvert : on n'y touche pas
+    if (target.kind === "message") {
+      setView("mail");
+      setSearch("");
+      const shown = folderRef.current;
+      const here = shown === target.folder || (shown !== null && isUnified(shown) && members(shown, foldersRef.current).some((f) => f.id === target.folder));
+      if (here) {
+        setSelectedIds([target.id]);
+      } else {
+        openOnArrival.current = target.id;
+        setFolderId(target.folder);
+      }
+    } else if (target.kind === "inbox") {
+      showAccount(target.account);
+    } else if (target.kind === "day") {
+      openCalendarDay(target.day);
+    }
+  };
+  useEffect(() => {
+    if (!runningInTauri) return;
+    const unlisten = listen<NotificationTarget>(NOTIFICATION_OPENED, (e) => openTargetRef.current(e.payload));
+    return () => {
+      unlisten.then((f) => f(), () => {});
+    };
+  }, []);
+
   const startReply = (mode: "reply" | "replyAll" | "forward") => {
     // Citation : corps nettoyé demandé au backend s'il manque (audit P7).
     if (current) withViews(current).then((m) => openComposeWindow(replyDraft(mode, m, accounts)), fail);
@@ -2301,7 +2447,6 @@ function Shell({ theme }: { theme: ReturnType<typeof useThemeMode> }) {
       <NavRail
         accounts={accounts}
         activeAccountId={isUnified(folderId) ? null : (currentFolder?.accountId ?? null)}
-        unifiedActive={isUnified(folderId)}
         dark={theme.dark}
         onUnified={showUnified}
         onAccount={showAccount}
@@ -2310,6 +2455,8 @@ function Shell({ theme }: { theme: ReturnType<typeof useThemeMode> }) {
         onShortcuts={() => setShortcutsOpen(true)}
         view={view}
         onView={openView}
+        onSync={syncAll}
+        syncing={foldersLoading || syncingList || pimSyncing}
       />
       {view === "calendar" && (
         <main className="main">
@@ -2408,7 +2555,7 @@ function Shell({ theme }: { theme: ReturnType<typeof useThemeMode> }) {
             aria-orientation="vertical"
             title={t("Glisser pour régler la largeur (double-clic : par défaut)")}
             onMouseDown={startResize("folder")}
-            onDoubleClick={() => setWidths((w) => ({ ...w, folder: 250 }))}
+            onDoubleClick={() => setWidths((w) => ({ ...w, folder: defaultPaneWidths(rootFontSize(), window.innerWidth).folder }))}
           />
           {showScheduled ? (
             <ScheduledList
@@ -2505,7 +2652,7 @@ function Shell({ theme }: { theme: ReturnType<typeof useThemeMode> }) {
             }
             onMouseDown={startResize(layout === "bottom" ? "height" : "list")}
             onDoubleClick={() =>
-              layout === "bottom" ? setListHeight(320) : setWidths((w) => ({ ...w, list: 400 }))
+              layout === "bottom" ? setListHeight(320) : setWidths((w) => ({ ...w, list: defaultPaneWidths(rootFontSize(), window.innerWidth).list }))
             }
           />
           )}
@@ -2640,6 +2787,8 @@ function Shell({ theme }: { theme: ReturnType<typeof useThemeMode> }) {
           <SettingsDialog
             themeMode={theme.mode}
             onThemeMode={theme.setMode}
+            themeName={theme.name}
+            onThemeName={theme.setName}
             open={settingsOpen}
             ruleDraft={ruleDraft}
             onClose={() => {
@@ -2655,6 +2804,7 @@ function Shell({ theme }: { theme: ReturnType<typeof useThemeMode> }) {
       {dialog}
       {update.found && <UpdateDialog found={update.found} onLater={update.later} onSkip={update.skip} />}
       {shortcutsOpen && <ShortcutsDialog onClose={() => setShortcutsOpen(false)} />}
+      {paletteOpen && <CommandPalette commands={paletteCommands()} onClose={() => setPaletteOpen(false)} />}
       <Toaster toasterId={toasterId} position="bottom-end" />
     </div>
   );

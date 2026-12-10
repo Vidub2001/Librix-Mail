@@ -1,6 +1,7 @@
 // Groupes de contacts (lot GR) : membres d'un groupe, comme le backend
 // (`pim::group_addresses`). Un membre est l'`UID` d'une fiche (comparé sans
 // `urn:uuid:` ni casse) ou une adresse (`mailto:`).
+import { isPlausibleEmail } from "./text";
 import type { Contact } from "./types";
 
 /** Membres d'un groupe, au plus (comme `pimfmt::MAX_MEMBERS`). */
@@ -62,5 +63,7 @@ export function memberCandidates(group: Contact, all: readonly Contact[], query:
 
 /** Saisie qui ressemble à une adresse, à ajouter telle quelle (`mailto:`). */
 export function looksLikeAddress(text: string): boolean {
-  return /^[^\s@<>,;"]+@[^\s@<>,;"]+\.[^\s@<>,;"]+$/.test(text.trim());
+  // Sans expression à retour arrière : temps linéaire, quelle que soit la saisie (comme le lot L2).
+  const typed = text.trim();
+  return !/[<>,;"]/.test(typed) && isPlausibleEmail(typed);
 }

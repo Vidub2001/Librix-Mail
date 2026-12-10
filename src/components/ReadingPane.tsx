@@ -15,29 +15,23 @@ import {
   MenuTrigger,
 } from "@fluentui/react-components";
 import { LibrixSpinner } from "./LibrixSpinner";
-import {
-  ArrowDownload16Regular,
-  CalendarLtr20Regular,
-  Eye20Regular,
-  ImageOff20Regular,
-  LockClosed20Regular,
-  MailRead20Regular,
-  Open16Regular,
-  PersonWarning20Regular,
-  Warning24Regular,
-} from "@fluentui/react-icons";
+import { Icon } from "../icons";
 import { cloneElement, isValidElement, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { mailtoDraft } from "../compose";
 import { api } from "../api";
 import { fileSize, hasRemoteImages, longDate, wrapBody, wrapText } from "../format";
+import { useThemeName } from "../theme-names";
 import { saveGeneral, useGeneral, type BodyMode } from "../general";
 import { needsViews, withViews } from "../body-views";
 import { linkRequest, prepareLinks } from "../links";
 import { preparedPage } from "../safe-html";
+import { LINK_FOCUS_STYLE, linkAddress, messageLinks, nextLinkIndex } from "../link-nav";
+import { isZoneKey } from "../zones";
 import { addPrintHead } from "../print";
-import { shortcutFor } from "../shortcuts";
+import { isWindowKey, shortcutFor } from "../shortcuts";
 import { onLinkRequest, openComposeWindow } from "../windows";
 import { canPreview } from "../preview";
+import { ContextMenu, menuTriggers, type ContextMenuItem } from "./ContextMenu";
 import type { Attendee, AttachmentInfo, CalEvent, InvitationAnswer, Message, MyAddress } from "../types";
 import { FileTypeIcon } from "./FileTypeIcon";
 import { SignatureBar } from "./SignatureBar";
@@ -45,6 +39,7 @@ import { notExamined, signatureOf } from "../signature";
 import { canAnswer, eventWhen, invitationOf, planInvitation, type InvitationKind } from "../invitation";
 import { AnswerAs, GuestList } from "./Guests";
 import { t } from "../i18n";
+import { ActionButtons } from "./ActionButtons";
 
 interface Props {
   message: Message | null;
@@ -190,7 +185,7 @@ function InvitationBar({
     return (
       <section className="invitation-card" aria-label={t("Invitation")}>
         <div className="invitation-head">
-          <CalendarLtr20Regular />
+          <Icon name="calendar" />
           <div>
             <div className="invitation-title">{event.summary || t("(sans titre)")}</div>
             {when && <div className="invitation-when">{when}</div>}
@@ -241,15 +236,15 @@ function InvitationBar({
               </Button>
             ))}
           </div>
-          {busy && <LibrixSpinner size={16} />}
+          {busy && <LibrixSpinner size={16} aria-label={t("Enregistrement…")} />}
         </div>
         <Checkbox label={t("Envoyer la réponse à l'organisateur")} checked={send} disabled={busy} onChange={(_, d) => setSend(d.checked === true)} />
       </section>
     );
   }
   return (
-    <div className="invitation-bar">
-      <CalendarLtr20Regular />
+    <div className="invitation-bar" role="status">
+      <Icon name="calendar" />
       <span>
         {text}
         {otherOrganizer && <span className="invitation-warning"> {organizerWarning(otherOrganizer)}</span>}
@@ -359,15 +354,17 @@ export function ReadingPane({
   }, [message, needs]);
   const ready = !needs ? message : viewed?.of === message ? viewed.shown : null;
 
+  // Thème suivi (lot IFT) : le corps reprend ses couleurs dès qu'il change.
+  const look = useThemeName();
   const page = useMemo(() => {
     if (!message || ready === null) return "";
-    if (typeof ready === "string") return preparedPage(wrapText(ready, dark), prepareLinks);
+    if (typeof ready === "string") return preparedPage(wrapText(ready, dark, look), prepareLinks);
     const raw =
       bodyMode === "text"
-        ? wrapText(ready.bodyText, dark)
-        : wrapBody(bodyMode === "simple" ? ready.bodySimple : ready.bodyHtml, ready.imagesAllowed, dark);
+        ? wrapText(ready.bodyText, dark, look)
+        : wrapBody(bodyMode === "simple" ? ready.bodySimple : ready.bodyHtml, ready.imagesAllowed, dark, look);
     return preparedPage(raw, prepareLinks);
-  }, [message, ready, bodyMode, dark]);
+  }, [message, ready, bodyMode, dark, look]);
 
   /**
    * Impression (lot IM) : le corps dans le mode d'affichage choisi, en thème
@@ -403,6 +400,61 @@ export function ReadingPane({
   }, [onPrintKey]);
   useEffect(() => setPrinting(null), [message?.id]);
 
+  // Liens du message au clavier (lot IF2d) : L et Maj+L vont au lien suivant
+  // ou précédent, qui reçoit le focus dans le cadre ; Entrée l'ouvre alors
+  // comme un clic. L'adresse réelle du lien en cours est affichée et annoncée.
+  const frameRef = useRef<HTMLIFrameElement | null>(null);
+  const [linkHint, setLinkHint] = useState<string | null>(null);
+  useEffect(() => setLinkHint(null), [message?.id, bodyMode]);
+  const [onLinkKey] = useState(() => (e: KeyboardEvent) => {
+    const id = shortcutFor(e);
+    if (id !== "link" && id !== "linkBack") return;
+    const target = e.target as Element | null;
+    if (target?.closest?.("input, textarea, select, [contenteditable], [role='dialog'], [role='menu']")) return;
+    const doc = frameRef.current?.contentDocument;
+    if (!doc) return;
+    e.preventDefault();
+    const links = messageLinks(doc);
+    const next = links[nextLinkIndex(links.length, links.indexOf(doc.activeElement as HTMLElement), id === "linkBack")];
+    if (!next) {
+      // Indication passagère : retirée après 5 secondes, si rien ne l'a remplacée.
+      const none = t("Aucun lien dans ce message");
+      setLinkHint(none);
+      window.setTimeout(() => setLinkHint((hint) => (hint === none ? null : hint)), 5000);
+      return;
+    }
+    next.focus();
+    next.scrollIntoView({ block: "nearest" });
+  });
+  useEffect(() => {
+    window.addEventListener("keydown", onLinkKey);
+    return () => window.removeEventListener("keydown", onLinkKey);
+  }, [onLinkKey]);
+  /** Cadre du message chargé : touches et focus suivis dans son document. */
+  const onFrameLoad = (frame: HTMLIFrameElement) => {
+    const doc = frame.contentDocument;
+    const win = frame.contentWindow;
+    if (!doc || !win) return;
+    win.addEventListener("keydown", onPrintKey);
+    win.addEventListener("keydown", onLinkKey);
+    // F6 et Maj+F6 pressées dans le message : rendues à la fenêtre, qui passe à la zone voisine.
+    // F1 et Ctrl+K de même (lot IF7) : l'aide et la palette de commandes s'ouvrent aussi depuis le message.
+    win.addEventListener("keydown", (e) => {
+      if (!isZoneKey(e) && !isWindowKey(e)) return;
+      e.preventDefault();
+      const { key, shiftKey, ctrlKey, metaKey } = e;
+      frame.dispatchEvent(new KeyboardEvent("keydown", { key, shiftKey, ctrlKey, metaKey, bubbles: true, cancelable: true }));
+    });
+    const style = doc.createElement("style");
+    style.textContent = LINK_FOCUS_STYLE;
+    doc.head?.appendChild(style);
+    doc.addEventListener("focusin", (e) => {
+      const link = (e.target as Element | null)?.closest?.("a[href], area[href]");
+      setLinkHint(link ? linkAddress(link) : null);
+    });
+    doc.addEventListener("focusout", () => setLinkHint(null));
+  };
+
   const BODY_MODES: { value: BodyMode; label: string }[] = [
     { value: "original", label: t("Original") },
     { value: "simple", label: t("HTML simplifié") },
@@ -410,6 +462,8 @@ export function ReadingPane({
   ];
   /** Pièces en cours de téléchargement (clé : index, ou -1 pour « tout »). */
   const [busy, setBusy] = useState<number[]>([]);
+  /** Menu contextuel d'une pièce jointe (lot IF3) : les commandes de sa carte. */
+  const [attachmentMenu, setAttachmentMenu] = useState<{ a: AttachmentInfo; x: number; y: number } | null>(null);
   const run = async (key: number, job: () => Promise<void>) => {
     setBusy((b) => [...b, key]);
     try {
@@ -429,17 +483,17 @@ export function ReadingPane({
   if (selectionCount > 1) {
     return empty(
       <>
-        <MailRead20Regular />
+        <Icon name="read" />
         <p>{t("{n} éléments sélectionnés", { n: selectionCount })}</p>
         <p className="muted">{t("Glissez-les vers un dossier, de n'importe quel compte.")}</p>
       </>,
     );
   }
-  if (loading) return empty(<LibrixSpinner size={28} />);
+  if (loading) return empty(<LibrixSpinner size={28} aria-label={t("Chargement")} />);
   if (!message) {
     return empty(
       <>
-        <MailRead20Regular />
+        <Icon name="read" />
         <p>{t("Sélectionnez un élément à lire")}</p>
         <p className="muted">{t("Rien n'est sélectionné")}</p>
       </>,
@@ -448,13 +502,14 @@ export function ReadingPane({
 
   return (
     <section className="pane reading" aria-label={t("Volet de lecture")}>
+      {/* Barre de commandes à boutons avec texte, au-dessus du message (lot IFD) :
+          la même, au même endroit, qu'un message soit ouvert ou non. */}
+      {isValidElement<{ onPrint?: () => void; canPrint?: boolean }>(toolbar)
+        ? cloneElement(toolbar, { onPrint: printNow, canPrint: ready !== null })
+        : toolbar}
       <div className="reading-content">
-      {/* Objet à gauche, actions à droite sur la même ligne. */}
       <div className="reading-head">
         <h1 className="reading-subject">{message.subject || t("(sans objet)")}</h1>
-        {isValidElement<{ compact?: boolean; onPrint?: () => void; canPrint?: boolean }>(toolbar)
-          ? cloneElement(toolbar, { compact: true, onPrint: printNow, canPrint: ready !== null })
-          : toolbar}
       </div>
       {labels && <div className="reading-labels">{labels}</div>}
       {thread}
@@ -475,7 +530,7 @@ export function ReadingPane({
             onCheckedValueChange={(_, d) => saveGeneral({ bodyMode: d.checkedItems[0] as BodyMode })}
           >
             <MenuTrigger disableButtonEnhancement>
-              <Button size="small" appearance="subtle" icon={<Eye20Regular />} title={t("Affichage du message")}>
+              <Button size="small" appearance="subtle" icon={<Icon name="view" />} title={t("Affichage du message")}>
                 {BODY_MODES.find((m) => m.value === bodyMode)?.label}
               </Button>
             </MenuTrigger>
@@ -495,7 +550,7 @@ export function ReadingPane({
       {message.senderCheck && (
         <div className="signature-bar signature-warning" role="alert">
           <div className="signature-line">
-            <PersonWarning20Regular />
+            <Icon name="sender-warning" />
             <span className="signature-text">
               {t(
                 "Expéditeur non vérifié : le serveur de réception n'a pas pu confirmer que ce message vient de {domain}. Méfiez-vous des liens, des pièces jointes et des demandes de paiement.",
@@ -513,7 +568,7 @@ export function ReadingPane({
           role="status"
         >
           <div className="signature-line">
-            <LockClosed20Regular />
+            <Icon name="encrypted" />
             <span className="signature-text">
               {message.encryption === "ok"
                 ? t("Message chiffré, lu avec votre certificat. Son contenu n'est pas gardé en clair sur cet ordinateur.")
@@ -539,20 +594,57 @@ export function ReadingPane({
         return ics && onAddInvitation ? <InvitationBar key={`${message.id}|${ics.index}`} message={message} ics={ics} onApply={onAddInvitation} onAnswer={onAnswerInvitation} /> : null;
       })()}
 
+      {attachmentMenu && (
+        <ContextMenu
+          x={attachmentMenu.x}
+          y={attachmentMenu.y}
+          onClose={() => setAttachmentMenu(null)}
+          items={((a: AttachmentInfo): ContextMenuItem[] => {
+            const preview = canPreview(a.name) ? onPreviewAttachment : undefined;
+            const off = busy.includes(a.index);
+            return [
+              ...(preview
+                ? [{ label: t("Aperçu"), icon: <Icon name="view" size={16} />, disabled: off, onClick: () => void run(a.index, () => preview(message, a)) }]
+                : []),
+              {
+                label: t("Ouvrir avec l'application par défaut"),
+                icon: <Icon name="open-window" size={16} />,
+                disabled: off,
+                onClick: () => void run(a.index, () => onOpenAttachment(message, a)),
+              },
+              {
+                label: t("Télécharger"),
+                icon: <Icon name="download" size={16} />,
+                disabled: off,
+                onClick: () => void run(a.index, () => onSaveAttachments(message, [a])),
+              },
+            ];
+          })(attachmentMenu.a)}
+        />
+      )}
       {message.attachments.length > 0 && (
         <div className="attachment-list">
           {message.attachments.map((a) => {
             const preview = canPreview(a.name) ? onPreviewAttachment : undefined;
             return (
-            <div key={a.index} className="attachment-card">
+            <div
+              key={a.index}
+              className="attachment-card"
+              // Clic droit sur la carte (lot IF3) ; au clavier, depuis son bouton principal.
+              onContextMenu={(e) => {
+                e.preventDefault();
+                setAttachmentMenu({ a, x: e.clientX, y: e.clientY });
+              }}
+            >
               <button
                 type="button"
                 className="attachment-open"
+                onKeyDown={menuTriggers((x, y) => setAttachmentMenu({ a, x, y })).onKeyDown}
                 title={preview ? t("Aperçu de {name}", { name: a.name }) : t("Ouvrir {name}", { name: a.name })}
                 disabled={busy.includes(a.index)}
                 onClick={() => run(a.index, () => (preview ? preview(message, a) : onOpenAttachment(message, a)))}
               >
-                {busy.includes(a.index) ? <LibrixSpinner size={16} /> : <FileTypeIcon name={a.name} contentType={a.contentType} />}
+                {busy.includes(a.index) ? <LibrixSpinner size={16} aria-label={t("Chargement")} /> : <FileTypeIcon name={a.name} contentType={a.contentType} />}
                 <span className="attachment-text">
                   <span className="attachment-name">{a.name}</span>
                   <span className="attachment-size">{fileSize(a.size)}</span>
@@ -562,7 +654,7 @@ export function ReadingPane({
                 <Button
                   size="small"
                   appearance="subtle"
-                  icon={<Open16Regular />}
+                  icon={<Icon name="open-window" size={16} />}
                   title={t("Ouvrir avec l'application par défaut")}
                   aria-label={t("Ouvrir {name} avec l'application par défaut", { name: a.name })}
                   disabled={busy.includes(a.index)}
@@ -572,7 +664,7 @@ export function ReadingPane({
               <Button
                 size="small"
                 appearance="subtle"
-                icon={<ArrowDownload16Regular />}
+                icon={<Icon name="download" size={16} />}
                 title={t("Télécharger")}
                 aria-label={t("Télécharger {name}", { name: a.name })}
                 disabled={busy.includes(a.index)}
@@ -585,7 +677,7 @@ export function ReadingPane({
             <Button
               size="small"
               appearance="transparent"
-              icon={busy.includes(-1) ? <LibrixSpinner size={16} /> : <ArrowDownload16Regular />}
+              icon={busy.includes(-1) ? <LibrixSpinner size={16} /> : <Icon name="download" size={16} />}
               disabled={busy.includes(-1)}
               onClick={() => run(-1, () => onSaveAttachments(message, message.attachments))}
             >
@@ -596,8 +688,8 @@ export function ReadingPane({
       )}
 
       {bodyMode === "original" && !message.imagesAllowed && !message.encryption && hasRemoteImages(message.bodyHtml) && (
-        <div className="images-banner">
-          <ImageOff20Regular />
+        <div className="images-banner" role="status">
+          <Icon name="images-blocked" />
           <span>{t("Pour protéger votre vie privée, les images distantes de ce message ne sont pas affichées.")}</span>
           <Button
             size="small"
@@ -622,12 +714,17 @@ export function ReadingPane({
         key={`${message.id}-${message.imagesAllowed}-${dark}-${bodyMode}`}
         className="reading-body"
         title={t("Contenu du message")}
+        ref={frameRef}
         sandbox="allow-same-origin allow-popups"
-        onLoad={(e) => e.currentTarget.contentWindow?.addEventListener("keydown", onPrintKey)}
+        onLoad={(e) => onFrameLoad(e.currentTarget)}
         srcDoc={/* nosemgrep: librix-raw-html-sink -- corps du mail dans l'iframe sans script : texte échappé, HTML simplifié par ammonia, ou Original sans meta, link ni base, comme Thunderbird ; liens réécrits par preparedPage */
           page
         }
       />
+      {/* Adresse du lien atteint au clavier (lot IF2d) : affichée, et annoncée par les lecteurs d'écran. */}
+      <div className="link-hint" role="status" aria-live="polite">
+        {linkHint}
+      </div>
       {/*
         Impression (lot IM) : cadre caché, toujours sans script ;
         allow-modals pour la seule fenêtre d'impression, ouverte par
@@ -653,7 +750,7 @@ export function ReadingPane({
             <DialogBody>
               <DialogTitle action={null}>
                 <span className="suspect-title">
-                  <Warning24Regular />
+                  <Icon name="warning" size={24} />
                   {t("Lien trompeur")}
                 </span>
               </DialogTitle>
@@ -667,17 +764,19 @@ export function ReadingPane({
                 <p className="dialog-text link-target">{suspect.url}</p>
               </DialogContent>
               <DialogActions>
-                <Button appearance="primary" onClick={() => setSuspect(null)}>
-                  {t("Annuler")}
-                </Button>
-                <Button
-                  onClick={() => {
-                    void api.openUrl(suspect.url).catch(() => {});
-                    setSuspect(null);
-                  }}
-                >
-                  {t("Ouvrir quand même")}
-                </Button>
+                <ActionButtons>
+                  <Button
+                    onClick={() => {
+                      void api.openUrl(suspect.url).catch(() => {});
+                      setSuspect(null);
+                    }}
+                  >
+                    {t("Ouvrir quand même")}
+                  </Button>
+                  <Button appearance="primary" onClick={() => setSuspect(null)}>
+                    {t("Annuler")}
+                  </Button>
+                </ActionButtons>
               </DialogActions>
             </DialogBody>
           </DialogSurface>

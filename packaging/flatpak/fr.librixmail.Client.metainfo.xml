@@ -122,6 +122,13 @@
 
   <!-- Une entrée par version, la plus récente en tête (à compléter à chaque étiquette). -->
   <releases>
+    <release version="0.7.0" date="2026-12-10">
+      <description>
+        <p>A new interface: three themes (Classic, Graphite, Mist), each in light and dark, a new layout and new icons, a command palette (Ctrl+K), everything reachable from the keyboard, help on F1, and notifications that open the message they announce. Text contrast is measured in every theme, and the system's text size and contrast settings are followed.</p>
+        <p xml:lang="fr">Une nouvelle interface : trois thèmes (Classique, Graphite, Brume), chacun en clair et en sombre, une nouvelle disposition et de nouvelles icônes, une palette de commandes (Ctrl+K), tout au clavier, l'aide sur F1, et des notifications qui ouvrent le message qu'elles annoncent. Le contraste des textes est mesuré dans chaque thème, et la taille du texte et le contraste du système sont suivis.</p>
+        <p xml:lang="es">Una nueva interfaz: tres temas (Clásico, Grafito, Bruma), cada uno en claro y en oscuro, una nueva disposición y nuevos iconos, una paleta de comandos (Ctrl+K), todo con el teclado, la ayuda en F1 y notificaciones que abren el mensaje que anuncian. El contraste de los textos se mide en cada tema, y se siguen el tamaño de texto y el contraste del sistema.</p>
+      </description>
+    </release>
     <release version="0.6.0" date="2026-12-03">
       <description>
         <p>Out-of-office replies (on the server, through Outlook.com, or by Librix Mail itself), one-click unsubscribe, image and PDF attachment preview, follow-up reminders for sent messages, saved search folders and contact groups.</p>

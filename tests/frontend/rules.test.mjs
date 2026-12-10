@@ -174,7 +174,7 @@ test("P8 : conversion de l'ancienne liste « examinés »", async () => {
 });
 
 // Lots M1 et P : une notification par compte ; le backend additionne les messages.
-const arrival = (id, accountId, fromName, subject) => ({ id, accountId, fromName, fromEmail: "", subject });
+const arrival = (id, accountId, fromName, subject) => ({ id, accountId, folderId: `${accountId}:INBOX`, fromName, fromEmail: "", subject });
 
 test("P : une annonce par compte, avec le nombre et le premier message", async () => {
   const { announceArrivals } = await import("../../src/rules.ts");
@@ -189,8 +189,9 @@ test("P : une annonce par compte, avec le nombre et le premier message", async (
   try {
     announceArrivals([arrival("1", "perso", "Alice", "Un"), arrival("2", "pro", "Bob", " "), arrival("3", "perso", "Carole", "Trois")], accounts);
     assert.deepEqual(sent, [
-      ["perso", 2, "Alice", "Un\nPerso", "Perso"],
-      ["pro", 1, "Bob", `${t("(sans objet)")}\nPro`, "Pro"],
+      // Dernier argument (lot IF7b) : ce qu'ouvre un clic sur la notification d'un message seul.
+      ["perso", 2, "Alice", "Un\nPerso", "Perso", { kind: "message", id: "1", folder: "perso:INBOX" }],
+      ["pro", 1, "Bob", `${t("(sans objet)")}\nPro`, "Pro", { kind: "message", id: "2", folder: "pro:INBOX" }],
     ]);
   } finally {
     api.notifyNewMail = original;

@@ -4,7 +4,7 @@
 // les comptes dont le nom correspond. En bas, « Créer un dossier… ». Flèches
 // haut et bas pour choisir, Entrée pour déplacer, ou un clic sur le dossier.
 import { Input } from "@fluentui/react-components";
-import { Dismiss16Regular, FolderAdd16Regular, Search16Regular } from "@fluentui/react-icons";
+import { Icon } from "../icons";
 import { Fragment, useEffect, useMemo, useState, type KeyboardEvent, type ReactNode } from "react";
 import { t } from "../i18n";
 import { moveTargets, recentMoveIds, recentTargets } from "../move-targets";
@@ -75,7 +75,7 @@ export function MovePicker(p: Props) {
       <Input
         autoFocus
         className="move-search"
-        contentBefore={<Search16Regular />}
+        contentBefore={<Icon name="search" size={16} />}
         contentAfter={
           query ? (
             <button
@@ -88,7 +88,7 @@ export function MovePicker(p: Props) {
                 setActive(0);
               }}
             >
-              <Dismiss16Regular />
+              <Icon name="close" size={16} />
             </button>
           ) : undefined
         }
@@ -134,7 +134,7 @@ export function MovePicker(p: Props) {
       <div className="move-actions">
         <button type="button" className="context-item" onClick={() => p.onCreate(query.trim())}>
           <span className="context-icon">
-            <FolderAdd16Regular />
+            <Icon name="folder-add" size={16} />
           </span>
           {t("Créer un dossier…")}
         </button>

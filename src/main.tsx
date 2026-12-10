@@ -6,6 +6,7 @@ import { UnlockScreen } from "./components/UnlockScreen";
 import { lang } from "./i18n";
 import { bootstrapSecondaryWindow } from "./windows";
 import { loadSecureStore } from "./secure-store";
+import { watchDialogFocus } from "./dialog-focus";
 
 // Fenêtre principale, ou fenêtre secondaire (message, rédaction) selon l'adresse.
 const params = new URLSearchParams(window.location.search);
@@ -33,6 +34,9 @@ if (!params.has("view")) {
   document.documentElement.lang = lang();
   languageSet = api.setLanguage(lang()).catch(() => {});
 }
+
+// Focus initial des dialogues (lot IF2) : champ voulu, ou bouton sans danger.
+watchDialogFocus();
 
 const root = ReactDOM.createRoot(document.getElementById("root") as HTMLElement);
 // Chaque fenêtre ne charge que son code (lot E6) : la rédaction et la lecture

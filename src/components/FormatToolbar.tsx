@@ -12,26 +12,7 @@ import {
   PopoverSurface,
   PopoverTrigger,
 } from "@fluentui/react-components";
-import {
-  Attach20Regular,
-  ChevronDown12Regular,
-  Image20Regular,
-  Link20Regular,
-  MailTemplate20Regular,
-  Signature20Regular,
-  Table20Regular,
-  TextAlignCenter20Regular,
-  TextAlignLeft20Regular,
-  TextAlignRight20Regular,
-  TextBold20Regular,
-  TextBulletListLtr20Regular,
-  TextClearFormatting20Regular,
-  TextItalic20Regular,
-  TextNumberListLtr20Regular,
-  TextQuote20Regular,
-  TextStrikethrough20Regular,
-  TextUnderline20Regular,
-} from "@fluentui/react-icons";
+import { Icon } from "../icons";
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { QUOTE_STYLE } from "../compose";
 import { colorName } from "../colors";
@@ -234,15 +215,15 @@ export function FormatToolbar({
   const signatureTool =
     onSignature && signatures.length > 0 ? (
       signatures.length === 1 ? (
-        tool("signature", <Signature20Regular />, t("Signature"), () => pickSignature(signatures[0].id), t("Insérer la signature"))
+        tool("signature", <Icon name="signature" />, t("Signature"), () => pickSignature(signatures[0].id), t("Insérer la signature"))
       ) : (
         <Menu onOpenChange={(_, d) => !d.open && restore()}>
           <MenuTrigger disableButtonEnhancement>
             <button type="button" className="fmt-btn" title={t("Insérer une signature")} aria-label={t("Insérer une signature")} disabled={disabled} onMouseDown={keep}>
-              <Signature20Regular />
+              <Icon name="signature" />
               <span className="fmt-label">
                 {t("Signature")}
-                <ChevronDown12Regular className="fmt-chevron" />
+                <Icon name="chevron-down" size={12} className="fmt-chevron" />
               </span>
             </button>
           </MenuTrigger>
@@ -265,10 +246,10 @@ export function FormatToolbar({
       <Menu onOpenChange={(_, d) => !d.open && restore()}>
         <MenuTrigger disableButtonEnhancement>
           <button type="button" className="fmt-btn" title={t("Insérer un modèle")} aria-label={t("Insérer un modèle")} disabled={disabled} onMouseDown={keep}>
-            <MailTemplate20Regular />
+            <Icon name="template" />
             <span className="fmt-label">
               {t("Modèles")}
-              <ChevronDown12Regular className="fmt-chevron" />
+              <Icon name="chevron-down" size={12} className="fmt-chevron" />
             </span>
           </button>
         </MenuTrigger>
@@ -322,7 +303,7 @@ export function FormatToolbar({
       <div className="fmt-bar" role="toolbar" aria-label={t("Mise en forme")}>
         {(onAttach || signatureTool || templateTool) && (
           <div className="fmt-group">
-            {onAttach && tool("attach", <Attach20Regular />, t("Pièce jointe"), onAttach, t("Joindre des fichiers"))}
+            {onAttach && tool("attach", <Icon name="attachment" />, t("Pièce jointe"), onAttach, t("Joindre des fichiers"))}
             {signatureTool}
             {templateTool}
           </div>
@@ -342,7 +323,7 @@ export function FormatToolbar({
           <Popover positioning="below-start" onOpenChange={(_, d) => !d.open && restore()}>
             <PopoverTrigger disableButtonEnhancement>
               <button type="button" className="fmt-drop" disabled={disabled} onMouseDown={keep} aria-label={t("Choisir la couleur du texte")}>
-                <ChevronDown12Regular />
+                <Icon name="chevron-down" size={12} />
               </button>
             </PopoverTrigger>
             <PopoverSurface className="fmt-palette">
@@ -359,7 +340,7 @@ export function FormatToolbar({
           <Popover positioning="below-start" onOpenChange={(_, d) => !d.open && restore()}>
             <PopoverTrigger disableButtonEnhancement>
               <button type="button" className="fmt-drop" disabled={disabled} onMouseDown={keep} aria-label={t("Choisir la couleur de surlignage")}>
-                <ChevronDown12Regular />
+                <Icon name="chevron-down" size={12} />
               </button>
             </PopoverTrigger>
             <PopoverSurface className="fmt-palette small">
@@ -374,34 +355,34 @@ export function FormatToolbar({
       </div>
 
       <div className="fmt-group">
-        {tool("bold", <TextBold20Regular />, t("Gras"), () => exec("bold"), t("Gras (Ctrl+B)"))}
-        {tool("italic", <TextItalic20Regular />, t("Italique"), () => exec("italic"), t("Italique (Ctrl+I)"))}
-        {tool("underline", <TextUnderline20Regular />, t("Souligné"), () => exec("underline"), t("Souligné (Ctrl+U)"))}
-        {tool("strikeThrough", <TextStrikethrough20Regular />, t("Barré"), () => exec("strikeThrough"))}
-        {tool("insertUnorderedList", <TextBulletListLtr20Regular />, t("Puces"), () => exec("insertUnorderedList"))}
-        {tool("insertOrderedList", <TextNumberListLtr20Regular />, t("Numéros"), () => exec("insertOrderedList"), t("Numérotation"))}
+        {tool("bold", <Icon name="bold" />, t("Gras"), () => exec("bold"), t("Gras (Ctrl+B)"))}
+        {tool("italic", <Icon name="italic" />, t("Italique"), () => exec("italic"), t("Italique (Ctrl+I)"))}
+        {tool("underline", <Icon name="underline" />, t("Souligné"), () => exec("underline"), t("Souligné (Ctrl+U)"))}
+        {tool("strikeThrough", <Icon name="strikethrough" />, t("Barré"), () => exec("strikeThrough"))}
+        {tool("insertUnorderedList", <Icon name="bullets" />, t("Puces"), () => exec("insertUnorderedList"))}
+        {tool("insertOrderedList", <Icon name="numbers" />, t("Numéros"), () => exec("insertOrderedList"), t("Numérotation"))}
       </div>
 
       <div className="fmt-group">
-        {tool("justifyLeft", <TextAlignLeft20Regular />, t("Gauche"), () => exec("justifyLeft"), t("Aligner à gauche"))}
-        {tool("justifyCenter", <TextAlignCenter20Regular />, t("Centre"), () => exec("justifyCenter"), t("Centrer"))}
-        {tool("justifyRight", <TextAlignRight20Regular />, t("Droite"), () => exec("justifyRight"), t("Aligner à droite"))}
+        {tool("justifyLeft", <Icon name="align-left" />, t("Gauche"), () => exec("justifyLeft"), t("Aligner à gauche"))}
+        {tool("justifyCenter", <Icon name="align-center" />, t("Centre"), () => exec("justifyCenter"), t("Centrer"))}
+        {tool("justifyRight", <Icon name="align-right" />, t("Droite"), () => exec("justifyRight"), t("Aligner à droite"))}
       </div>
 
       <div className="fmt-group">
         <Menu open={insertOpen} onOpenChange={(_, d) => { setInsertOpen(d.open); if (!d.open && !linkOpen) restore(); }}>
           <MenuTrigger disableButtonEnhancement>
             <button type="button" className="fmt-insert" disabled={disabled} onMouseDown={keep}>
-              {t("Insérer…")} <ChevronDown12Regular />
+              {t("Insérer…")} <Icon name="chevron-down" size={12} />
             </button>
           </MenuTrigger>
           <MenuPopover>
             <MenuList>
-              <MenuItem icon={<Image20Regular />} onClick={() => imagePicker.current?.click()}>
+              <MenuItem icon={<Icon name="image" />} onClick={() => imagePicker.current?.click()}>
                 {t("Image")}
               </MenuItem>
               <MenuItem
-                icon={<Link20Regular />}
+                icon={<Icon name="link" />}
                 onClick={() => {
                   const text = saved.current?.toString() ?? "";
                   setLinkUrl(/^https?:\/\//.test(text) ? text : "https://");
@@ -412,7 +393,7 @@ export function FormatToolbar({
               </MenuItem>
               <Menu>
                 <MenuTrigger disableButtonEnhancement>
-                  <MenuItem icon={<Table20Regular />}>{t("Tableau")}</MenuItem>
+                  <MenuItem icon={<Icon name="table" />}>{t("Tableau")}</MenuItem>
                 </MenuTrigger>
                 <MenuPopover>
                   <TablePicker onPick={(r, c) => { setInsertOpen(false); insertTable(r, c); }} />
@@ -453,11 +434,11 @@ export function FormatToolbar({
       </div>
 
       <div className="fmt-group">
-        {onAttach && tool("attach", <Attach20Regular />, t("Pièce jointe"), onAttach, t("Joindre des fichiers"))}
+        {onAttach && tool("attach", <Icon name="attachment" />, t("Pièce jointe"), onAttach, t("Joindre des fichiers"))}
         {signatureTool}
         {templateTool}
-        {tool("quote", <TextQuote20Regular />, t("Citation"), toggleQuote)}
-        {tool("clear", <TextClearFormatting20Regular />, t("Effacer"), clearFormatting, t("Effacer la mise en forme"))}
+        {tool("quote", <Icon name="quote" />, t("Citation"), toggleQuote)}
+        {tool("clear", <Icon name="clear-format" />, t("Effacer"), clearFormatting, t("Effacer la mise en forme"))}
       </div>
       {formatSwitch}
     </div>

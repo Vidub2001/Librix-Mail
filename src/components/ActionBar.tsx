@@ -14,26 +14,7 @@ import {
   useIsOverflowItemVisible,
   useOverflowMenu,
 } from "@fluentui/react-components";
-import {
-  Archive20Regular,
-  CalendarLtr20Filled,
-  CalendarLtr20Regular,
-  ArrowForward20Regular,
-  ArrowReply20Regular,
-  ArrowReplyAll20Regular,
-  ArrowUndo20Regular,
-  Delete20Regular,
-  Flag20Filled,
-  Flag20Regular,
-  FolderArrowRight20Regular,
-  MailRead20Regular,
-  MailUnread20Regular,
-  MoreHorizontal20Regular,
-  Print20Regular,
-  Tag20Regular,
-  Clock20Regular,
-  WindowNew20Regular,
-} from "@fluentui/react-icons";
+import { Icon } from "../icons";
 import { Fragment, type ReactNode } from "react";
 import type { Account, Folder } from "../types";
 import { FolderIcon } from "./FolderIcon";
@@ -147,7 +128,7 @@ function OverflowMenu({ items, p }: { items: Item[]; p: Props }) {
   return (
     <Menu positioning="below-end">
       <MenuTrigger disableButtonEnhancement>
-        <ToolbarButton ref={ref} className="action-btn" icon={<MoreHorizontal20Regular />} title={t("Plus d'actions")}>
+        <ToolbarButton ref={ref} className="action-btn" icon={<Icon name="more" />} title={t("Plus d'actions")}>
           {p.compact ? null : t("Plus")}
         </ToolbarButton>
       </MenuTrigger>
@@ -166,17 +147,17 @@ function OverflowMenu({ items, p }: { items: Item[]; p: Props }) {
 export function ActionBar(p: Props) {
   const none = p.selectionCount === 0;
   const items: Item[] = [
-    { id: "reply", label: t("Répondre"), icon: <ArrowReply20Regular />, disabled: !p.canReply, onClick: () => p.onReply("reply") },
-    { id: "replyAll", label: t("Rép. à tous"), icon: <ArrowReplyAll20Regular />, disabled: !p.canReply, onClick: () => p.onReply("replyAll") },
-    { id: "forward", label: t("Transférer"), icon: <ArrowForward20Regular />, disabled: !p.canReply, onClick: () => p.onReply("forward") },
-    { id: "archive", label: t("Archiver"), icon: <Archive20Regular />, disabled: none, onClick: p.onArchive, group: true },
-    { id: "delete", label: t("Supprimer"), icon: <Delete20Regular />, disabled: none, onClick: p.onDelete },
-    ...(p.onRestore ? [{ id: "restore", label: t("Restaurer"), icon: <ArrowUndo20Regular />, disabled: none, onClick: p.onRestore }] : []),
-    { id: "move", label: t("Déplacer"), icon: <FolderArrowRight20Regular />, disabled: none, move: true },
+    { id: "reply", label: t("Répondre"), icon: <Icon name="reply" />, disabled: !p.canReply, onClick: () => p.onReply("reply") },
+    { id: "replyAll", label: t("Rép. à tous"), icon: <Icon name="reply-all" />, disabled: !p.canReply, onClick: () => p.onReply("replyAll") },
+    { id: "forward", label: t("Transférer"), icon: <Icon name="forward" />, disabled: !p.canReply, onClick: () => p.onReply("forward") },
+    { id: "archive", label: t("Archiver"), icon: <Icon name="archive" />, disabled: none, onClick: p.onArchive, group: true },
+    { id: "delete", label: t("Supprimer"), icon: <Icon name="delete" />, disabled: none, onClick: p.onDelete },
+    ...(p.onRestore ? [{ id: "restore", label: t("Restaurer"), icon: <Icon name="undo" />, disabled: none, onClick: p.onRestore }] : []),
+    { id: "move", label: t("Déplacer"), icon: <Icon name="move" />, disabled: none, move: true },
     {
       id: "seen",
       label: p.allSeen ? t("Non lu") : t("Lu"),
-      icon: p.allSeen ? <MailUnread20Regular /> : <MailRead20Regular />,
+      icon: p.allSeen ? <Icon name="unread" /> : <Icon name="read" />,
       disabled: none,
       onClick: p.onToggleSeen,
       group: true,
@@ -184,14 +165,14 @@ export function ActionBar(p: Props) {
     {
       id: "flag",
       label: p.allFlagged ? t("Sans indicateur") : t("Indicateur"),
-      icon: p.allFlagged ? <Flag20Filled /> : <Flag20Regular />,
+      icon: p.allFlagged ? <Icon name="flag" filled /> : <Icon name="flag" />,
       disabled: none,
       onClick: p.onToggleFlag,
     },
-    ...(p.labelMenu ? [{ id: "label", label: t("Étiqueter"), icon: <Tag20Regular />, disabled: none, submenu: p.labelMenu }] : []),
-    ...(p.laterMenu ? [{ id: "later", label: t("Plus tard"), icon: <Clock20Regular />, disabled: none, submenu: p.laterMenu }] : []),
+    ...(p.labelMenu ? [{ id: "label", label: t("Étiqueter"), icon: <Icon name="label" />, disabled: none, submenu: p.labelMenu }] : []),
+    ...(p.laterMenu ? [{ id: "later", label: t("Plus tard"), icon: <Icon name="later" />, disabled: none, submenu: p.laterMenu }] : []),
     ...(p.onPrint
-      ? [{ id: "print", label: t("Imprimer"), icon: <Print20Regular />, disabled: !p.canPrint, onClick: p.onPrint, group: true }]
+      ? [{ id: "print", label: t("Imprimer"), icon: <Icon name="print" />, disabled: !p.canPrint, onClick: p.onPrint, group: true }]
       : []),
   ];
 
@@ -221,7 +202,8 @@ export function ActionBar(p: Props) {
               </div>
             ) : (
               <ToolbarButton
-                className={item.group ? "action-btn group" : "action-btn"}
+                // « Répondre » : action principale du message, en couleur d'accent (docs/CHARTE.md).
+                className={`action-btn${item.group ? " group" : ""}${item.id === "reply" ? " accent" : ""}`}
                 icon={item.icon}
                 disabled={item.disabled}
                 onClick={item.onClick}
@@ -239,7 +221,7 @@ export function ActionBar(p: Props) {
         {p.onPopOut && (
           <ToolbarButton
             className="action-btn popout"
-            icon={<WindowNew20Regular />}
+            icon={<Icon name="pop-out" />}
             disabled={!p.canReply}
             onClick={p.onPopOut}
             title={t("Ouvrir dans une nouvelle fenêtre")}
@@ -250,7 +232,7 @@ export function ActionBar(p: Props) {
         {p.onToggleAgenda && (
           <ToolbarButton
             className={p.agendaShown ? "action-btn agenda-toggle active" : "action-btn agenda-toggle"}
-            icon={p.agendaShown ? <CalendarLtr20Filled /> : <CalendarLtr20Regular />}
+            icon={<Icon name="calendar" />}
             onClick={p.onToggleAgenda}
             aria-pressed={p.agendaShown === true}
             aria-label={t("Agenda de la semaine")}

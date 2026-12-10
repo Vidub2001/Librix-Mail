@@ -62,7 +62,7 @@ Flatpak : `flatpak install --user ./Librix.Mail_x86_64.flatpak`. Snap : connecte
 Les données du Flatpak et du Snap sont séparées de celles du `.deb` : pour passer de l'un à l'autre,
 exportez une sauvegarde (Paramètres › Sauvegarde) puis importez-la dans la nouvelle installation.
 
-> **État :** version 0.6.0, utilisée tous les jours par son auteur. Les retours et signalements sont les bienvenus.
+> **État :** version 0.7.0, utilisée tous les jours par son auteur. Les retours et signalements sont les bienvenus.
 
 ## Fonctionnalités
 
@@ -94,7 +94,17 @@ exportez une sauvegarde (Paramètres › Sauvegarde) puis importez-la dans la no
   **annulation de l'envoi** et **envoi programmé**, réponses et transferts, pièces jointes par glisser-déposer, brouillons enregistrés automatiquement,
   suggestions de destinataires, **avertissement de pièce jointe oubliée**.
 - Raccourcis clavier (répondre, transférer, lu, indicateur, archiver, message suivant…), listés
-  par la touche « ? ».
+  par la touche « ? » ou F1 ; F1 ouvre aussi l'aide dans l'agenda, les contacts et la fenêtre de
+  rédaction.
+- **Palette de commandes** (Ctrl+K) : on tape quelques lettres, on choisit une commande, elle
+  s'exécute sur le message courant ; chaque commande rappelle son raccourci, et une commande sans
+  objet à cet instant reste affichée avec la raison.
+- **Tout au clavier** : F6 passe d'une zone de la fenêtre à l'autre, L d'un lien à l'autre dans le
+  message ouvert (son adresse réelle s'affiche avant l'ouverture), et chaque élément a son menu
+  contextuel : messages, dossiers, contacts, rendez-vous, pièces jointes.
+- **Accessibilité** : contraste des textes mesuré dans les trois thèmes, en clair et en sombre ;
+  contraste accru et contraste élevé du système respectés ; taille du texte du système suivie ;
+  aucune information portée par la couleur seule.
 - **Étiquettes** : les cinq de Thunderbird (Important, Travail, Personnel, À faire, Plus tard) et
   les vôtres (nom, couleur), rangées comme mots-clés IMAP sur le serveur, donc vues aussi par
   Thunderbird ; affichées dans la liste et le volet de lecture, recherche `étiquette:`, règles,
@@ -122,7 +132,7 @@ exportez une sauvegarde (Paramètres › Sauvegarde) puis importez-la dans la no
   dossier dans le compte choisi.
 - Import et export des messages : un message en `.eml`, un dossier en `.mbox` (Téléchargements) ; import de `.eml` et `.mbox` (y compris ceux exportés par d'autres logiciels de messagerie) dans le dossier choisi.
 - Import et export des agendas (`.ics`) et des carnets d'adresses (`.vcf`), sans doublon à un second import.
-- Recherche dans tous les dossiers de tous les comptes, contenu compris, avec critères : `de:`, `à:`, `objet:`, `avant:16/11/2026`, `après:`, `est:nonlu`, `est:suivi`, `avec:pj`, `"phrase exacte"`, `-mot` pour exclure.
+- Recherche dans tous les dossiers de tous les comptes, contenu compris, avec critères : `de:`, `à:`, `objet:`, `avant:16/11/2026`, `après:`, `est:nonlu`, `est:indicateur`, `avec:pj`, `"phrase exacte"`, `-mot` pour exclure.
 - Nouveaux messages en temps réel (IMAP IDLE) et notifications du bureau ; synchronisation
   automatique réglable, incrémentale sur les serveurs CONDSTORE / QRESYNC (rapide sur les grands
   dossiers).
@@ -135,6 +145,12 @@ exportez une sauvegarde (Paramètres › Sauvegarde) puis importez-la dans la no
   notifications de nouveaux messages arrivent après les règles (aucune pour un message qu'elles
   suppriment), deux règles qui se renvoient un message ne le font pas circuler, et les rappels
   manqués pendant la fermeture sont résumés au démarrage.
+- **Notifications du bureau** (Linux et Windows) : une par compte, qui additionne les nouveaux
+  messages. Un clic ouvre la fenêtre sur ce qu'elle annonce : le message s'il est seul, la boîte de
+  réception du compte s'il y en a plusieurs, l'agenda au jour du rendez-vous pour un rappel ou une
+  invitation. La notification disparaît d'elle-même quand ses messages sont lus, supprimés ou
+  déplacés, dans Librix Mail ou ailleurs. Le mode « ne pas déranger » est celui du système : Librix
+  Mail n'émet aucun son lui-même.
 - Hors connexion : cache local complet ; les actions sont mises en attente et rejouées au retour du
   réseau. Le téléchargement du contenu des messages se règle compte par compte.
 - Nouvelle version signalée, une fois par jour au plus (désactivable dans Paramètres › Général),
@@ -156,8 +172,8 @@ exportez une sauvegarde (Paramètres › Sauvegarde) puis importez-la dans la no
   adresses de leurs membres ; synchronisés en CardDAV, ou gardés sur cet ordinateur.
 
 **Réglages**
-- Langue de l'interface et des messages d'erreur (français, anglais, espagnol), thème
-  clair/sombre/système, formats de date et d'heure, disposition du volet de lecture (à droite,
+- Langue de l'interface et des messages d'erreur (français, anglais, espagnol), trois thèmes (Classique,
+  Graphite, Brume), chacun en clair, en sombre ou comme le système, formats de date et d'heure, disposition du volet de lecture (à droite,
   en bas, masqué).
 - **Sauvegarde** chiffrée de toute la configuration (comptes, mots de passe, réglages, règles,
   agendas et contacts locaux) pour installer Librix Mail sur une autre machine.
@@ -295,6 +311,7 @@ src/                     interface React + Fluent UI
   components/            volets, listes, rédaction, agenda, contacts, paramètres
 docs/COMPILATION*.md     compilation sous Linux et Windows (français, anglais, espagnol)
 docs/AUDIT*.md           contrôles (make audit) ; MODELE-MENACE*.md : modèle de menace
+docs/CHARTE*.md          charte de l'interface (thèmes, couleurs, disposition)
 fuzz/, tests/            fuzzing, corpus de non-régression, tests de l'interface
 ```
 
@@ -340,6 +357,9 @@ fuzz/, tests/            fuzzing, corpus de non-régression, tests de l'interfac
 - Les rappels, les règles, les relances et la réponse d'absence faite par Librix Mail ne
   fonctionnent que lorsque Librix Mail tourne (fenêtre ouverte ou icône dans la zone de
   notification).
+- Un clic sur une notification n'est suivi que tant que Librix Mail tourne. Une notification lue
+  ailleurs n'est retirée qu'à la synchronisation suivante. Sous Linux, selon le bureau, le système
+  peut signaler la fenêtre sans la passer devant les autres.
 - Sous GNOME sans l'extension AppIndicator (présente par défaut sous Ubuntu), l'icône de la zone
   de notification n'apparaît pas, mais fermer la fenêtre la cache quand même : relancer Librix Mail
   la fait réapparaître, ou décocher le réglage dans Paramètres › Général.

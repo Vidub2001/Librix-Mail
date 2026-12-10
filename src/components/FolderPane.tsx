@@ -6,26 +6,7 @@ import {
   MenuPopover,
   MenuTrigger,
 } from "@fluentui/react-components";
-import {
-  ArrowExport20Regular,
-  ArrowImport20Regular,
-  ArrowSync16Regular,
-  SendClock20Regular,
-  MailArrowUp20Regular,
-  Search20Regular,
-  ChevronDown16Regular,
-  ChevronRight16Regular,
-  Compose20Regular,
-  Delete20Regular,
-  DeleteDismiss20Regular,
-  FolderAdd20Regular,
-  FolderArrowRight20Regular,
-  MoreHorizontal20Regular,
-  Rename20Regular,
-  Warning16Regular,
-  TextBulletListLtr20Regular,
-  TextBulletListTree20Regular,
-} from "@fluentui/react-icons";
+import { Icon } from "../icons";
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import type { Account, Folder } from "../types";
 import { UNIFIED_ROLES, members, unifiedFolder, unifiedId } from "../unified";
@@ -153,12 +134,12 @@ export function FolderPane(p: Props) {
   /** Clic droit sur un dossier réel. */
   const folderMenu = (f: Folder): ContextMenuItem[] => {
     const items: ContextMenuItem[] = [
-      { label: t("Nouveau sous-dossier"), icon: <FolderAdd20Regular />, onClick: () => p.onCreateFolder(f.accountId, f) },
+      { label: t("Nouveau sous-dossier"), icon: <Icon name="folder-add" />, onClick: () => p.onCreateFolder(f.accountId, f) },
     ];
     if (f.role === "trash" || f.role === "junk") {
       items.push({
         label: t("Vider le dossier"),
-        icon: <DeleteDismiss20Regular />,
+        icon: <Icon name="empty-trash" />,
         danger: true,
         disabled: f.total === 0,
         onClick: () => p.onEmptyFolders([f], f.name),
@@ -170,23 +151,23 @@ export function FolderPane(p: Props) {
       const flat = general.flatFolders.includes(f.id);
       items.push({
         label: flat ? t("Afficher en conversations") : t("Afficher à plat, sans conversations"),
-        icon: flat ? <TextBulletListTree20Regular /> : <TextBulletListLtr20Regular />,
+        icon: flat ? <Icon name="list-tree" /> : <Icon name="list-flat" />,
         onClick: () =>
           saveGeneral({ flatFolders: flat ? general.flatFolders.filter((id) => id !== f.id) : [...general.flatFolders, f.id] }),
       });
     }
     items.push(
-      { label: t("Importer des messages (.eml, .mbox)…"), icon: <ArrowImport20Regular />, onClick: () => p.onImportMessages(f) },
-      { label: t("Exporter le dossier (.mbox)"), icon: <ArrowExport20Regular />, disabled: f.total === 0, onClick: () => p.onExportFolder(f) },
+      { label: t("Importer des messages (.eml, .mbox)…"), icon: <Icon name="import" />, onClick: () => p.onImportMessages(f) },
+      { label: t("Exporter le dossier (.mbox)"), icon: <Icon name="export" />, disabled: f.total === 0, onClick: () => p.onExportFolder(f) },
     );
     if (f.role === "custom") {
       items.push(
-        { label: t("Renommer…"), icon: <Rename20Regular />, onClick: () => p.onRenameFolder(f) },
-        { label: t("Déplacer vers…"), icon: <FolderArrowRight20Regular />, onClick: () => p.onMoveFolder(f) },
+        { label: t("Renommer…"), icon: <Icon name="rename" />, onClick: () => p.onRenameFolder(f) },
+        { label: t("Déplacer vers…"), icon: <Icon name="move" />, onClick: () => p.onMoveFolder(f) },
       );
       items.push({
         label: t("Supprimer le dossier"),
-        icon: <Delete20Regular />,
+        icon: <Icon name="delete" />,
         danger: true,
         onClick: () => p.onDeleteFolder(f),
       });
@@ -203,7 +184,7 @@ export function FolderPane(p: Props) {
       ? [
           {
             label: t("Vider (tous les comptes)"),
-            icon: <DeleteDismiss20Regular />,
+            icon: <Icon name="empty-trash" />,
             danger: true,
             disabled: uf.total === 0,
             onClick: () => p.onEmptyFolders(members(uf.id, p.folders), uf.name),
@@ -352,7 +333,7 @@ export function FolderPane(p: Props) {
             opts.onToggle?.();
           }}
         >
-          {opts.expandable && (opts.open ? <ChevronDown16Regular /> : <ChevronRight16Regular />)}
+          {opts.expandable && (opts.open ? <Icon name="chevron-down" size={16} /> : <Icon name="chevron-right" size={16} />)}
         </span>
         {opts.icon}
         <span className="folder-name">{opts.label}</span>
@@ -376,7 +357,7 @@ export function FolderPane(p: Props) {
         <Button
           appearance="primary"
           className="compose-btn"
-          icon={<Compose20Regular />}
+          icon={<Icon name="compose" />}
           onClick={p.onCompose}
           title={withKeys(t("Nouveau message"), "compose")}
           aria-keyshortcuts="Control+N"
@@ -393,7 +374,7 @@ export function FolderPane(p: Props) {
               <MenuTrigger disableButtonEnhancement>
                 <Button
                   appearance="subtle"
-                  icon={<MoreHorizontal20Regular />}
+                  icon={<Icon name="more" />}
                   title={t("Affichage des dossiers")}
                   aria-label={t("Affichage des dossiers")}
                 />
@@ -413,7 +394,7 @@ export function FolderPane(p: Props) {
           {/* Pendant une relecture : le tourbillon, et un clic en programme une autre juste après (lot P). */}
           <Button
             appearance="subtle"
-            icon={p.loading ? <LibrixSpinner /> : <ArrowSync16Regular />}
+            icon={p.loading ? <LibrixSpinner /> : <Icon name="sync" size={16} />}
             title={p.loading ? t("Actualisation des dossiers en cours") : t("Actualiser les dossiers")}
             aria-label={p.loading ? t("Actualisation des dossiers en cours") : t("Actualiser les dossiers")}
             aria-busy={p.loading}
@@ -440,7 +421,7 @@ export function FolderPane(p: Props) {
               aria-expanded={unifiedOpen}
               title={t("Les dossiers de même type de tous les comptes, réunis")}
             >
-              {unifiedOpen ? <ChevronDown16Regular /> : <ChevronRight16Regular />}
+              {unifiedOpen ? <Icon name="chevron-down" size={16} /> : <Icon name="chevron-right" size={16} />}
               <span className="unified-dots" aria-hidden>
                 {p.accounts.slice(0, 3).map((a) => (
                   <span key={a.id} className="account-dot" style={{ background: a.color }} />
@@ -530,7 +511,7 @@ export function FolderPane(p: Props) {
             label: t("À envoyer"),
             indent: 0,
             dropId: null,
-            icon: <SendClock20Regular />,
+            icon: <Icon name="scheduled" />,
             title: t("Messages programmés, envoyés à l'heure choisie"),
             count: p.scheduledCount,
           })}
@@ -554,7 +535,7 @@ export function FolderPane(p: Props) {
             label: t("À relancer"),
             indent: 0,
             dropId: null,
-            icon: <MailArrowUp20Regular />,
+            icon: <Icon name="outbox" />,
             title: t("Messages envoyés dont vous attendez une réponse"),
             count: p.followUpDue,
           })}
@@ -578,7 +559,7 @@ export function FolderPane(p: Props) {
             label: s.name,
             indent: 0,
             dropId: null,
-            icon: <Search20Regular />,
+            icon: <Icon name="search" />,
             title: s.accountId
               ? t("Recherche enregistrée : {query} ({account})", {
                   query: s.query,
@@ -587,8 +568,8 @@ export function FolderPane(p: Props) {
               : t("Recherche enregistrée : {query}", { query: s.query }),
             count: 0,
             menu: [
-              { label: t("Renommer…"), icon: <Rename20Regular />, onClick: () => p.onRenameSearch(s) },
-              { label: t("Supprimer la recherche"), icon: <Delete20Regular />, danger: true, onClick: () => p.onDeleteSearch(s) },
+              { label: t("Renommer…"), icon: <Icon name="rename" />, onClick: () => p.onRenameSearch(s) },
+              { label: t("Supprimer la recherche"), icon: <Icon name="delete" />, danger: true, onClick: () => p.onDeleteSearch(s) },
             ],
           }),
         )}
@@ -609,7 +590,7 @@ export function FolderPane(p: Props) {
                   openMenu(e, [
                     {
                       label: t("Nouveau dossier"),
-                      icon: <FolderAdd20Regular />,
+                      icon: <Icon name="folder-add" />,
                       onClick: () => p.onCreateFolder(account.id, null),
                     },
                   ])
@@ -617,14 +598,14 @@ export function FolderPane(p: Props) {
                 aria-expanded={open}
                 title={account.email}
               >
-                {open ? <ChevronDown16Regular /> : <ChevronRight16Regular />}
+                {open ? <Icon name="chevron-down" size={16} /> : <Icon name="chevron-right" size={16} />}
                 <span className="account-dot" style={{ background: account.color }} />
                 <span className="account-name">{account.name}</span>
               </button>
 
               {open && !p.offline && p.accountErrors[account.id] && (
                 <div className="account-error" title={p.accountErrors[account.id]}>
-                  <Warning16Regular />
+                  <Icon name="warning" size={16} />
                   <span>{p.accountErrors[account.id]}</span>
                   <Button size="small" appearance="transparent" onClick={p.onRetry}>
                     {t("Réessayer")}

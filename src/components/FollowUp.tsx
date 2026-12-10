@@ -14,21 +14,14 @@ import {
   MenuItemRadio,
   MenuList,
 } from "@fluentui/react-components";
-import {
-  ArrowReply20Regular,
-  CalendarClock16Regular,
-  Clock16Regular,
-  Dismiss16Regular,
-  MailArrowUp20Regular,
-  MailClock20Regular,
-  Open20Regular,
-} from "@fluentui/react-icons";
+import { Icon } from "../icons";
 import { useState, type ReactNode } from "react";
 import { followUpChoices, splitFollowUps } from "../follow-up";
 import { longDate } from "../format";
 import { t } from "../i18n";
 import { parseSendLater, toLocalInput } from "../schedule";
 import type { Account, FollowUp } from "../types";
+import { ActionButtons } from "./ActionButtons";
 
 /** Sous-menu « Me prévenir si pas de réponse » du clic droit ; `close` ferme tout le menu. */
 export function FollowUpPanel({
@@ -64,9 +57,9 @@ export function FollowUpPanel({
   return (
     <div className="label-panel" role="menu" aria-label={t("Me prévenir si pas de réponse")}>
       {due !== null && <div className="muted small context-note">{t("Échéance : {date}", { date: longDate(due) })}</div>}
-      {followUpChoices(new Date()).map((c) => item(String(c.at), <Clock16Regular />, c.label, () => onPick(c.at), longDate(c.at)))}
-      {item("choose", <CalendarClock16Regular />, t("Choisir la date et l'heure…"), onChoose)}
-      {due !== null && item("cancel", <Dismiss16Regular />, t("Ne plus suivre"), onCancel)}
+      {followUpChoices(new Date()).map((c) => item(String(c.at), <Icon name="later" size={16} />, c.label, () => onPick(c.at), longDate(c.at)))}
+      {item("choose", <Icon name="event-time" size={16} />, t("Choisir la date et l'heure…"), onChoose)}
+      {due !== null && item("cancel", <Icon name="close" size={16} />, t("Ne plus suivre"), onCancel)}
     </div>
   );
 }
@@ -85,11 +78,11 @@ export function FollowUpMenuList({ value, onPick, onChoose }: { value: number | 
       )}
       <MenuDivider />
       {followUpChoices(new Date()).map((c) => (
-        <MenuItem key={c.at} icon={<Clock16Regular />} secondaryContent={longDate(c.at)} onClick={() => onPick(c.at)}>
+        <MenuItem key={c.at} icon={<Icon name="later" size={16} />} secondaryContent={longDate(c.at)} onClick={() => onPick(c.at)}>
           {c.label}
         </MenuItem>
       ))}
-      <MenuItem icon={<CalendarClock16Regular />} onClick={onChoose}>
+      <MenuItem icon={<Icon name="event-time" size={16} />} onClick={onChoose}>
         {t("Choisir la date et l'heure…")}
       </MenuItem>
     </MenuList>
@@ -115,17 +108,19 @@ export function FollowUpDialog({ onPick, onClose }: { onPick: (at: number) => vo
             {value !== "" && at === null && <p className="muted small">{t("Choisissez une heure à venir, dans l'année.")}</p>}
           </DialogContent>
           <DialogActions>
-            <Button onClick={onClose}>{t("Annuler")}</Button>
-            <Button
-              appearance="primary"
-              disabled={at === null}
-              onClick={() => {
-                onClose();
-                if (at !== null) onPick(at);
-              }}
-            >
-              {t("Valider")}
-            </Button>
+            <ActionButtons>
+              <Button
+                appearance="primary"
+                disabled={at === null}
+                onClick={() => {
+                  onClose();
+                  if (at !== null) onPick(at);
+                }}
+              >
+                {t("Valider")}
+              </Button>
+              <Button onClick={onClose}>{t("Annuler")}</Button>
+            </ActionButtons>
           </DialogActions>
         </DialogBody>
       </DialogSurface>
@@ -161,15 +156,15 @@ export function FollowUpList({ items, accounts, onFollowUp, onOpen, onCancel }: 
         <div className="scheduled-subject">{f.subject || t("(sans objet)")}</div>
         <div className="muted small scheduled-to">{t("À : {to}", { to: f.to.join(", ") })}</div>
         <div className="scheduled-actions">
-          <Button size="small" appearance={isDue ? "primary" : "secondary"} icon={<ArrowReply20Regular />} onClick={() => onFollowUp(f)}>
+          <Button size="small" appearance={isDue ? "primary" : "secondary"} icon={<Icon name="reply" />} onClick={() => onFollowUp(f)}>
             {t("Relancer")}
           </Button>
           {f.sentId !== null && (
-            <Button size="small" icon={<Open20Regular />} onClick={() => onOpen(f)}>
+            <Button size="small" icon={<Icon name="open-window" />} onClick={() => onOpen(f)}>
               {t("Ouvrir")}
             </Button>
           )}
-          <Button size="small" appearance="subtle" icon={<Dismiss16Regular />} onClick={() => onCancel(f)}>
+          <Button size="small" appearance="subtle" icon={<Icon name="close" size={16} />} onClick={() => onCancel(f)}>
             {t("Ne plus suivre")}
           </Button>
         </div>
@@ -180,7 +175,7 @@ export function FollowUpList({ items, accounts, onFollowUp, onOpen, onCancel }: 
     <section className="pane message-list scheduled-list" aria-label={t("À relancer")}>
       <div className="list-header scheduled-header">
         <h2 className="list-title">
-          <MailArrowUp20Regular /> {t("À relancer")}
+          <Icon name="outbox" /> {t("À relancer")}
         </h2>
         <p className="muted small">
           {t("Une réponse reçue, ou une réponse envoyée d'ici, met fin au suivi. L'échéance n'est surveillée que si Librix Mail est ouvert.")}
@@ -194,7 +189,7 @@ export function FollowUpList({ items, accounts, onFollowUp, onOpen, onCancel }: 
           {waiting.length > 0 && (
             <>
               <h3 className="follow-up-section">
-                <MailClock20Regular /> {t("En attente de réponse")}
+                <Icon name="later-due" /> {t("En attente de réponse")}
               </h3>
               <ul className="scheduled-items">{waiting.map((f) => row(f, false))}</ul>
             </>

@@ -283,12 +283,12 @@ el usuario actual: `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`.
   `librixmail.exe`; sin él, el mismo programa funciona como una instalación normal.
 - En el primer inicio, Librix Mail pide **elegir una contraseña maestra**. Cifra las
   contraseñas y los tokens de las cuentas (`data\secrets.vault`); se pide en cada arranque
-  y se cambia en Configuración → Copia de seguridad. **No se puede recuperar**: si se olvida,
+  y se cambia en Ajustes → Copia de seguridad. **No se puede recuperar**: si se olvida,
   hay que borrar la carpeta `data` y volver a introducir las cuentas (o importar una copia de seguridad).
 - Contenido de la carpeta `data`: `config\accounts.json` (cuentas, sin contraseñas),
   `cache.sqlite` (correo, calendario, contactos), `secrets.vault` (cofre cifrado), `webview\`
   (ajustes de la interfaz).
-- Para retomar una instalación existente: Configuración → Copia de seguridad → Exportar en la
+- Para retomar una instalación existente: Ajustes → Copia de seguridad → Exportar en la
   instalación, y luego Importar en la versión portátil.
 - Requisito en el PC: el motor web **WebView2**, presente de serie en Windows 10 y 11.
 - Los adjuntos abiertos pasan por la carpeta temporal del PC, que se vacía en el siguiente arranque.
@@ -398,9 +398,9 @@ arranque de una versión reciente, todo se recupera sin hacer nada:
 
 ### Pasar de una máquina a otra
 
-Configuración → **Copia de seguridad** → Exportar: un archivo `.lxbackup` cifrado con contraseña
+Ajustes → **Copia de seguridad** → Exportar: un archivo `.lxbackup` cifrado con contraseña
 (cuentas, contraseñas, conexiones de Outlook.com y Google, ajustes, calendario y contactos locales).
-En la otra instalación, Linux o Windows: Configuración → Copia de seguridad → Importar.
+En la otra instalación, Linux o Windows: Ajustes → Copia de seguridad → Importar.
 
 ### Versión
 

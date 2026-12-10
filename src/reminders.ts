@@ -129,6 +129,8 @@ export function missed(events: CalEvent[], fired: Record<string, number>, since:
 export interface ReminderNotice {
   title: string;
   body: string;
+  /** Début du rendez-vous, quand la notification n'en annonce qu'un : un clic ouvre l'agenda sur ce jour (lot IF7b). */
+  day?: number;
 }
 
 /**
@@ -153,7 +155,7 @@ export class ReminderState {
       this.fired[key] = now;
       const title = o.event.summary || t("(sans titre)");
       const body = [whenText(o, now), o.event.location].filter(Boolean).join("\n");
-      notices.push({ title: t("Rappel : {title}", { title }), body });
+      notices.push({ title: t("Rappel : {title}", { title }), body, day: o.start });
     }
     if (list.length > 0) this.fired = saveFired(this.fired);
     return notices;
@@ -176,7 +178,7 @@ export class ReminderState {
     const shown = list.slice(0, 5).map(({ o }) => line(o));
     if (list.length > 5) shown.push(t("et {n} autres", { n: list.length - 5 }));
     const body = list.length === 1 ? whenText(list[0].o, now) : shown.join("\n");
-    return [{ title, body }];
+    return [{ title, body, day: list.length === 1 ? list[0].o.start : undefined }];
   }
 }
 
@@ -235,8 +237,8 @@ export function useReminders(version: number, notify: (title: string, body?: str
   const notifyRef = useRef(notify);
   notifyRef.current = notify;
   const watchRef = useRef<ReminderWatch | null>(null);
-  const watch = (watchRef.current ??= new ReminderWatch(api.events, ({ title, body }) => {
-    api.showReminder(title, body).catch(() => {
+  const watch = (watchRef.current ??= new ReminderWatch(api.events, ({ title, body, day }) => {
+    api.showReminder(title, body, day === undefined ? undefined : { kind: "day", day }).catch(() => {
       // notification du bureau indisponible : le message dans l'application suffit
     });
     notifyRef.current(title, body.replaceAll("\n", " · "), "info");

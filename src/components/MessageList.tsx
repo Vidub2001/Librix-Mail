@@ -11,29 +11,11 @@ import {
   Text,
   ToolbarButton,
 } from "@fluentui/react-components";
-import {
-  ArrowSortDownLines16Regular,
-  ArrowUndo16Regular,
-  Attach16Regular,
-  Delete16Regular,
-  Dismiss16Regular,
-  Filter16Regular,
-  Flag16Filled,
-  Flag16Regular,
-  FolderArrowRight16Regular,
-  MailRead16Regular,
-  MailUnread16Regular,
-  Open16Regular,
-  Save16Regular,
-  Tag16Regular,
-  Clock16Regular,
-  MailClock16Regular,
-  ChevronDown16Regular,
-  ChevronRight16Regular,
-} from "@fluentui/react-icons";
+import { Icon } from "../icons";
 import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { groupByDate, listDate } from "../format";
 import { useGeneral } from "../general";
+import { shortcut } from "../shortcuts";
 import { ContextMenu, type ContextMenuItem } from "./ContextMenu";
 import type { Account, Folder, MessageSummary } from "../types";
 import { isUnified } from "../unified";
@@ -248,14 +230,14 @@ const Row = memo(function Row({
           }}
           onDoubleClick={(e) => e.stopPropagation()}
         >
-          {thread.expanded ? <ChevronDown16Regular /> : <ChevronRight16Regular />}
+          {thread.expanded ? <Icon name="chevron-down" size={16} /> : <Icon name="chevron-right" size={16} />}
         </button>
       )}
       <Avatar className="msg-avatar" name={m.fromName || m.fromEmail} size={36} color="colorful" />
       <div className="msg-body">
         <div className="msg-line">
           {ownerColor !== undefined && (
-            <span className="account-dot msg-account-dot" style={{ background: ownerColor }} title={ownerName} />
+            <span className="account-dot msg-account-dot" style={{ background: ownerColor }} title={ownerName} role="img" aria-label={ownerName} />
           )}
           <span className="msg-from">{m.fromName || m.fromEmail}</span>
           {thread?.head && (
@@ -264,8 +246,14 @@ const Row = memo(function Row({
             </span>
           )}
           <span className="msg-meta">
-            {m.hasAttachments && <Attach16Regular />}
-            {m.flags.flagged && <Flag16Filled className="flag" />}
+            {m.hasAttachments && <Icon name="attachment" size={16} />}
+            {/* États écrits (lot IFD, docs/CHARTE.md) : jamais la couleur ou la graisse seules. */}
+            {!m.flags.seen && <span className="msg-state unread">{t("Non lu")}</span>}
+            {m.flags.flagged && (
+              <span className="msg-state flagged" role="img" aria-label={t("Indicateur")} title={t("Indicateur")}>
+                <Icon name="flag" size={16} filled className="flag" />
+              </span>
+            )}
             <span className="msg-date">{listDate(m.date)}</span>
           </span>
           {/* Actions au survol, à la place de la date ; un clic n'y sélectionne pas la ligne. */}
@@ -278,18 +266,19 @@ const Row = memo(function Row({
                 actions.quickSeen(m);
               }}
             >
-              {m.flags.seen ? <MailUnread16Regular /> : <MailRead16Regular />}
+              {m.flags.seen ? <Icon name="unread" size={16} /> : <Icon name="read" size={16} />}
             </button>
             <button
               type="button"
               className={m.flags.flagged ? "on" : undefined}
+              aria-pressed={m.flags.flagged}
               title={m.flags.flagged ? t("Retirer l'indicateur") : t("Indicateur")}
               onClick={(e) => {
                 e.stopPropagation();
                 actions.quickFlag(m);
               }}
             >
-              {m.flags.flagged ? <Flag16Filled /> : <Flag16Regular />}
+              {m.flags.flagged ? <Icon name="flag" size={16} filled /> : <Icon name="flag" size={16} />}
             </button>
             <button
               type="button"
@@ -300,7 +289,7 @@ const Row = memo(function Row({
                 actions.quickDelete(m);
               }}
             >
-              <Delete16Regular />
+              <Icon name="delete" size={16} />
             </button>
           </span>
         </div>
@@ -368,38 +357,43 @@ export function MessageList(p: Props) {
     const sender = m.fromName || m.fromEmail;
     const subject = m.subject.length > 40 ? `${m.subject.slice(0, 40)}…` : m.subject;
     return [
-      { label: t("Ouvrir dans une fenêtre"), icon: <Open16Regular />, onClick: () => p.onOpen(m) },
+      { label: t("Ouvrir dans une fenêtre"), icon: <Icon name="open-window" size={16} />, onClick: () => p.onOpen(m) },
       {
         label: m.flags.seen ? t("Marquer comme non lu") : t("Marquer comme lu"),
-        icon: m.flags.seen ? <MailUnread16Regular /> : <MailRead16Regular />,
+        icon: m.flags.seen ? <Icon name="unread" size={16} /> : <Icon name="read" size={16} />,
+        keys: shortcut("seen")?.keys(),
+        ariaKeys: shortcut("seen")?.aria,
         onClick: () => p.onMenuSeen(m),
       },
       {
         label: m.flags.flagged ? t("Retirer l'indicateur") : t("Ajouter un indicateur"),
-        icon: m.flags.flagged ? <Flag16Filled /> : <Flag16Regular />,
+        icon: m.flags.flagged ? <Icon name="flag" size={16} filled /> : <Icon name="flag" size={16} />,
+        keys: shortcut("flag")?.keys(),
+        ariaKeys: shortcut("flag")?.aria,
         onClick: () => p.onMenuFlag(m),
       },
       {
         label: t("Créer une règle : messages de {sender}…", { sender }),
-        icon: <Filter16Regular />,
+        icon: <Icon name="filter" size={16} />,
         disabled: !m.fromEmail,
         onClick: () => p.onCreateRule(m, "sender"),
       },
       {
         label: t("Créer une règle : objet « {subject} »…", { subject }),
-        icon: <Filter16Regular />,
+        icon: <Icon name="filter" size={16} />,
         disabled: !m.subject.trim(),
         onClick: () => p.onCreateRule(m, "subject"),
       },
-      { label: t("Déplacer"), icon: <FolderArrowRight16Regular />, panel: (close) => p.movePanel(m, close) },
-      { label: t("Étiqueter"), icon: <Tag16Regular />, panel: (close) => p.labelPanel(m, close) },
-      { label: t("Me le rappeler plus tard"), icon: <Clock16Regular />, panel: (close) => p.laterPanel(m, close) },
+      { label: t("Déplacer"), icon: <Icon name="move" size={16} />, panel: (close) => p.movePanel(m, close) },
+      { label: t("Étiqueter"), icon: <Icon name="label" size={16} />, panel: (close) => p.labelPanel(m, close) },
+      { label: t("Me le rappeler plus tard"), icon: <Icon name="later" size={16} />, panel: (close) => p.laterPanel(m, close) },
       ...(p.followUpPanel && p.followable?.(m)
-        ? [{ label: t("Me prévenir si pas de réponse"), icon: <MailClock16Regular />, panel: (close: () => void) => p.followUpPanel?.(m, close) }]
+        ? [{ label: t("Me prévenir si pas de réponse"), icon: <Icon name="later-due" size={16} />, panel: (close: () => void) => p.followUpPanel?.(m, close) }]
         : []),
-      { label: t("Enregistrer (.eml)"), icon: <Save16Regular />, onClick: () => p.onExport(m) },
-      ...(p.restorable(m) ? [{ label: t("Restaurer"), icon: <ArrowUndo16Regular />, onClick: () => p.onMenuRestore(m) }] : []),
-      { label: t("Supprimer"), icon: <Delete16Regular />, danger: true, onClick: () => p.onMenuDelete(m) },
+      { label: t("Enregistrer (.eml)"), icon: <Icon name="save" size={16} />, onClick: () => p.onExport(m) },
+      ...(p.restorable(m) ? [{ label: t("Restaurer"), icon: <Icon name="undo" size={16} />, onClick: () => p.onMenuRestore(m) }] : []),
+      { label: t("Supprimer"), icon: <Icon name="delete" size={16} />, danger: true, keys: shortcut("delete")?.keys(),
+        ariaKeys: shortcut("delete")?.aria, onClick: () => p.onMenuDelete(m) },
     ];
   };
   const searching = p.searchMode !== null;
@@ -437,11 +431,13 @@ export function MessageList(p: Props) {
           className="list-search"
           size="small"
           placeholder={t("Rechercher partout")}
-          title={t("Cherche dans tous les dossiers de tous les comptes, contenu des messages compris. Critères : de:nom, à:nom, objet:mot, avant:16/11/2026, après:01/11/2026, est:nonlu, est:lu, est:suivi, avec:pj, \"phrase exacte\", -mot pour exclure.")}
+          title={t("Cherche dans tous les dossiers de tous les comptes, contenu des messages compris. Critères : de:nom, à:nom, objet:mot, avant:16/11/2026, après:01/11/2026, est:nonlu, est:lu, est:indicateur, avec:pj, \"phrase exacte\", -mot pour exclure.")}
           value={p.search}
           onChange={(_, d) => p.onSearch(d.value)}
           onKeyDown={(e) => {
-            if (e.key === "Enter") p.onSearchSubmit(p.search);
+            // Valeur lue dans le champ : `p.search` peut avoir une frappe de retard
+            // quand Entrée suit aussitôt la saisie (collage, test d'interface).
+            if (e.key === "Enter") p.onSearchSubmit(e.currentTarget.value);
             if (e.key === "Escape" && searching) p.onCloseSearch();
           }}
         />
@@ -450,7 +446,7 @@ export function MessageList(p: Props) {
           onCheckedValueChange={(_, d) => p.onSort(d.checkedItems[0] as SortMode)}
         >
           <MenuTrigger disableButtonEnhancement>
-            <ToolbarButton className={p.sort !== "date-desc" ? "list-tool on" : "list-tool"} icon={<ArrowSortDownLines16Regular />}>
+            <ToolbarButton className={p.sort !== "date-desc" ? "list-tool on" : "list-tool"} icon={<Icon name="sort" size={16} />}>
               {t("Trier")}
             </ToolbarButton>
           </MenuTrigger>
@@ -469,7 +465,7 @@ export function MessageList(p: Props) {
           onCheckedValueChange={(_, d) => p.onFilter(d.checkedItems[0] as FilterMode)}
         >
           <MenuTrigger disableButtonEnhancement>
-            <ToolbarButton className={p.filter !== "all" ? "list-tool on" : "list-tool"} icon={<Filter16Regular />}>
+            <ToolbarButton className={p.filter !== "all" ? "list-tool on" : "list-tool"} icon={<Icon name="filter" size={16} />}>
               {t("Filtrer")}
             </ToolbarButton>
           </MenuTrigger>
@@ -500,11 +496,11 @@ export function MessageList(p: Props) {
           {p.searchMode.searching && <LibrixSpinner className="list-sync" size={14} aria-label={t("Recherche")} />}
           {p.onSaveSearch && (
             <button type="button" className="search-close" onClick={p.onSaveSearch} title={t("Enregistrer cette recherche")} aria-label={t("Enregistrer cette recherche")}>
-              <Save16Regular />
+              <Icon name="save" size={16} />
             </button>
           )}
           <button type="button" className="search-close" onClick={p.onCloseSearch} title={t("Revenir au dossier (Échap)")}>
-            <Dismiss16Regular />
+            <Icon name="close" size={16} />
           </button>
         </div>
       ) : (

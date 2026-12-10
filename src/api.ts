@@ -48,6 +48,20 @@ function pimChanged<T>(p: Promise<T>): Promise<T> {
   });
 }
 
+/**
+ * Ce qu'ouvre un clic sur une notification du bureau (lot IF7b) : donné au
+ * backend avec la notification, rendu tel quel dans l'événement
+ * `notification-opened`.
+ */
+export type NotificationTarget =
+  | { kind: "message"; id: number; folder: string }
+  | { kind: "inbox"; account: string }
+  | { kind: "day"; day: number }
+  | { kind: "window" };
+
+/** Événement du backend : clic sur une notification du bureau. */
+export const NOTIFICATION_OPENED = "notification-opened";
+
 export const api = {
   listAccounts: (): Promise<Account[]> =>
     inTauri ? invoke("list_accounts") : mock.listAccounts(),
@@ -463,17 +477,31 @@ export const api = {
   /** Langue de l'interface, pour les notifications produites par l'application. */
   setLanguage: (language: string): Promise<void> =>
     inTauri ? invoke("set_language", { language }) : Promise.resolve(),
-  /** Rappel de rendez-vous : notification du bureau. */
-  showReminder: (summary: string, body: string): Promise<void> =>
-    inTauri ? invoke("show_reminder", { summary, body }) : Promise.resolve(),
+  /**
+   * Rappel de rendez-vous : notification du bureau. `target` : ce qu'ouvre un
+   * clic dessus (lot IF7b) ; sans cible, la fenêtre principale.
+   */
+  showReminder: (summary: string, body: string, target?: NotificationTarget): Promise<void> =>
+    inTauri ? invoke("show_reminder", { summary, body, target: target ?? null }) : Promise.resolve(),
   /**
    * Nouveaux messages restés dans une boîte de réception après les règles :
    * notification du bureau (lot B4), une par compte, qui additionne les
    * messages tant qu'elle reste affichée (lots M1 et P). `summary` et `body`
-   * servent pour un message seul, `accountName` pour plusieurs.
+   * servent pour un message seul, `accountName` pour plusieurs. `target` : ce
+   * qu'ouvre un clic sur la notification d'un message seul (lot IF7b) ; pour
+   * plusieurs, le backend ouvre la boîte de réception du compte.
    */
-  notifyNewMail: (account: string, added: number, summary: string, body: string, accountName: string): Promise<void> =>
-    inTauri ? invoke("notify_new_mail", { account, added, summary, body, accountName }) : Promise.resolve(),
+  notifyNewMail: (
+    account: string,
+    added: number,
+    summary: string,
+    body: string,
+    accountName: string,
+    target: NotificationTarget,
+  ): Promise<void> =>
+    inTauri ? invoke("notify_new_mail", { account, added, summary, body, accountName, target }) : Promise.resolve(),
+  /** Messages annoncés d'un compte tous lus ou partis : sa notification est retirée (lot IF7b). */
+  dismissNewMail: (account: string): Promise<void> => (inTauri ? invoke("dismiss_new_mail", { account }) : Promise.resolve()),
   /** Fermer la fenêtre principale la cache dans la zone de notification (lot B3). */
   setKeepInTray: (keep: boolean): Promise<void> => (inTauri ? invoke("set_keep_in_tray", { keep }) : Promise.resolve()),
   /** Règles et signatures du cache chiffré (audit S8) : (clé, valeur). */

@@ -3,7 +3,7 @@
 import { formatDate, formatTime } from "../general";
 import { Button, Field, Input, MessageBar, MessageBarBody, MessageBarTitle } from "@fluentui/react-components";
 import { LibrixSpinner } from "./LibrixSpinner";
-import { ArrowDownload20Regular, ArrowUpload20Regular } from "@fluentui/react-icons";
+import { Icon } from "../icons";
 import { useEffect, useRef, useState } from "react";
 import { api, type BackupInfo } from "../api";
 import { t } from "../i18n";
@@ -163,7 +163,7 @@ export function BackupSection({ accountCount }: { accountCount: number }) {
           <legend>{t("Exporter la configuration")}</legend>
           <p className="backup-text">
             {t(
-              "Un seul fichier, chiffré par le mot de passe choisi ici : comptes et mots de passe, connexions Outlook.com et Google, signatures et réglages, agenda et contacts « Sur cet ordinateur ». Le courrier n'y est pas : il se resynchronise depuis les serveurs.",
+              "Un seul fichier, chiffré par le mot de passe choisi ici : comptes et mots de passe, connexions Outlook.com et Google, signatures et paramètres, agenda et contacts « Sur cet ordinateur ». Le courrier n'y est pas : il se resynchronise depuis les serveurs.",
             )}
           </p>
           <div className="form-row">
@@ -188,7 +188,7 @@ export function BackupSection({ accountCount }: { accountCount: number }) {
           <div className="backup-actions">
             <Button
               appearance="primary"
-              icon={exporting ? <LibrixSpinner size={20} /> : <ArrowDownload20Regular />}
+              icon={exporting ? <LibrixSpinner size={20} /> : <Icon name="download" />}
               disabled={!canExport}
               onClick={doExport}
             >
@@ -239,7 +239,7 @@ export function BackupSection({ accountCount }: { accountCount: number }) {
             }}
           />
           <div className="backup-actions">
-            <Button icon={<ArrowUpload20Regular />} disabled={busy !== null} onClick={() => fileInput.current?.click()}>
+            <Button icon={<Icon name="upload" />} disabled={busy !== null} onClick={() => fileInput.current?.click()}>
               {t("Choisir un fichier…")}
             </Button>
             {file && <span className="backup-file">{file.name}</span>}
@@ -294,13 +294,13 @@ export function BackupSection({ accountCount }: { accountCount: number }) {
                       : t("{n} règles de tri, appliquées au courrier dès l'import.", { n: info.rules ?? 0 })}
                   </div>
                 )}
-                <div>{t("Ne restaurez qu'une sauvegarde que vous avez faite vous-même : elle apporte ses comptes, ses règles et ses réglages.")}</div>
+                <div>{t("Ne restaurez qu'une sauvegarde que vous avez faite vous-même : elle apporte ses comptes, ses règles et ses paramètres.")}</div>
                 <div className="backup-warning">
                   {accountCount > 0
                     ? accountCount > 1
-                      ? t("Les {n} comptes actuels et les réglages de cette installation seront remplacés.", { n: accountCount })
-                      : t("Le compte actuel et les réglages de cette installation seront remplacés.")
-                    : t("Les réglages de cette installation seront remplacés.")}
+                      ? t("Les {n} comptes actuels et les paramètres de cette installation seront remplacés.", { n: accountCount })
+                      : t("Le compte actuel et les paramètres de cette installation seront remplacés.")
+                    : t("Les paramètres de cette installation seront remplacés.")}
                 </div>
               </MessageBarBody>
             </MessageBar>

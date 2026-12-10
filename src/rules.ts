@@ -76,7 +76,7 @@ export const ACTIONS: { value: RuleActionType; label: string }[] = [
   { value: "markRead", label: t("Marquer comme lu") },
   { value: "flag", label: t("Marquer d'un indicateur") },
   { value: "label", label: t("Étiqueter") },
-  { value: "delete", label: t("Supprimer (vers la corbeille)") },
+  { value: "delete", label: t("Supprimer (vers « Éléments supprimés »)") },
 ];
 
 // ------------------------------------------------------------------ stockage
@@ -596,9 +596,96 @@ export function announceArrivals(arrivals: MessageSummary[], accounts: { id: str
     const first = list[0];
     const summary = first.fromName || first.fromEmail || t("Nouveau message");
     const body = `${first.subject.trim() || t("(sans objet)")}\n${name}`;
-    api.notifyNewMail(accountId, list.length, summary, body, name).catch(() => {
+    announced.add(list);
+    // Clic sur la notification d'un message seul : ce message (lot IF7b).
+    api.notifyNewMail(accountId, list.length, summary, body, name, { kind: "message", id: first.id, folder: first.folderId }).catch(() => {
       // notification du bureau indisponible : la liste des messages suffit
     });
+  }
+}
+
+/**
+ * Messages annoncés par une notification du bureau et pas encore lus, par
+ * compte (lot IF7b) : quand il n'en reste aucun pour un compte, sa
+ * notification n'a plus d'objet et peut être retirée.
+ */
+export class Announced {
+  /** Par compte : dossier de chaque message annoncé. */
+  private readonly pending = new Map<string, Map<number, string>>();
+
+  add(arrivals: MessageSummary[]): void {
+    for (const m of arrivals) {
+      const ids = this.pending.get(m.accountId) ?? new Map<number, string>();
+      ids.set(m.id, m.folderId);
+      this.pending.set(m.accountId, ids);
+    }
+  }
+
+  /** Dossiers où il reste des messages annoncés. */
+  folders(): string[] {
+    return [...new Set([...this.pending.values()].flatMap((ids) => [...ids.values()]))];
+  }
+
+  /**
+   * Messages lus, supprimés ou déplacés ici : oubliés. Rend les comptes qui
+   * n'ont plus aucun message annoncé en attente.
+   */
+  forget(ids: Iterable<number>): string[] {
+    const gone = new Set(ids);
+    const done: string[] = [];
+    for (const [account, pending] of this.pending) {
+      for (const id of [...pending.keys()]) if (gone.has(id)) pending.delete(id);
+      if (pending.size === 0) {
+        this.pending.delete(account);
+        done.push(account);
+      }
+    }
+    return done;
+  }
+
+  /**
+   * Contenu relu de `folder` : les messages annoncés de ce dossier qui n'y
+   * sont plus, ou qui y sont lus (ici ou ailleurs), sont oubliés. Rend les
+   * comptes qui n'ont plus rien en attente.
+   */
+  settle(folder: string, listed: MessageSummary[]): string[] {
+    const unread = new Set(listed.filter((m) => !m.flags.seen).map((m) => m.id));
+    const gone: number[] = [];
+    for (const pending of this.pending.values()) {
+      for (const [id, where] of pending) if (where === folder && !unread.has(id)) gone.push(id);
+    }
+    return gone.length > 0 ? this.forget(gone) : [];
+  }
+}
+
+const announced = new Announced();
+
+function dismiss(accounts: string[]): void {
+  for (const account of accounts) {
+    api.dismissNewMail(account).catch(() => {
+      // notification déjà fermée, ou bureau sans service de notifications
+    });
+  }
+}
+
+/** Messages lus, supprimés ou déplacés dans l'application : notification retirée si elle n'annonce plus rien. */
+export function announcedSeen(ids: number[]): void {
+  dismiss(announced.forget(ids));
+}
+
+/**
+ * Après une synchronisation : relit dans le cache les dossiers qui ont des
+ * messages annoncés, et retire la notification des comptes dont tous les
+ * messages ont été lus ailleurs ou ont quitté la boîte. Rien à lire tant
+ * qu'aucune notification n'est en attente.
+ */
+export async function settleAnnounced(): Promise<void> {
+  for (const folder of announced.folders()) {
+    try {
+      dismiss(announced.settle(folder, await api.listMessages(folder)));
+    } catch {
+      // cache illisible : nouvelle tentative à la synchronisation suivante
+    }
   }
 }
 

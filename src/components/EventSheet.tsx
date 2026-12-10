@@ -16,18 +16,7 @@ import {
   Select,
 } from "@fluentui/react-components";
 import { LibrixSpinner } from "./LibrixSpinner";
-import {
-  Alert20Regular,
-  ArrowRepeatAll20Regular,
-  Clock20Regular,
-  Dismiss20Regular,
-  Edit20Regular,
-  Location20Regular,
-  People20Regular,
-  Person20Regular,
-  TextDescription20Regular,
-  Video20Regular,
-} from "@fluentui/react-icons";
+import { Icon } from "../icons";
 import { Fragment, useEffect, useState, type ReactNode } from "react";
 import { api } from "../api";
 import { instant } from "../calendar";
@@ -49,6 +38,8 @@ interface Props {
   /** Passe à l'éditeur (rendez-vous qu'on organise). */
   onEdit: () => void;
   onSaved: (message: string) => void;
+  /** Rendez-vous modifié sans fermer la fiche (rappel, lot IF6b) : l'agenda est relu, l'avis affiché. */
+  onChanged?: (message: string) => void;
   onError: (title: string, e: unknown) => void;
 }
 
@@ -99,7 +90,7 @@ export function SourceDialog({ id, onClose }: { id: string; onClose: () => void 
       <DialogSurface className="source-dialog">
         <DialogBody>
           <DialogTitle>{t("Source du rendez-vous")}</DialogTitle>
-          <DialogContent>{text === null ? <LibrixSpinner size={28} /> : <pre className="source-text">{text}</pre>}</DialogContent>
+          <DialogContent>{text === null ? <LibrixSpinner size={28} aria-label={t("Chargement")} /> : <pre className="source-text">{text}</pre>}</DialogContent>
           <DialogActions>
             <Button disabled={!text} onClick={() => text && void navigator.clipboard.writeText(text)}>
               {t("Copier")}
@@ -121,7 +112,7 @@ const isoDay = (t: number) => {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 };
 
-export function EventSheet({ draft, calendars, accounts, onClose, onEdit, onSaved, onError }: Props) {
+export function EventSheet({ draft, calendars, accounts, onClose, onEdit, onSaved, onChanged, onError }: Props) {
   const occurrence = draft.occurrence;
   /** La série porte la réponse, le rappel et la répétition d'une occurrence qui en fait partie. */
   const event = (occurrence?.series ?? occurrence?.event) as CalEvent;
@@ -191,7 +182,24 @@ export function EventSheet({ draft, calendars, accounts, onClose, onEdit, onSave
     .filter(Boolean)
     .join(" · ");
   const organizerName = event.organizer || event.organizerEmail || "";
-  const reminderChanged = reminder !== (event.reminder ?? -1);
+  /**
+   * Rappel : un réglage, appliqué dès qu'il est choisi (lot IF6b), sans bouton
+   * ni fermeture de la fiche. En cas d'échec, la liste revient au rappel d'avant.
+   */
+  const changeReminder = async (value: number) => {
+    const before = reminder;
+    setReminder(value);
+    setBusy(true);
+    try {
+      await api.saveEvent({ ...event, reminder: value < 0 ? null : value }, event.calendar);
+      (onChanged ?? onSaved)(t("Rappel enregistré"));
+    } catch (e) {
+      setReminder(before);
+      onError(t("Rendez-vous non modifié"), e);
+    } finally {
+      setBusy(false);
+    }
+  };
 
   return (
     <Dialog open onOpenChange={(_, d) => !d.open && !busy && onClose()}>
@@ -199,11 +207,11 @@ export function EventSheet({ draft, calendars, accounts, onClose, onEdit, onSave
         <DialogBody>
           <DialogTitle
             className="sheet-title"
-            action={<Button appearance="subtle" aria-label={t("Fermer")} icon={<Dismiss20Regular />} onClick={onClose} disabled={busy} />}
+            action={<Button appearance="subtle" aria-label={t("Fermer")} icon={<Icon name="close" />} onClick={onClose} disabled={busy} />}
           >
             <span className="sheet-title-text">{shown.summary || t("(sans titre)")}</span>
             <span className="sheet-when">
-              <Clock20Regular aria-hidden />
+              <Icon name="later" />
               {when}
             </span>
             {calendar && (
@@ -239,7 +247,7 @@ export function EventSheet({ draft, calendars, accounts, onClose, onEdit, onSave
                       </Button>
                     ))}
                   </div>
-                  {busy && <LibrixSpinner size={20} />}
+                  {busy && <LibrixSpinner size={20} aria-label={t("Enregistrement…")} />}
                   <Checkbox
                     className="sheet-send"
                     label={t("Envoyer la réponse à l'organisateur")}
@@ -252,7 +260,7 @@ export function EventSheet({ draft, calendars, accounts, onClose, onEdit, onSave
             )}
 
             {meeting && (
-              <Button className="sheet-meeting" appearance="primary" icon={<Video20Regular />} onClick={() => void api.openUrl(meeting.url)}>
+              <Button className="sheet-meeting" appearance="primary" icon={<Icon name="video" />} onClick={() => void api.openUrl(meeting.url)}>
                 {t("Participer avec {service}", { service: meeting.service })}
               </Button>
             )}
@@ -261,7 +269,7 @@ export function EventSheet({ draft, calendars, accounts, onClose, onEdit, onSave
               {shown.location && shown.location !== meeting?.url && (
                 <>
                   <dt>
-                    <Location20Regular aria-hidden />
+                    <Icon name="location" />
                     {t("Lieu")}
                   </dt>
                   <dd>
@@ -272,7 +280,7 @@ export function EventSheet({ draft, calendars, accounts, onClose, onEdit, onSave
               {repeats && (
                 <>
                   <dt>
-                    <ArrowRepeatAll20Regular aria-hidden />
+                    <Icon name="recurrence" />
                     {t("Répétition")}
                   </dt>
                   <dd>{repeats}</dd>
@@ -281,7 +289,7 @@ export function EventSheet({ draft, calendars, accounts, onClose, onEdit, onSave
               {organizerName && (
                 <>
                   <dt>
-                    <Person20Regular aria-hidden />
+                    <Icon name="person" />
                     {t("Organisateur")}
                   </dt>
                   <dd className="sheet-person">
@@ -294,11 +302,11 @@ export function EventSheet({ draft, calendars, accounts, onClose, onEdit, onSave
                 </>
               )}
               <dt>
-                <Alert20Regular aria-hidden />
+                <Icon name="reminder" />
                 {t("Rappel")}
               </dt>
               <dd>
-                <Select size="small" value={String(reminder)} onChange={(_, d) => setReminder(Number(d.value))} aria-label={t("Rappel")} disabled={busy}>
+                <Select size="small" value={String(reminder)} onChange={(_, d) => void changeReminder(Number(d.value))} aria-label={t("Rappel")} disabled={busy}>
                   {!REMINDER_CHOICES.some((c) => c.value === reminder) && <option value={String(reminder)}>{reminderLabel(reminder)}</option>}
                   {REMINDER_CHOICES.map((c) => (
                     <option key={c.value} value={String(c.value)}>
@@ -312,7 +320,7 @@ export function EventSheet({ draft, calendars, accounts, onClose, onEdit, onSave
             {lines.length > 0 && (
               <section className="sheet-section">
                 <h3>
-                  <People20Regular aria-hidden />
+                  <Icon name="group" />
                   {t("Participants ({n})", { n: lines.length })}
                   {tally && <span className="muted"> · {tally}</span>}
                 </h3>
@@ -323,7 +331,7 @@ export function EventSheet({ draft, calendars, accounts, onClose, onEdit, onSave
             {description && (
               <section className="sheet-section">
                 <h3>
-                  <TextDescription20Regular aria-hidden />
+                  <Icon name="description" />
                   {t("Description")}
                 </h3>
                 <div className="invitation-description">
@@ -338,26 +346,12 @@ export function EventSheet({ draft, calendars, accounts, onClose, onEdit, onSave
               {t("Source")}
             </Button>
             <span className="event-actions-spacer" />
-            {reminderChanged && (
-              <Button
-                appearance={invited ? "primary" : "secondary"}
-                disabled={busy}
-                onClick={() =>
-                  run(async () => {
-                    await api.saveEvent({ ...event, reminder: reminder < 0 ? null : reminder }, event.calendar);
-                    return t("Rappel enregistré");
-                  })
-                }
-              >
-                {t("Enregistrer le rappel")}
-              </Button>
-            )}
             {invited ? (
               <Button disabled={busy} onClick={onClose}>
                 {t("Fermer")}
               </Button>
             ) : (
-              <Button appearance="primary" icon={<Edit20Regular />} disabled={busy} onClick={onEdit}>
+              <Button appearance="primary" icon={<Icon name="edit" />} disabled={busy} onClick={onEdit}>
                 {t("Modifier")}
               </Button>
             )}

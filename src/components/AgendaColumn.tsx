@@ -4,7 +4,7 @@
 // juste après, sous une séparation qui se déplace à la souris ou au clavier. Un clic sur un jour ou un rendez-vous
 // ouvre l'agenda sur ce jour.
 import { Button } from "@fluentui/react-components";
-import { ChevronLeft16Regular, ChevronRight16Regular, Dismiss16Regular } from "@fluentui/react-icons";
+import { Icon } from "../icons";
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent } from "react";
 import { api } from "../api";
 import { agendaWeek, clampWeekHeight, loadWeekMax, saveWeekMax } from "../agenda";
@@ -165,7 +165,7 @@ export function AgendaColumn({ accounts, version, notify, onOpenDay, onClose }: 
         <Button
           size="small"
           appearance="subtle"
-          icon={<ChevronLeft16Regular />}
+          icon={<Icon name="chevron-left" size={16} />}
           aria-label={t("Semaine précédente")}
           title={t("Semaine précédente")}
           onClick={() => setOffset((n) => n - 1)}
@@ -182,7 +182,7 @@ export function AgendaColumn({ accounts, version, notify, onOpenDay, onClose }: 
         <Button
           size="small"
           appearance="subtle"
-          icon={<ChevronRight16Regular />}
+          icon={<Icon name="chevron-right" size={16} />}
           aria-label={t("Semaine suivante")}
           title={t("Semaine suivante")}
           onClick={() => setOffset((n) => n + 1)}
@@ -190,7 +190,7 @@ export function AgendaColumn({ accounts, version, notify, onOpenDay, onClose }: 
         <Button
           size="small"
           appearance="subtle"
-          icon={<Dismiss16Regular />}
+          icon={<Icon name="close" size={16} />}
           aria-label={t("Masquer l'agenda")}
           title={t("Masquer l'agenda")}
           onClick={onClose}

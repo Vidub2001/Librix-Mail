@@ -13,23 +13,24 @@ import {
   MenuItem,
   MenuList,
 } from "@fluentui/react-components";
-import { CalendarClock16Regular, Clock16Regular } from "@fluentui/react-icons";
+import { Icon } from "../icons";
 import { useState } from "react";
 import { longDate } from "../format";
 import { t } from "../i18n";
 import { parseSendLater, sendLaterChoices, toLocalInput } from "../schedule";
+import { ActionButtons } from "./ActionButtons";
 
 /** Contenu du menu « Plus tard » de la barre d'actions. */
 export function LaterMenuList({ onPick, onChoose }: { onPick: (at: number) => void; onChoose: () => void }) {
   return (
     <MenuList>
       {sendLaterChoices(new Date()).map((c) => (
-        <MenuItem key={c.at} icon={<Clock16Regular />} secondaryContent={longDate(c.at)} onClick={() => onPick(c.at)}>
+        <MenuItem key={c.at} icon={<Icon name="later" size={16} />} secondaryContent={longDate(c.at)} onClick={() => onPick(c.at)}>
           {c.label}
         </MenuItem>
       ))}
       <MenuDivider />
-      <MenuItem icon={<CalendarClock16Regular />} onClick={onChoose}>
+      <MenuItem icon={<Icon name="event-time" size={16} />} onClick={onChoose}>
         {t("Choisir la date et l'heure…")}
       </MenuItem>
     </MenuList>
@@ -53,7 +54,7 @@ export function LaterPanel({ onPick, onChoose, close }: { onPick: (at: number) =
           }}
         >
           <span className="context-icon">
-            <Clock16Regular />
+            <Icon name="later" size={16} />
           </span>
           {c.label}
         </button>
@@ -68,7 +69,7 @@ export function LaterPanel({ onPick, onChoose, close }: { onPick: (at: number) =
         }}
       >
         <span className="context-icon">
-          <CalendarClock16Regular />
+          <Icon name="event-time" size={16} />
         </span>
         {t("Choisir la date et l'heure…")}
       </button>
@@ -95,17 +96,19 @@ export function LaterDialog({ onPick, onClose }: { onPick: (at: number) => void;
             {value !== "" && at === null && <p className="muted small">{t("Choisissez une heure à venir, dans l'année.")}</p>}
           </DialogContent>
           <DialogActions>
-            <Button onClick={onClose}>{t("Annuler")}</Button>
-            <Button
-              appearance="primary"
-              disabled={at === null}
-              onClick={() => {
-                onClose();
-                if (at !== null) onPick(at);
-              }}
-            >
-              {t("Mettre de côté")}
-            </Button>
+            <ActionButtons>
+              <Button
+                appearance="primary"
+                disabled={at === null}
+                onClick={() => {
+                  onClose();
+                  if (at !== null) onPick(at);
+                }}
+              >
+                {t("Mettre de côté")}
+              </Button>
+              <Button onClick={onClose}>{t("Annuler")}</Button>
+            </ActionButtons>
           </DialogActions>
         </DialogBody>
       </DialogSurface>

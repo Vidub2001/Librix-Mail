@@ -1,6 +1,6 @@
 import { Button, Select } from "@fluentui/react-components";
 import { LibrixSpinner } from "./LibrixSpinner";
-import { Delete16Regular, ShieldCheckmark16Regular, ShieldQuestion16Regular } from "@fluentui/react-icons";
+import { Icon } from "../icons";
 import { useEffect, useState } from "react";
 import { api } from "../api";
 import { dayDate } from "../format";
@@ -49,7 +49,7 @@ export function CorrespondentsSection() {
   };
 
   if (error) return <p className="muted">{error}</p>;
-  if (!list) return <LibrixSpinner size={20} />;
+  if (!list) return <LibrixSpinner size={20} aria-label={t("Chargement")} />;
   if (list.length === 0) {
     return <p className="muted">{t("Aucun pour l'instant : ils sont gardés à chaque message signé reçu.")}</p>;
   }
@@ -65,9 +65,9 @@ export function CorrespondentsSection() {
         {list.map((c) => (
           <li key={c.address}>
             {c.verified ? (
-              <ShieldCheckmark16Regular className="correspondent-verified" aria-label={t("Autorité de confiance")} />
+              <Icon name="signature-ok" size={16} className="correspondent-verified" label={t("Autorité de confiance")} />
             ) : (
-              <ShieldQuestion16Regular className="correspondent-unverified" aria-label={t("Autorité inconnue")} />
+              <Icon name="signature-unknown" size={16} className="correspondent-unverified" label={t("Autorité inconnue")} />
             )}
             <span className="correspondent-text">
               <strong>{c.address}</strong>
@@ -96,7 +96,7 @@ export function CorrespondentsSection() {
             <Button
               size="small"
               appearance="subtle"
-              icon={<Delete16Regular />}
+              icon={<Icon name="delete" size={16} />}
               title={t("Oublier ce certificat")}
               aria-label={t("Oublier le certificat de {address}", { address: c.address })}
               onClick={() => void forget(c.address)}

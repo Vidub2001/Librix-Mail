@@ -17,23 +17,52 @@ import { labelsOf } from "./labels";
 import { LabelChips, LabelMenuList, labelState } from "./components/Labels";
 import { answerInvitation, applyInvitation } from "./invitation";
 import { ActionBar } from "./components/ActionBar";
-import { ConfirmDialog } from "./components/Dialogs";
 import { Compose } from "./components/Compose";
 import { ReadingPane } from "./components/ReadingPane";
+import { ShortcutsDialog } from "./components/ShortcutsDialog";
+import { isHelpKey, shortcutFor, type ShortcutId } from "./shortcuts";
 import { UnsubscribeBar } from "./components/UnsubscribeBar";
 import { UNSUBSCRIBED, unsubscribeOffer } from "./unsubscribe";
 import { draftInit, newDraft, replyDraft, type ComposeInit } from "./compose";
 import { withViews } from "./body-views";
-import { darkTheme, lightTheme, useThemeMode } from "./theme";
+import { useThemeMode } from "./theme";
 import type { Account, AttachmentInfo, AttachmentInput, Draft, Folder, FolderRole, Message } from "./types";
 import { closeThisWindow, notifyMain, openComposeWindow, openPreviewWindow, setThisWindowTitle, takeComposeInit } from "./windows";
 
+/** Raccourcis qui agissent dans chaque fenêtre secondaire, montrés par son aide (lot IF7). */
+const COMPOSE_HELP: readonly ShortcutId[] = ["send", "saveDraft", "help"];
+const MESSAGE_HELP: readonly ShortcutId[] = ["print", "link", "help"];
+
+/**
+ * Aide de la fenêtre (lot IF7) : F1 partout, « ? » hors d'un champ de saisie,
+ * comme dans la fenêtre principale ; pas par-dessus un dialogue.
+ */
+function useHelp(only: readonly ShortcutId[]) {
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const target = e.target as Element | null;
+      const typing = target?.closest?.("input, textarea, select, [contenteditable]");
+      if (!isHelpKey(e) && (typing || shortcutFor(e) !== "help")) return;
+      if (document.querySelector("[role='dialog'], [role='alertdialog'], [role='menu']")) return;
+      e.preventDefault();
+      setOpen(true);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+  return open ? <ShortcutsDialog only={only} onClose={() => setOpen(false)} /> : null;
+}
+
 export default function Popup({ params }: { params: URLSearchParams }) {
   const theme = useThemeMode();
+  const compose = params.get("view") === "compose";
+  const help = useHelp(compose ? COMPOSE_HELP : MESSAGE_HELP);
   return (
-    <FluentProvider theme={theme.dark ? darkTheme : lightTheme} className={theme.dark ? "provider dark" : "provider light"}>
+    <FluentProvider theme={theme.theme} className={theme.className}>
       <div className="popup-root">
-        {params.get("view") === "compose" ? (
+        {help}
+        {compose ? (
           <ComposeWindow composeKey={params.get("key") ?? ""} draftId={params.has("draft") ? Number(params.get("draft")) : null} />
         ) : (
           <MessageWindow id={Number(params.get("id"))} dark={theme.dark} />
@@ -127,10 +156,12 @@ function MessageWindow({ id, dark }: { id: number; dark: boolean }) {
 
   const toRole = (role: FolderRole) => moved(api.moveToRole([id], role));
 
-  /** Supprimer : un brouillon demande confirmation, comme dans la fenêtre principale. */
-  const [confirmDelete, setConfirmDelete] = useState(false);
-  const isDraft = !!message && folders.find((f) => f.id === message.folderId)?.role === "drafts";
-  const remove = () => (isDraft ? setConfirmDelete(true) : toRole("trash"));
+  /**
+   * Supprimer : dans « Éléments supprimés », sans confirmation, brouillon
+   * compris (lot IF3), comme dans la liste de la fenêtre principale. Le
+   * message s'y retrouve et « Restaurer » le remet à sa place.
+   */
+  const remove = () => toRole("trash");
 
   const openAttachment = async (m: Message, a: AttachmentInfo) => {
     await api.openAttachment(m.id, a.index).catch((e) => notify(t("Ouverture impossible"), String(e), "error"));
@@ -244,17 +275,6 @@ function MessageWindow({ id, dark }: { id: number; dark: boolean }) {
           void notifyMain({ type: "pim" });
         }}
       />
-      {confirmDelete && (
-        <ConfirmDialog
-          title={t("Supprimer le brouillon ?")}
-          message={t("Ce brouillon sera déplacé dans « Éléments supprimés ».")}
-          confirm={t("Supprimer")}
-          onConfirm={async () => {
-            await toRole("trash");
-          }}
-          onClose={() => setConfirmDelete(false)}
-        />
-      )}
       {toaster}
     </>
   );

@@ -2,8 +2,9 @@
 // un compte, insérées par le bouton « Modèles » de la rédaction. Même
 // disposition que les signatures : zone de saisie à gauche, liste à droite.
 import { Button, Field, Input, MessageBar, MessageBarBody, Select } from "@fluentui/react-components";
-import { Add20Regular, Delete20Regular, Edit20Regular } from "@fluentui/react-icons";
-import { useEffect, useRef, useState } from "react";
+import { Icon } from "../icons";
+import { useEffect, useRef, useState, type MutableRefObject } from "react";
+import { useUnsaved, type Unsaved } from "./UnsavedChanges";
 import { t } from "../i18n";
 import { setHtml } from "../safe-html";
 import { MAX_TEMPLATES, loadSettings, newTemplate, saveTemplates, templateFilled, type MessageTemplate } from "../settings";
@@ -18,7 +19,7 @@ function editableTemplates(accounts: Account[]): MessageTemplate[] {
   return list.length > 0 ? list : [newTemplate()];
 }
 
-export function TemplatesSection({ accounts }: { accounts: Account[] }) {
+export function TemplatesSection({ accounts, pending }: { accounts: Account[]; pending?: MutableRefObject<Unsaved | null> }) {
   const [list, setList] = useState<MessageTemplate[]>(() => editableTemplates(accounts));
   const [selectedId, setSelectedId] = useState(list[0].id);
   const [saved, setSaved] = useState(true);
@@ -98,6 +99,7 @@ export function TemplatesSection({ accounts }: { accounts: Account[] }) {
 
   const nameOf = (name: string) => name.trim() || t("Modèle");
   const hasTemplate = loadSettings().templates.some(templateFilled);
+  useUnsaved(pending, saved ? null : { message: t("Les modèles ont été modifiés."), save });
 
   return (
     <div className="settings-pane compact templates-pane">
@@ -189,7 +191,7 @@ export function TemplatesSection({ accounts }: { accounts: Account[] }) {
               <div className="signature-list-actions">
                 <Button
                   size="small"
-                  icon={<Add20Regular />}
+                  icon={<Icon name="add" />}
                   disabled={list.length >= MAX_TEMPLATES}
                   title={t("Nouveau modèle ({n} au plus)", { n: MAX_TEMPLATES })}
                   aria-label={t("Nouveau modèle")}
@@ -197,14 +199,14 @@ export function TemplatesSection({ accounts }: { accounts: Account[] }) {
                 />
                 <Button
                   size="small"
-                  icon={<Edit20Regular />}
+                  icon={<Icon name="edit" />}
                   title={t("Renommer ce modèle (F2 ou double-clic)")}
                   aria-label={t("Renommer ce modèle")}
                   onClick={() => startRename(selectedId)}
                 />
                 <Button
                   size="small"
-                  icon={<Delete20Regular />}
+                  icon={<Icon name="delete" />}
                   title={t("Supprimer ce modèle")}
                   aria-label={t("Supprimer ce modèle")}
                   onClick={removeTemplate}

@@ -90,6 +90,17 @@ export function renameSearch(list: readonly SavedSearch[], id: string, name: str
 
 export const removeSearch = (list: readonly SavedSearch[], id: string): SavedSearch[] => list.filter((s) => s.id !== id);
 
+/**
+ * « Annuler » après une suppression (lot IF3) : la recherche retrouve sa place.
+ * Liste inchangée si elle y est déjà, si son nom a été repris entre-temps ou
+ * si la liste est pleine.
+ */
+export function restoreSearch(list: readonly SavedSearch[], removed: SavedSearch, index: number): SavedSearch[] {
+  if (list.some((s) => s.id === removed.id) || list.length >= MAX_SAVED_SEARCHES || nameProblem(list, removed.name) !== null) return [...list];
+  const at = Math.max(0, Math.min(index, list.length));
+  return [...list.slice(0, at), removed, ...list.slice(at)];
+}
+
 /** Résultats limités au compte de la recherche (toutes les boîtes : tout). */
 export function inScope<T extends Pick<MessageSummary, "accountId">>(results: readonly T[], accountId: string | null): T[] {
   return accountId === null ? [...results] : results.filter((m) => m.accountId === accountId);

@@ -446,7 +446,7 @@ impl<R: FnMut(crate::windows::SendFailed)> Drop for SendJob<R> {
 /// principale est peut-être cachée dans la zone de notification), puis le
 /// message rendu à la fenêtre principale, qui rouvre la rédaction.
 fn send_failed(app: &tauri::AppHandle, message: crate::windows::SendFailed) {
-    crate::idle::desktop_notify(app, tr!("Message non envoyé"), &message.error, "dialog-error", "email");
+    crate::idle::desktop_notify(app, tr!("Message non envoyé"), &message.error, "dialog-error", "email", &crate::idle::Target::Window);
     crate::windows::send_failed(app, message);
 }
 
@@ -1251,11 +1251,18 @@ pub(crate) async fn set_language(app: tauri::AppHandle, language: String) -> Cmd
     Ok(())
 }
 
-/// Rappel de rendez-vous : notification du bureau.
+/// Rappel de rendez-vous : notification du bureau. `target` : ce qu'ouvre un
+/// clic dessus (lot IF7) ; sans cible, la fenêtre principale.
 #[tauri::command]
-pub(crate) async fn show_reminder(app: tauri::AppHandle, summary: String, body: String) -> CmdResult<()> {
+pub(crate) async fn show_reminder(
+    app: tauri::AppHandle,
+    summary: String,
+    body: String,
+    target: Option<crate::idle::Target>,
+) -> CmdResult<()> {
     blocking(move || {
-        crate::idle::desktop_notify(&app, &summary, &body, "appointment-soon", "x-librix.reminder");
+        let target = target.unwrap_or(crate::idle::Target::Window);
+        crate::idle::desktop_notify(&app, &summary, &body, "appointment-soon", "x-librix.reminder", &target);
         Ok(())
     })
     .await
@@ -1266,7 +1273,8 @@ pub(crate) async fn show_reminder(app: tauri::AppHandle, summary: String, body: 
 /// règles, pour ne pas annoncer un message qu'elles mettent à la corbeille).
 /// Une notification par compte, qui additionne les messages tant qu'elle
 /// reste affichée (lots M1 et P) : `added` messages de plus, `summary` et
-/// `body` pour un message seul, `account_name` pour plusieurs.
+/// `body` pour un message seul, `account_name` pour plusieurs. `target` : ce
+/// qu'ouvre un clic sur la notification d'un message seul (lot IF7).
 #[tauri::command]
 pub(crate) async fn notify_new_mail(
     app: tauri::AppHandle,
@@ -1275,10 +1283,29 @@ pub(crate) async fn notify_new_mail(
     summary: String,
     body: String,
     account_name: String,
+    target: crate::idle::Target,
 ) -> CmdResult<()> {
     blocking(move || {
-        let arrivals = crate::idle::Arrivals { account: &account, added, summary: &summary, body: &body, account_name: &account_name };
+        let arrivals = crate::idle::Arrivals {
+            account: &account,
+            added,
+            summary: &summary,
+            body: &body,
+            account_name: &account_name,
+            single: &target,
+        };
         crate::idle::notify_arrivals(&app, &arrivals);
+        Ok(())
+    })
+    .await
+}
+
+/// Messages annoncés d'un compte tous lus, supprimés ou déplacés : sa
+/// notification « nouveaux messages » est retirée (lot IF7).
+#[tauri::command]
+pub(crate) async fn dismiss_new_mail(app: tauri::AppHandle, account: String) -> CmdResult<()> {
+    blocking(move || {
+        crate::idle::dismiss_arrivals(&app, &account);
         Ok(())
     })
     .await

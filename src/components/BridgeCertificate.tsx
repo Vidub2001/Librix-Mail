@@ -52,7 +52,7 @@ export function BridgeCertificate({ port, security, value, onRead }: Props) {
         <Button size="small" onClick={read} disabled={busy}>
           {value ? t("Relire le certificat de Bridge") : t("Lire le certificat de Bridge")}
         </Button>
-        {busy && <LibrixSpinner size={20} />}
+        {busy && <LibrixSpinner size={20} aria-label={t("Vérification…")} />}
       </div>
       {error && (
         <MessageBar intent="error" layout="multiline">

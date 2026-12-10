@@ -14,13 +14,14 @@ import {
   Select,
   Textarea,
 } from "@fluentui/react-components";
-import { Add16Regular, ArrowRepeatAll16Regular, Delete20Regular } from "@fluentui/react-icons";
+import { Icon } from "../icons";
 import { useEffect, useMemo, useState } from "react";
 import { api } from "../api";
 import { formatDate } from "../general";
 import { t } from "../i18n";
 import { dueInput, dueState, holdsTasks, sortTasks, taskDue, withDueInput } from "../tasks";
 import type { Account, PimCollection, Task } from "../types";
+import { ActionButtons } from "./ActionButtons";
 
 interface Props {
   accounts: Account[];
@@ -128,10 +129,13 @@ export function TasksPanel({ accounts, version, notify }: Props) {
             </span>
           )}
           {task.summary || t("(sans titre)")}
-          {task.recurring && <ArrowRepeatAll16Regular className="task-repeat" aria-label={t("Tâche répétée")} />}
+          {task.recurring && <Icon name="recurrence" size={16} className="task-repeat" label={t("Tâche répétée")} />}
         </button>
         {due !== null && (
-          <span className={`task-due ${state}`}>{state === "today" ? t("Aujourd'hui") : formatDate(new Date(due))}</span>
+          <span className={`task-due ${state}`} title={state === "overdue" ? t("En retard") : undefined}>
+            {state === "overdue" && <Icon name="warning" size={16} label={t("En retard")} />}
+            {state === "today" ? t("Aujourd'hui") : formatDate(new Date(due))}
+          </span>
         )}
       </li>
     );
@@ -158,7 +162,7 @@ export function TasksPanel({ accounts, version, notify }: Props) {
           value={quick}
           placeholder={t("Nouvelle tâche")}
           aria-label={t("Nouvelle tâche")}
-          contentBefore={<Add16Regular />}
+          contentBefore={<Icon name="add" size={16} />}
           onChange={(_, d) => setQuick(d.value)}
         />
       </form>
@@ -224,7 +228,7 @@ function TaskDialog({
           <DialogTitle>{task.id ? t("Modifier la tâche") : t("Nouvelle tâche")}</DialogTitle>
           <DialogContent className="task-form">
             <Field label={t("Titre")}>
-              <Input value={draft.summary} autoFocus onChange={(_, d) => setDraft({ ...draft, summary: d.value })} />
+              <Input value={draft.summary} autoFocus data-initial-focus="" onChange={(_, d) => setDraft({ ...draft, summary: d.value })} />
             </Field>
             <div className="settings-row">
               <Field label={t("Échéance")}>
@@ -262,20 +266,22 @@ function TaskDialog({
           </DialogContent>
           <DialogActions>
             {task.id && (
-              <Button appearance="subtle" icon={<Delete20Regular />} disabled={busy} onClick={() => void run(() => onDelete(task))}>
+              <Button appearance="subtle" icon={<Icon name="delete" />} disabled={busy} onClick={() => void run(() => onDelete(task))}>
                 {t("Supprimer")}
               </Button>
             )}
-            <Button disabled={busy} onClick={onClose}>
-              {t("Annuler")}
-            </Button>
-            <Button
-              appearance="primary"
-              disabled={busy || !draft.summary.trim()}
-              onClick={() => void run(() => onSave({ ...draft, summary: draft.summary.trim(), due: withDueInput(task, due) }, collection))}
-            >
-              {t("Enregistrer")}
-            </Button>
+            <ActionButtons>
+              <Button
+                appearance="primary"
+                disabled={busy || !draft.summary.trim()}
+                onClick={() => void run(() => onSave({ ...draft, summary: draft.summary.trim(), due: withDueInput(task, due) }, collection))}
+              >
+                {t("Enregistrer")}
+              </Button>
+              <Button disabled={busy} onClick={onClose}>
+                {t("Annuler")}
+              </Button>
+            </ActionButtons>
           </DialogActions>
         </DialogBody>
       </DialogSurface>

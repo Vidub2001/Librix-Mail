@@ -7,6 +7,7 @@ import ReactDOM from "react-dom/client";
 import "./preview.css";
 import { runningInTauri } from "./api";
 import { lang } from "./i18n";
+import { themeName } from "./theme-names";
 import { bootstrapSecondaryWindow } from "./windows";
 
 const params = new URLSearchParams(window.location.search);
@@ -24,6 +25,8 @@ function applyTheme() {
   }
   const dark = mode === "dark" || (mode !== "light" && window.matchMedia("(prefers-color-scheme: dark)").matches);
   document.documentElement.dataset.theme = dark ? "dark" : "light";
+  // Classique, Graphite ou Brume (lot IFT).
+  document.documentElement.dataset.lxTheme = themeName();
 }
 
 const start = () => {
@@ -39,4 +42,5 @@ const start = () => {
 };
 
 // Réglages (langue, thème) confiés par la fenêtre qui a ouvert l'aperçu.
-(runningInTauri ? bootstrapSecondaryWindow(params).catch(() => {}) : Promise.resolve()).finally(start);
+// `start` ne rejette pas : la promesse est volontairement laissée sans suite.
+void (runningInTauri ? bootstrapSecondaryWindow(params).catch(() => {}) : Promise.resolve()).finally(start);

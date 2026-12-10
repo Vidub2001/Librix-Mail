@@ -1,7 +1,7 @@
 // Import et export d'un agenda (.ics) ou d'un carnet (.vcf) (lot E8b) : un
 // menu « Importer / exporter », avec la liste des agendas ou des carnets.
 import { Button, Menu, MenuGroup, MenuGroupHeader, MenuItem, MenuList, MenuPopover, MenuTrigger } from "@fluentui/react-components";
-import { ArrowDownload20Regular, ArrowExport20Regular, ArrowImport20Regular } from "@fluentui/react-icons";
+import { Icon } from "../icons";
 import { api } from "../api";
 import { t } from "../i18n";
 import type { Account, PimCollection } from "../types";
@@ -95,7 +95,7 @@ export function PimTransfer({ kind, collections, accounts, notify, onImported }:
   return (
     <Menu>
       <MenuTrigger disableButtonEnhancement>
-        <Button appearance="subtle" icon={<ArrowDownload20Regular />} disabled={collections.length === 0}>
+        <Button appearance="subtle" className="pim-transfer" icon={<Icon name="download" />} disabled={collections.length === 0} title={t("Importer / exporter")}>
           {t("Importer / exporter")}
         </Button>
       </MenuTrigger>
@@ -103,13 +103,13 @@ export function PimTransfer({ kind, collections, accounts, notify, onImported }:
         <MenuList>
           <Menu>
             <MenuTrigger disableButtonEnhancement>
-              <MenuItem icon={<ArrowImport20Regular />}>{calendar ? t("Importer un fichier .ics dans") : t("Importer un fichier .vcf dans")}</MenuItem>
+              <MenuItem icon={<Icon name="import" />}>{calendar ? t("Importer un fichier .ics dans") : t("Importer un fichier .vcf dans")}</MenuItem>
             </MenuTrigger>
             <MenuPopover>{list(importInto)}</MenuPopover>
           </Menu>
           <Menu>
             <MenuTrigger disableButtonEnhancement>
-              <MenuItem icon={<ArrowExport20Regular />}>{calendar ? t("Exporter en .ics") : t("Exporter en .vcf")}</MenuItem>
+              <MenuItem icon={<Icon name="export" />}>{calendar ? t("Exporter en .ics") : t("Exporter en .vcf")}</MenuItem>
             </MenuTrigger>
             <MenuPopover>{list(exportTo)}</MenuPopover>
           </Menu>

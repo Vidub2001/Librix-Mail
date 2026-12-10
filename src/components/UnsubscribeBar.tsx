@@ -3,10 +3,11 @@
 // confirmation, qui dit à qui le message part ou quel site s'ouvre.
 import { Button } from "@fluentui/react-components";
 import { LibrixSpinner } from "./LibrixSpinner";
-import { MailProhibited20Regular } from "@fluentui/react-icons";
+import { Icon } from "../icons";
 import { useState } from "react";
 import { t } from "../i18n";
 import { unsubscribeTarget, type UnsubscribeWay } from "../unsubscribe";
+import { ActionButtons } from "./ActionButtons";
 
 export function UnsubscribeBar({ way, to, onConfirm }: { way: UnsubscribeWay; to: string; onConfirm: () => Promise<void> }) {
   const [busy, setBusy] = useState(false);
@@ -29,19 +30,19 @@ export function UnsubscribeBar({ way, to, onConfirm }: { way: UnsubscribeWay; to
   return (
     <div className="signature-bar" role="status">
       <div className="signature-line">
-        <MailProhibited20Regular />
+        <Icon name="unsubscribe" />
         <span className="signature-text">{text}</span>
         {busy ? (
-          <LibrixSpinner size={16} />
+          <LibrixSpinner size={16} aria-label={t("Envoi en cours…")} />
         ) : confirming ? (
-          <>
+          <ActionButtons>
             <Button size="small" appearance="primary" onClick={() => void go()}>
               {way === "mail" ? t("Envoyer") : t("Ouvrir")}
             </Button>
             <Button size="small" onClick={() => setConfirming(false)}>
               {t("Annuler")}
             </Button>
-          </>
+          </ActionButtons>
         ) : (
           <Button size="small" onClick={() => (way === "one-click" ? void go() : setConfirming(true))}>
             {t("Se désabonner")}

@@ -1,5 +1,5 @@
 //! Langage de recherche (lot E7) : `de:`, `à:`, `objet:`, `avant:`, `après:`,
-//! `est:nonlu`, `est:suivi`, `avec:pj`, `"phrase exacte"`, `-mot`, et leurs
+//! `est:nonlu`, `est:indicateur`, `avec:pj`, `"phrase exacte"`, `-mot`, et leurs
 //! équivalents anglais (`from:`, `to:`, `subject:`, `before:`, `after:`,
 //! `is:unread`, `is:flagged`, `has:attachment`). Le même [`SearchQuery`] sert
 //! à la recherche dans le cache et à `UID SEARCH` sur les serveurs.
@@ -193,7 +193,7 @@ impl SearchQuery {
             let what = crate::lang::pick(
                 "Date non comprise (écrire par exemple avant:16/11/2026) :",
                 "Date not understood (write for example before:2026-11-16):",
-                "Fecha no comprendida (escriba por ejemplo antes:16/11/2026):",
+                "Fecha no comprendida (escriba por ejemplo before:2026-11-16):",
             );
             format!("{what} « {token} »")
         })
@@ -201,9 +201,9 @@ impl SearchQuery {
 
     fn unknown(token: &str) -> String {
         let what = crate::lang::pick(
-            "Critère inconnu (est:nonlu, est:lu, est:suivi, avec:pj) :",
+            "Critère inconnu (est:nonlu, est:lu, est:indicateur, avec:pj) :",
             "Unknown criterion (is:unread, is:read, is:flagged, has:attachment):",
-            "Criterio desconocido (est:nonlu, est:lu, est:suivi, avec:pj):",
+            "Criterio desconocido (is:unread, is:read, is:flagged, has:attachment):",
         );
         format!("{what} « {token} »")
     }

@@ -134,6 +134,51 @@ Dans le même commit que la correction :
 
 Depuis le lot 8, Semgrep (lot 8b) et Clippy (lot 8c) sont bloquants sans aucune tolérance.
 
+## Accessibilité
+
+### Ce que vérifie `make ui-test`
+
+Dans les trois thèmes, en clair et en sombre, sur le courrier, le menu contextuel, l'agenda, les contacts et toutes les rubriques des paramètres :
+
+- aucun texte sous un contraste de 4,5:1 (3:1 pour un grand texte) ;
+- aucune commande sans nom pour les lecteurs d'écran.
+
+S'y ajoutent le contraste accru et les couleurs imposées par le système, simulés par le navigateur de test.
+
+Ces contrôles ne voient pas les icônes, les textes d'invite des champs, les fenêtres de rédaction et d'aperçu, ni ce qu'un lecteur d'écran annonce réellement. L'essai manuel ci-dessous les complète.
+
+### Essai au lecteur d'écran
+
+À refaire avant chaque version, et après tout lot qui touche à l'interface. Un essai par système : Orca sous Linux (`Super` + `Alt` + `S` pour le lancer et l'arrêter), NVDA sous Windows.
+
+Préparation : un compte de courrier avec quelques messages, dont un non lu, un avec indicateur et un avec pièce jointe ; un agenda avec un rendez-vous ; un contact. Écran éteint ou regard ailleurs : on ne se fie qu'à ce qui est dit.
+
+Parcours, au clavier seul :
+
+1. Lancer Librix Mail : le nom de la fenêtre est annoncé.
+2. `F6` plusieurs fois : chaque zone est nommée (modules et comptes, dossiers, messages, volet de lecture).
+3. Dans les dossiers, flèches haut et bas : nom du dossier, nombre de non-lus, état déplié ou replié.
+4. Dans la liste, flèches : expéditeur, objet, date, « Non lu », « Indicateur », présence d'une pièce jointe, compte du message.
+5. `Entrée` sur un message : l'objet, l'expéditeur et le corps sont lus ; un bandeau d'avertissement est annoncé avant le corps.
+6. Touche `Menu` ou `Maj` + `F10` sur un message : chaque commande est lue avec son raccourci ; `Échap` rend le focus à la liste.
+7. Répondre, écrire un mot, envoyer : champs « À », « Objet » et corps nommés ; l'envoi est annoncé.
+8. Supprimer un message : l'avis et son bouton « Annuler » sont annoncés sans que le focus quitte la liste.
+9. Agenda : jour et heure de la case choisie ; titre, horaire et agenda d'un rendez-vous ; création d'un rendez-vous de bout en bout.
+10. Contacts : nom et adresse de chaque ligne ; fiche lue champ par champ, libellé compris.
+11. Paramètres : nom de chaque rubrique, rubrique ouverte signalée ; libellé et état de chaque réglage.
+12. Un dialogue de confirmation : titre, texte et boutons lus, focus sur le bouton sans danger, `Échap` le ferme.
+
+À noter pour chaque défaut : l'écran, l'élément, ce qui est dit et ce qui devrait l'être. Un élément muet, un nom qui ne dit pas l'action (« bouton » seul) ou un focus perdu est un défaut à corriger avant la version.
+
+### Réglages du système
+
+À contrôler dans le même essai :
+
+- **Grand texte** : le texte de Librix Mail grandit, corps du message compris, sans rien couper.
+- **Contraste accru** (Linux) : bordures et filets plus marqués, cadre autour de la sélection.
+- **Couleurs imposées** (thèmes de contraste de Windows) : sélection, module actif et jour courant encadrés ; pastilles de compte, étiquettes et rendez-vous toujours colorés.
+- **Animations réduites** : plus de transition.
+
 ## SonarQube
 
 SonarQube Community Build tourne dans un conteneur LXC du cluster Proxmox. Il sert de tableau de bord de la dette technique ; ce n'est pas un garde-fou.

@@ -2,7 +2,7 @@
 // « Envoyer l'accusé » et « Ignorer » (le message est marqué dans les deux cas).
 import { Button } from "@fluentui/react-components";
 import { LibrixSpinner } from "./LibrixSpinner";
-import { MailCheckmark20Regular } from "@fluentui/react-icons";
+import { Icon } from "../icons";
 import { useState } from "react";
 import { t } from "../i18n";
 
@@ -28,7 +28,7 @@ export function ReceiptBar({
   return (
     <div className={check ? "signature-bar signature-warning" : "signature-bar"} role="status">
       <div className="signature-line">
-        <MailCheckmark20Regular />
+        <Icon name="read-receipt" />
         <span className="signature-text">
           {t("L'expéditeur demande un accusé de lecture, à envoyer à {address}.", { address: to })}
           {check === "return-path" && ` ${t("Cette adresse n'est pas celle qui a envoyé le message.")}`}
@@ -36,7 +36,7 @@ export function ReceiptBar({
           {check === "unverified" && ` ${t("Le serveur de réception n'a pas pu authentifier l'expéditeur.")}`}
         </span>
         {busy ? (
-          <LibrixSpinner size={16} />
+          <LibrixSpinner size={16} aria-label={t("Envoi en cours…")} />
         ) : (
           <>
             <Button size="small" appearance="primary" onClick={() => void answer(true)}>

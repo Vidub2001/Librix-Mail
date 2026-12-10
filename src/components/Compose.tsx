@@ -20,19 +20,7 @@ import {
 } from "@fluentui/react-components";
 import { LibrixSpinner } from "./LibrixSpinner";
 import { formatTime, loadGeneral } from "../general";
-import {
-  Attach20Regular,
-  ChevronDown16Regular,
-  Delete20Regular,
-  Dismiss16Regular,
-  MailCheckmark20Regular,
-  MailClock20Regular,
-  LockClosed20Regular,
-  Save20Regular,
-  Send20Regular,
-  SendClock20Regular,
-  ShieldCheckmark20Regular,
-} from "@fluentui/react-icons";
+import { Icon } from "../icons";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, runningInTauri } from "../api";
 import { t } from "../i18n";
@@ -62,6 +50,7 @@ import {
   templatesFor,
   withPlainSignature,
 } from "../settings";
+import { ActionButtons } from "./ActionButtons";
 
 /** Limite d'envoi, identique à celle du backend. */
 const MAX_TOTAL = 25 * 1024 * 1024;
@@ -720,7 +709,7 @@ export function Compose({ init, accounts, onSend, onDiscard, onSchedule }: Props
       <div className="compose-actions">
         <Button
           appearance="primary"
-          icon={sending ? <LibrixSpinner size={20} /> : <Send20Regular />}
+          icon={sending ? <LibrixSpinner size={20} /> : <Icon name="sent" />}
           disabled={sending}
           onClick={sendNow}
           title={t("Envoyer (Ctrl+Entrée)")}
@@ -734,7 +723,7 @@ export function Compose({ init, accounts, onSend, onDiscard, onSchedule }: Props
               <Button
                 appearance="primary"
                 className="send-later-btn"
-                icon={<ChevronDown16Regular />}
+                icon={<Icon name="chevron-down" size={16} />}
                 disabled={sending || encrypt}
                 aria-label={t("Envoyer plus tard")}
                 title={
@@ -747,7 +736,7 @@ export function Compose({ init, accounts, onSend, onDiscard, onSchedule }: Props
             <MenuPopover className="send-later-menu">
               <MenuList>
                 {sendLaterChoices(new Date()).map((c) => (
-                  <MenuItem key={c.at} icon={<SendClock20Regular />} secondaryContent={longDate(c.at)} onClick={() => sendLater(c.at)}>
+                  <MenuItem key={c.at} icon={<Icon name="scheduled" />} secondaryContent={longDate(c.at)} onClick={() => sendLater(c.at)}>
                     {c.label}
                   </MenuItem>
                 ))}
@@ -761,21 +750,21 @@ export function Compose({ init, accounts, onSend, onDiscard, onSchedule }: Props
         )}
         <Button
           appearance="subtle"
-          icon={<Save20Regular />}
+          icon={<Icon name="save" />}
           disabled={sending}
           onClick={() => void saveDraft(true)}
           title={t("Enregistrer dans « Brouillons » (Ctrl+S)")}
         >
           {t("Enregistrer")}
         </Button>
-        <Button appearance="subtle" icon={<Delete20Regular />} disabled={sending} onClick={askDiscard}>
+        <Button appearance="subtle" icon={<Icon name="delete" />} disabled={sending} onClick={askDiscard}>
           {t("Abandonner")}
         </Button>
         {canSign && (
           <ToggleButton
             appearance="subtle"
             checked={sign}
-            icon={<ShieldCheckmark20Regular />}
+            icon={<Icon name="signature-ok" />}
             disabled={sending}
             onClick={() => setSign((on) => !on)}
             title={t("Signer le message avec votre certificat S/MIME : le destinataire peut vérifier qu'il vient de vous et n'a pas été modifié.")}
@@ -786,7 +775,7 @@ export function Compose({ init, accounts, onSend, onDiscard, onSchedule }: Props
         <ToggleButton
           appearance="subtle"
           checked={readReceipt}
-          icon={<MailCheckmark20Regular />}
+          icon={<Icon name="read-receipt" />}
           disabled={sending}
           onClick={() => setReadReceipt((on) => !on)}
           title={t("Demander au destinataire un accusé de lecture : il est libre de l'envoyer ou non.")}
@@ -798,7 +787,7 @@ export function Compose({ init, accounts, onSend, onDiscard, onSchedule }: Props
             <ToggleButton
               appearance="subtle"
               checked={followUp !== null}
-              icon={<MailClock20Regular />}
+              icon={<Icon name="later-due" />}
               disabled={sending}
               title={
                 followUp !== null
@@ -818,7 +807,7 @@ export function Compose({ init, accounts, onSend, onDiscard, onSchedule }: Props
           <ToggleButton
             appearance="subtle"
             checked={encrypt}
-            icon={<LockClosed20Regular />}
+            icon={<Icon name="encrypted" />}
             disabled={sending}
             onClick={() => {
               setAllowPlain(encrypt);
@@ -945,7 +934,7 @@ export function Compose({ init, accounts, onSend, onDiscard, onSchedule }: Props
               <Button
                 size="small"
                 appearance="subtle"
-                icon={<Dismiss16Regular />}
+                icon={<Icon name="close" size={16} />}
                 title={t("Retirer")}
                 aria-label={t("Retirer {name}", { name: f.name })}
                 disabled={sending}
@@ -955,7 +944,9 @@ export function Compose({ init, accounts, onSend, onDiscard, onSchedule }: Props
           ))}
           {files.length > 1 && (
             <span className={total > MAX_TOTAL ? "attachment-total over" : "attachment-total"}>
-              {t("{n} fichiers · {size}", { n: files.length, size: fileSize(total) })}
+              {total > MAX_TOTAL
+                ? t("{n} fichiers · {size}, au-delà de la limite de {limit}", { n: files.length, size: fileSize(total), limit: fileSize(MAX_TOTAL) })
+                : t("{n} fichiers · {size}", { n: files.length, size: fileSize(total) })}
             </span>
           )}
         </div>
@@ -1002,19 +993,21 @@ export function Compose({ init, accounts, onSend, onDiscard, onSchedule }: Props
                 )}
               </DialogContent>
               <DialogActions>
-                <Button onClick={() => setLaterInput(null)}>{t("Annuler")}</Button>
-                <Button
-                  appearance="primary"
-                  icon={<SendClock20Regular />}
-                  disabled={parseSendLater(laterInput, new Date()) === null}
-                  onClick={() => {
-                    const at = parseSendLater(laterInput, new Date());
-                    setLaterInput(null);
-                    if (at !== null) sendLater(at);
-                  }}
-                >
-                  {t("Programmer")}
-                </Button>
+                <ActionButtons>
+                  <Button
+                    appearance="primary"
+                    icon={<Icon name="scheduled" />}
+                    disabled={parseSendLater(laterInput, new Date()) === null}
+                    onClick={() => {
+                      const at = parseSendLater(laterInput, new Date());
+                      setLaterInput(null);
+                      if (at !== null) sendLater(at);
+                    }}
+                  >
+                    {t("Programmer")}
+                  </Button>
+                  <Button onClick={() => setLaterInput(null)}>{t("Annuler")}</Button>
+                </ActionButtons>
               </DialogActions>
             </DialogBody>
           </DialogSurface>
@@ -1031,24 +1024,26 @@ export function Compose({ init, accounts, onSend, onDiscard, onSchedule }: Props
                 </p>
               </DialogContent>
               <DialogActions>
-                <Button
-                  appearance="primary"
-                  icon={<Attach20Regular />}
-                  onClick={() => {
-                    setMissingAttachment(null);
-                    filePicker.current?.click();
-                  }}
-                >
-                  {t("Joindre un fichier")}
-                </Button>
-                <Button
-                  onClick={() => {
-                    setMissingAttachment(null);
-                    void send(true);
-                  }}
-                >
-                  {t("Envoyer quand même")}
-                </Button>
+                <ActionButtons>
+                  <Button
+                    onClick={() => {
+                      setMissingAttachment(null);
+                      void send(true);
+                    }}
+                  >
+                    {t("Envoyer quand même")}
+                  </Button>
+                  <Button
+                    appearance="primary"
+                    icon={<Icon name="attachment" />}
+                    onClick={() => {
+                      setMissingAttachment(null);
+                      filePicker.current?.click();
+                    }}
+                  >
+                    {t("Joindre un fichier")}
+                  </Button>
+                </ActionButtons>
               </DialogActions>
             </DialogBody>
           </DialogSurface>
@@ -1067,10 +1062,12 @@ export function Compose({ init, accounts, onSend, onDiscard, onSchedule }: Props
                 </p>
               </DialogContent>
               <DialogActions>
-                <Button appearance="primary" className="danger-button" onClick={discard}>
-                  {t("Supprimer")}
-                </Button>
-                <Button onClick={() => setConfirmDiscard(false)}>{t("Annuler")}</Button>
+                <ActionButtons>
+                  <Button appearance="primary" className="danger-button" onClick={discard}>
+                    {t("Supprimer")}
+                  </Button>
+                  <Button onClick={() => setConfirmDiscard(false)}>{t("Annuler")}</Button>
+                </ActionButtons>
               </DialogActions>
             </DialogBody>
           </DialogSurface>

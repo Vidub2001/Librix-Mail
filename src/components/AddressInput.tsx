@@ -1,7 +1,7 @@
 // Champ de destinataires avec complétion : contacts, puis destinataires des
 // messages envoyés (lot J13), qu'on peut écarter de la liste.
 import { Input } from "@fluentui/react-components";
-import { Dismiss12Regular, People16Regular, Person16Regular, PersonMail16Regular } from "@fluentui/react-icons";
+import { Icon } from "../icons";
 import { forwardRef, useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import { mailboxEntry, splitAddressList } from "../compose";
@@ -142,7 +142,7 @@ export const AddressInput = forwardRef<HTMLInputElement, Props>(function Address
               onMouseDown={(e) => e.preventDefault()}
               onClick={() => pick(s)}
             >
-              {s.group ? <People16Regular /> : s.contact ? <Person16Regular /> : <PersonMail16Regular />}
+              {s.group ? <Icon name="group" size={16} /> : s.contact ? <Icon name="person" size={16} /> : <Icon name="address" size={16} />}
               <span>{s.name || s.email}</span>
               {s.group ? (
                 <span className="muted">
@@ -165,7 +165,7 @@ export const AddressInput = forwardRef<HTMLInputElement, Props>(function Address
                     forget(s);
                   }}
                 >
-                  <Dismiss12Regular />
+                  <Icon name="close" size={12} />
                 </button>
               )}
             </div>

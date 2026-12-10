@@ -5,13 +5,14 @@
 // passe par Bridge, dont le certificat est confirmé puis épinglé (lot I3).
 import { Button, Checkbox, Field, Input, MessageBar, MessageBarBody, MessageBarTitle } from "@fluentui/react-components";
 import { LibrixSpinner } from "./LibrixSpinner";
-import { ArrowLeft20Regular, CheckmarkCircle16Filled, DismissCircle16Filled } from "@fluentui/react-icons";
+import { Icon } from "../icons";
 import { useState } from "react";
 import { api } from "../api";
 import { t } from "../i18n";
 import { isPlausibleEmail } from "../text";
 import { BridgeCertificate } from "./BridgeCertificate";
 import type { AccountConfig, AuthMethod, Detected, DetectedServer, Security, ServerConfig, TestReport } from "../types";
+import { ActionButtons } from "./ActionButtons";
 
 type Notify = (title: string, body?: string, intent?: "success" | "error" | "info") => void;
 
@@ -170,7 +171,7 @@ export function AccountWizard({ color, onManual, onCancel, onSaved, notify }: Pr
 
   const check = (label: string, r: { ok: boolean; message: string }) => (
     <div className={r.ok ? "check-line ok" : "check-line ko"}>
-      {r.ok ? <CheckmarkCircle16Filled /> : <DismissCircle16Filled />}
+      {r.ok ? <Icon name="success" size={16} /> : <Icon name="error" size={16} />}
       <strong>{label}</strong> {r.message}
     </div>
   );
@@ -183,7 +184,7 @@ export function AccountWizard({ color, onManual, onCancel, onSaved, notify }: Pr
   return (
     <div className="settings-pane">
       <div className="settings-breadcrumb">
-        <Button appearance="subtle" icon={<ArrowLeft20Regular />} aria-label={t("Retour")} title={t("Retour")} onClick={onCancel} />
+        <Button appearance="subtle" icon={<Icon name="back" />} aria-label={t("Retour")} title={t("Retour")} onClick={onCancel} />
         <h3 className="settings-pane-title">{t("Ajouter un compte")}</h3>
       </div>
 
@@ -366,29 +367,31 @@ export function AccountWizard({ color, onManual, onCancel, onSaved, notify }: Pr
           </Button>
         )}
         <span className="spacer" />
-        {step.kind === "address" && (
-          <Button appearance="primary" disabled={!valid} onClick={search}>
-            {t("Continuer")}
+        <ActionButtons>
+          {step.kind === "address" && (
+            <Button appearance="primary" disabled={!valid} onClick={search}>
+              {t("Continuer")}
+            </Button>
+          )}
+          {found && !browserLogin && (
+            <Button appearance="primary" disabled={busy || !password || (bridge && !pin)} onClick={connect}>
+              {t("Se connecter")}
+            </Button>
+          )}
+          {found && browserLogin && (
+            <Button appearance="primary" onClick={manual}>
+              {t("Continuer")}
+            </Button>
+          )}
+          {google && (
+            <Button onClick={withGoogle} disabled={busy}>
+              {t("Se connecter avec Google")}
+            </Button>
+          )}
+          <Button onClick={onCancel} disabled={busy}>
+            {t("Annuler")}
           </Button>
-        )}
-        {found && !browserLogin && (
-          <Button appearance="primary" disabled={busy || !password || (bridge && !pin)} onClick={connect}>
-            {t("Se connecter")}
-          </Button>
-        )}
-        {found && browserLogin && (
-          <Button appearance="primary" onClick={manual}>
-            {t("Continuer")}
-          </Button>
-        )}
-        {google && (
-          <Button onClick={withGoogle} disabled={busy}>
-            {t("Se connecter avec Google")}
-          </Button>
-        )}
-        <Button onClick={onCancel} disabled={busy}>
-          {t("Annuler")}
-        </Button>
+        </ActionButtons>
       </div>
     </div>
   );

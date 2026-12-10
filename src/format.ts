@@ -1,6 +1,7 @@
 import type { MessageSummary } from "./types";
 import { formatDate, formatTime } from "./general";
 import { t, locale } from "./i18n";
+import { bodyColors, themeName, type ThemeName } from "./theme-names";
 
 const weekday = new Intl.DateTimeFormat(locale(), { weekday: "short" });
 const longWeekday = new Intl.DateTimeFormat(locale(), { weekday: "long" });
@@ -90,20 +91,20 @@ export function hasRemoteImages(html: string): boolean {
  * Pré-résolution DNS coupée, comme dans Thunderbird : sinon les adresses des
  * liens seraient résolues à l'affichage, et le mail se signalerait ouvert.
  */
-export function wrapBody(html: string, allowRemoteImages = false, dark = false): string {
+export function wrapBody(html: string, allowRemoteImages = false, dark = false, theme: ThemeName = themeName()): string {
   void allowRemoteImages;
   const img = "data: cid:";
-  // Thème sombre : fond et texte par défaut inversés ; les couleurs explicites du message restent.
-  const colors = dark
-    ? "color: #e4e6eb; background: #1d1e22; color-scheme: dark;"
-    : "color: #242424; background: #fff;";
-  const link = dark ? "#6cb1ef" : "#1a76c7";
+  // Fond et texte par défaut du thème (lot IFT) ; les couleurs explicites du message restent.
+  // À l'impression (`dark` absent), le clair du thème : fond blanc dans les trois.
+  const look = bodyColors(theme, dark);
+  const colors = `color: ${look.text}; background: ${look.background};${dark ? " color-scheme: dark;" : ""}`;
+  const link = look.link;
   return `<!doctype html><html><head><meta charset="utf-8">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src ${img};">
 <meta http-equiv="x-dns-prefetch-control" content="off">
 <base target="_blank">
 <style>
-  body { font-family: "Segoe UI", system-ui, -apple-system, "Noto Sans", sans-serif; font-size: 14px;
+  body { font-family: "Segoe UI", system-ui, -apple-system, "Noto Sans", sans-serif; font-size: 0.875rem;
          line-height: 1.5; ${colors} margin: 0; padding: 4px 2px 24px; overflow-wrap: anywhere; }
   a { color: ${link}; }
   img { max-width: 100%; height: auto; }
@@ -114,8 +115,8 @@ export function wrapBody(html: string, allowRemoteImages = false, dark = false):
  * Corps en texte brut pour l'iframe (mode d'affichage « Texte ») : tout est
  * échappé, aucune balise du message n'est interprétée.
  */
-export function wrapText(text: string, dark = false): string {
+export function wrapText(text: string, dark = false, theme: ThemeName = themeName()): string {
   const escaped = text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
   const body = `<div style="white-space: pre-wrap; font-family: inherit;">${escaped}</div>`;
-  return wrapBody(body, false, dark);
+  return wrapBody(body, false, dark, theme);
 }

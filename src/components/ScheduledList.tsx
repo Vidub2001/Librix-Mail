@@ -1,5 +1,5 @@
 import { Button } from "@fluentui/react-components";
-import { Delete20Regular, Edit20Regular, Send20Regular, SendClock20Regular } from "@fluentui/react-icons";
+import { Icon } from "../icons";
 import { longDate } from "../format";
 import { t } from "../i18n";
 import type { Account, ScheduledItem } from "../types";
@@ -23,7 +23,7 @@ export function ScheduledList({ items, accounts, onEdit, onSendNow, onDelete }: 
     <section className="pane message-list scheduled-list" aria-label={t("À envoyer")}>
       <div className="list-header scheduled-header">
         <h2 className="list-title">
-          <SendClock20Regular /> {t("À envoyer")}
+          <Icon name="scheduled" /> {t("À envoyer")}
         </h2>
         <p className="muted small">{t("Envoyés à l'heure choisie si Librix Mail est ouvert, sinon à son prochain démarrage.")}</p>
       </div>
@@ -42,13 +42,13 @@ export function ScheduledList({ items, accounts, onEdit, onSendNow, onDelete }: 
                 <div className="scheduled-subject">{item.subject || t("(sans objet)")}</div>
                 <div className="muted small scheduled-to">{t("À : {to}", { to: item.to.join(", ") })}</div>
                 <div className="scheduled-actions">
-                  <Button size="small" icon={<Edit20Regular />} onClick={() => onEdit(item)}>
+                  <Button size="small" icon={<Icon name="edit" />} onClick={() => onEdit(item)}>
                     {t("Modifier")}
                   </Button>
-                  <Button size="small" icon={<Send20Regular />} onClick={() => onSendNow(item)}>
+                  <Button size="small" icon={<Icon name="sent" />} onClick={() => onSendNow(item)}>
                     {t("Envoyer maintenant")}
                   </Button>
-                  <Button size="small" appearance="subtle" icon={<Delete20Regular />} onClick={() => onDelete(item)}>
+                  <Button size="small" appearance="subtle" icon={<Icon name="delete" />} onClick={() => onDelete(item)}>
                     {t("Supprimer")}
                   </Button>
                 </div>

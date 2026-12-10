@@ -60,9 +60,9 @@ Flatpak: `flatpak install --user ./Librix.Mail_x86_64.flatpak`. Snap: después c
 `sudo snap connect librixmail:password-manager-service` y
 `sudo snap connect librixmail:single-instance-plug librixmail:single-instance`.
 Los datos del Flatpak y del Snap están separados de los del `.deb`: para cambiar, exporta una copia de seguridad
-(Configuración › Copia de seguridad) e impórtala en la nueva instalación.
+(Ajustes › Copia de seguridad) e impórtala en la nueva instalación.
 
-> **Estado:** versión 0.6.0, usada a diario por su autor. Se agradecen los comentarios y los avisos de errores.
+> **Estado:** versión 0.7.0, usada a diario por su autor. Se agradecen los comentarios y los avisos de errores.
 
 ## Funciones
 
@@ -94,7 +94,17 @@ Los datos del Flatpak y del Snap están separados de los del `.deb`: para cambia
   plantillas de mensajes, **deshacer el envío** y **envío programado**, responder y reenviar, adjuntos con arrastrar y soltar, borradores guardados automáticamente,
   sugerencias de destinatarios, **aviso de adjunto olvidado**.
 - Atajos de teclado (responder, reenviar, leído, marca de seguimiento, archivar, mensaje
-  siguiente…), mostrados con la tecla «?».
+  siguiente…), mostrados con la tecla «?» o F1; F1 abre también la ayuda en el
+  calendario, los contactos y la ventana de redacción.
+- **Paleta de comandos** (Ctrl+K): se escriben unas letras, se elige un comando y este se ejecuta
+  sobre el mensaje actual; cada comando recuerda su atajo, y un comando que no se puede aplicar en
+  ese momento sigue en la lista con el motivo.
+- **Todo con el teclado**: F6 pasa de una zona de la ventana a otra, L de un enlace a otro en el
+  mensaje abierto (su dirección real se muestra antes de abrirlo), y cada elemento tiene su menú
+  contextual: mensajes, carpetas, contactos, citas, adjuntos.
+- **Accesibilidad**: contraste de los textos medido en los tres temas, en claro y en oscuro; se
+  respetan los modos de más contraste y de contraste alto del sistema; se sigue el tamaño de texto
+  del sistema; ninguna información depende solo del color.
 - **Etiquetas**: las cinco de Thunderbird (Importante, Trabajo, Personal, Por hacer, Más tarde) y
   las suyas (nombre, color), guardadas como palabras clave IMAP en el servidor, así que Thunderbird
   también las ve; en la lista y el panel de lectura, búsqueda con `label:`, reglas, teclas 1 a 9.
@@ -129,14 +139,20 @@ Los datos del Flatpak y del Snap están separados de los del `.deb`: para cambia
   eliminar); se aplican al correo nuevo o a petición; se pueden crear directamente desde un mensaje
   (clic derecho).
 - **Segundo plano**: al cerrar la ventana, Librix Mail sigue en el área de notificación (ajustable
-  en Configuración › General); el correo, las reglas y los recordatorios siguen funcionando. Las
+  en Ajustes › General); el correo, las reglas y los recordatorios siguen funcionando. Las
   notificaciones de correo nuevo llegan después de las reglas (ninguna para un mensaje que
   eliminan), dos reglas que se devuelven un mensaje ya no lo hacen circular, y los recordatorios
   perdidos con la aplicación cerrada se resumen al iniciar.
+- **Notificaciones de escritorio** (Linux y Windows): una por cuenta, que suma los mensajes
+  nuevos. Un clic abre la ventana en lo que anuncia: el mensaje si es uno solo, la bandeja de
+  entrada de la cuenta si son varios, el calendario en el día de la cita para un recordatorio o
+  una invitación. La notificación desaparece sola cuando sus mensajes se leen, se eliminan o se
+  mueven, en Librix Mail o en otro lugar. El modo «no molestar» es el del sistema: Librix Mail no
+  emite ningún sonido por sí mismo.
 - Sin conexión: caché local completa; las acciones se ponen en cola y se repiten cuando vuelve la
   red. La descarga del contenido de los mensajes se ajusta cuenta por cuenta.
-- Aviso de nueva versión, como mucho una vez al día (desactivable en Configuración › General), o
-  búsqueda a petición en Configuración › Acerca de.
+- Aviso de nueva versión, como mucho una vez al día (desactivable en Ajustes › General), o
+  búsqueda a petición en Ajustes › Acerca de.
 
 **Calendario y contactos**
 - Gmail (OAuth2 de Google, CalDAV/CardDAV), Outlook.com, Mailo/Netcourrier y cualquier servidor
@@ -155,9 +171,9 @@ Los datos del Flatpak y del Snap están separados de los del `.deb`: para cambia
 - **Grupos de contactos**: elegidos en «Para», «CC» o «CCO», se sustituyen por las direcciones de
   sus miembros; sincronizados por CardDAV, o guardados en este equipo.
 
-**Configuración**
-- Idioma de la interfaz y de los mensajes de error (francés, inglés, español), tema
-  claro/oscuro/del sistema, formatos de fecha y hora, disposición del panel de lectura (a la
+**Ajustes**
+- Idioma de la interfaz y de los mensajes de error (francés, inglés, español), tres temas (Clásico,
+  Grafito, Bruma), cada uno claro, oscuro o según el sistema, formatos de fecha y hora, disposición del panel de lectura (a la
   derecha, abajo, oculto).
 - **Copia de seguridad** cifrada de toda la configuración (cuentas, contraseñas, ajustes, reglas,
   calendarios y contactos locales) para instalar Librix Mail en otro equipo.
@@ -213,7 +229,7 @@ se describen en **[docs/COMPILATION.es.md](docs/COMPILATION.es.md)**.
 
 ## Añadir una cuenta
 
-Configuración (icono de engranaje) → Cuentas → «Agregar cuenta». Su nombre y su dirección bastan:
+Ajustes (icono de engranaje) → Cuentas → «Agregar cuenta». Su nombre y su dirección bastan:
 Librix Mail busca la configuración (proveedores conocidos, copia integrada de la base de proveedores
 de Mozilla, DNS del dominio, archivo publicado por el dominio y, por último, nombres habituales
 comprobados sin contraseña), muestra de dónde procede y prueba la cuenta antes de agregarla. No se
@@ -294,6 +310,7 @@ src/                     interfaz React + Fluent UI
   components/            paneles, listas, redacción, calendario, contactos, configuración
 docs/COMPILATION*.md     guía de compilación para Linux y Windows (francés, inglés, español)
 docs/AUDIT*.md           controles (make audit); MODELE-MENACE*.md: modelo de amenazas
+docs/CHARTE*.md          guía de la interfaz (temas, colores, disposición)
 fuzz/, tests/            fuzzing, corpus de no regresión, pruebas de la interfaz
 ```
 
@@ -311,7 +328,7 @@ fuzz/, tests/            fuzzing, corpus de no regresión, pruebas de la interfa
 - ~~OAuth2 de Outlook.com.~~
 - ~~Calendario y contactos (Gmail, Outlook.com, Mailo, CalDAV/CardDAV).~~
 - ~~Copia de seguridad y restauración de la configuración; versión para Windows.~~
-- ~~Configuración general, reglas, recordatorios, aviso de adjunto, interfaz en tres idiomas.~~
+- ~~Ajustes generales, reglas, recordatorios, aviso de adjunto, interfaz en tres idiomas.~~
 - ~~CONDSTORE / QRESYNC: sincronización incremental de carpetas grandes.~~
 - ~~OAuth2 de Google para el correo de Gmail.~~
 - ~~Mensajes de error traducidos al inglés y al español.~~
@@ -340,9 +357,13 @@ Próximamente:
 - Los recordatorios, las reglas, los seguimientos y la respuesta de ausencia enviada por Librix
   Mail solo funcionan mientras Librix Mail está en marcha (ventana abierta o icono en el área de
   notificación).
+- Un clic en una notificación solo se atiende mientras Librix Mail está en marcha. Una
+  notificación cuyo mensaje se leyó en otro lugar solo se retira en la sincronización siguiente.
+  En Linux, según el escritorio, el sistema puede señalar la ventana sin ponerla delante de las
+  demás.
 - En GNOME sin la extensión AppIndicator (activada por defecto en Ubuntu), el icono del área de
   notificación no aparece, pero cerrar la ventana la oculta igualmente: volver a abrir Librix Mail
-  la muestra, o se puede desactivar el ajuste en Configuración › General.
+  la muestra, o se puede desactivar el ajuste en Ajustes › General.
 - Las pruebas automáticas de la interfaz cubren su lógica (calendario, enlaces, reglas,
   recordatorios), todavía no la visualización.
 

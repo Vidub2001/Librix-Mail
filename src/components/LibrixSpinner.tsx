@@ -8,7 +8,12 @@ import type { CSSProperties } from "react";
 interface Props {
   /** Taille du dessin en pixels (16 par défaut, comme les icônes de la barre d'état). */
   size?: number;
-  /** Texte affiché à côté ; sans lui, `aria-label` nomme l'attente pour les lecteurs d'écran. */
+  /**
+   * Texte affiché à côté ; sans lui, `aria-label` nomme l'attente pour les
+   * lecteurs d'écran. Sans l'un ni l'autre, l'indicateur est un décor : il
+   * accompagne un texte qui dit déjà l'attente (bouton « Enregistrer »), et les
+   * lecteurs d'écran l'ignorent au lieu d'annoncer un état sans nom (lot IF6d).
+   */
   label?: string;
   "aria-label"?: string;
   className?: string;
@@ -16,11 +21,14 @@ interface Props {
 
 export function LibrixSpinner({ size = 16, label, className, ...rest }: Props) {
   const style = { "--librix-size": `${size}px` } as CSSProperties;
+  const name = label ? undefined : rest["aria-label"];
+  const decorative = !label && !name;
   return (
     <span
       className={className ? `librix-spinner ${className}` : "librix-spinner"}
-      role="status"
-      aria-label={label ? undefined : rest["aria-label"]}
+      role={decorative ? undefined : "status"}
+      aria-label={name}
+      aria-hidden={decorative || undefined}
       style={style}
     >
       <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">

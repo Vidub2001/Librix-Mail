@@ -28,30 +28,7 @@ import {
   Textarea,
 } from "@fluentui/react-components";
 import { LibrixSpinner } from "./LibrixSpinner";
-import {
-  Add20Regular,
-  ArrowLeft20Regular,
-  ArrowSync20Regular,
-  CheckmarkCircle16Filled,
-  Code20Regular,
-  Delete20Regular,
-  Dismiss20Regular,
-  DismissCircle16Filled,
-  Edit20Regular,
-  Info20Regular,
-  AirplaneTakeOff20Regular,
-  Mail20Regular,
-  MailTemplate20Regular,
-  Tag20Regular,
-  MoreHorizontal20Regular,
-  PersonMail20Regular,
-  Settings20Regular,
-  ShieldLock20Regular,
-  Star20Filled,
-  Star20Regular,
-  CalendarLtr20Regular,
-  Filter20Regular,
-} from "@fluentui/react-icons";
+import { Icon } from "../icons";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { api } from "../api";
 import { colorName } from "../colors";
@@ -77,7 +54,11 @@ import { setHtml } from "../safe-html";
 import { cleanSignature } from "../signature-html";
 import { FormatToolbar } from "./FormatToolbar";
 import type { ThemeMode } from "../theme";
+import type { ThemeName } from "../theme-names";
 import type { Account, AccountConfig, AuthMethod, Security, ServerConfig, TestReport } from "../types";
+import { requiredFields } from "../required";
+import { useUnsaved, useUnsavedGuard, type UnsavedGuard } from "./UnsavedChanges";
+import { ActionButtons } from "./ActionButtons";
 
 // ------------------------------------------------------------------ constantes
 
@@ -141,33 +122,38 @@ interface Props {
   notify: Notify;
   themeMode: ThemeMode;
   onThemeMode: (mode: ThemeMode) => void;
+  themeName: ThemeName;
+  onThemeName: (name: ThemeName) => void;
   /** Règle préremplie (clic droit sur un message) : ouvre « Règles » sur son éditeur. */
   ruleDraft?: Rule | null;
 }
 
 /** Fenêtre « Paramètres » : rubriques à gauche, contenu à droite. */
-export function SettingsDialog({ open, onClose, accounts, onChanged, notify, themeMode, onThemeMode, ruleDraft }: Props) {
+export function SettingsDialog({ open, onClose, accounts, onChanged, notify, themeMode, onThemeMode, themeName, onThemeName, ruleDraft }: Props) {
   const [section, setSection] = useState<Section>("accounts");
   useEffect(() => {
     if (open && ruleDraft) setSection("rules");
   }, [open, ruleDraft]);
+  // Signatures ou modèles modifiés sans être enregistrés : question posée avant
+  // de changer de rubrique ou de fermer (lot IF6b).
+  const guard = useUnsavedGuard();
 
   const nav: { id: Section; label: string; icon: JSX.Element; ready: boolean }[] = [
-    { id: "accounts", label: t("Comptes"), icon: <PersonMail20Regular />, ready: true },
-    { id: "general", label: t("Général"), icon: <Settings20Regular />, ready: true },
-    { id: "mail", label: t("Courrier"), icon: <Mail20Regular />, ready: true },
-    { id: "absence", label: t("Absence"), icon: <AirplaneTakeOff20Regular />, ready: true },
-    { id: "templates", label: t("Modèles"), icon: <MailTemplate20Regular />, ready: true },
-    { id: "labels", label: t("Étiquettes"), icon: <Tag20Regular />, ready: true },
-    { id: "security", label: t("Sécurité"), icon: <ShieldLock20Regular />, ready: true },
-    { id: "rules", label: t("Règles"), icon: <Filter20Regular />, ready: true },
-    { id: "agenda", label: t("Agenda"), icon: <CalendarLtr20Regular />, ready: true },
-    { id: "backup", label: t("Sauvegarde"), icon: <ArrowSync20Regular />, ready: true },
-    { id: "about", label: t("À propos"), icon: <Info20Regular />, ready: true },
+    { id: "accounts", label: t("Comptes"), icon: <Icon name="address" />, ready: true },
+    { id: "general", label: t("Général"), icon: <Icon name="settings" />, ready: true },
+    { id: "mail", label: t("Courrier"), icon: <Icon name="mail" />, ready: true },
+    { id: "absence", label: t("Absence"), icon: <Icon name="offline-mode" />, ready: true },
+    { id: "templates", label: t("Modèles"), icon: <Icon name="template" />, ready: true },
+    { id: "labels", label: t("Étiquettes"), icon: <Icon name="label" />, ready: true },
+    { id: "security", label: t("Sécurité"), icon: <Icon name="security" />, ready: true },
+    { id: "rules", label: t("Règles"), icon: <Icon name="filter" />, ready: true },
+    { id: "agenda", label: t("Agenda"), icon: <Icon name="calendar" />, ready: true },
+    { id: "backup", label: t("Sauvegarde"), icon: <Icon name="sync" />, ready: true },
+    { id: "about", label: t("À propos"), icon: <Icon name="info" />, ready: true },
   ];
 
   return (
-    <Dialog open={open} onOpenChange={(_, d) => !d.open && onClose()}>
+    <Dialog open={open} onOpenChange={(_, d) => !d.open && guard.leave(onClose)}>
       <DialogSurface className="settings-surface" aria-label={t("Paramètres")}>
         <div className="settings-layout">
           <nav className="settings-nav" aria-label={t("Rubriques")}>
@@ -179,7 +165,7 @@ export function SettingsDialog({ open, onClose, accounts, onChanged, notify, the
                 className={n.id === section ? "settings-nav-item active" : "settings-nav-item"}
                 disabled={!n.ready}
                 title={n.ready ? undefined : t("Bientôt disponible")}
-                onClick={() => setSection(n.id)}
+                onClick={() => n.id !== section && guard.leave(() => setSection(n.id))}
               >
                 {n.icon}
                 <span>{n.label}</span>
@@ -191,21 +177,21 @@ export function SettingsDialog({ open, onClose, accounts, onChanged, notify, the
             <Button
               className="settings-close"
               appearance="subtle"
-              icon={<Dismiss20Regular />}
+              icon={<Icon name="close" />}
               aria-label={t("Fermer")}
               title={t("Fermer")}
-              onClick={onClose}
+              onClick={() => guard.leave(onClose)}
             />
-            {section === "general" && <GeneralSection themeMode={themeMode} onThemeMode={onThemeMode} />}
+            {section === "general" && <GeneralSection themeMode={themeMode} onThemeMode={onThemeMode} themeName={themeName} onThemeName={onThemeName} />}
             {section === "agenda" && <AgendaSection />}
             {section === "rules" && (
               <RulesSection key={ruleDraft?.id ?? "list"} accounts={accounts} notify={notify} initialRule={ruleDraft ?? null} />
             )}
             {section === "about" && <AboutSection />}
             {section === "backup" && <BackupSection accountCount={accounts.length} />}
-            {section === "mail" && <MailSection accounts={accounts} />}
+            {section === "mail" && <MailSection accounts={accounts} guard={guard} />}
             {section === "absence" && <AbsenceSection accounts={accounts} />}
-            {section === "templates" && <TemplatesSection accounts={accounts} />}
+            {section === "templates" && <TemplatesSection accounts={accounts} pending={guard.pending} />}
             {section === "labels" && <LabelsSection />}
             {section === "security" && <SecuritySection accounts={accounts} />}
             {section === "accounts" && (
@@ -213,6 +199,7 @@ export function SettingsDialog({ open, onClose, accounts, onChanged, notify, the
             )}
           </section>
         </div>
+        {guard.dialog}
       </DialogSurface>
     </Dialog>
   );
@@ -259,7 +246,7 @@ function editableSignatures(accountId: string): SignatureSet {
 }
 
 /** Synchronisation et signatures (jusqu'à cinq par compte, lot T4). */
-function MailSection({ accounts }: { accounts: Account[] }) {
+function MailSection({ accounts, guard }: { accounts: Account[]; guard: UnsavedGuard }) {
   const settings = useMailSettings();
   const [accountId, setAccountId] = useState(accounts[0]?.id ?? "");
   /** Signatures du compte en cours de modification, enregistrées par « Enregistrer les signatures ». */
@@ -380,6 +367,7 @@ function MailSection({ accounts }: { accounts: Account[] }) {
     setSaved(true);
   };
   const hasSignature = accountSignatures(accountId, settings).list.some(signatureFilled);
+  useUnsaved(guard.pending, saved ? null : { message: t("Les signatures ont été modifiées."), save: saveSignatures });
   const nameOf = (name: string) => name.trim() || t("Signature");
 
   return (
@@ -415,7 +403,7 @@ function MailSection({ accounts }: { accounts: Account[] }) {
             <p className="muted">{t("Ajoutez d'abord un compte.")}</p>
           ) : (
             <>
-              <Select aria-label={t("Compte")} className="signature-account" value={accountId} onChange={(_, d) => setAccountId(d.value)}>
+              <Select aria-label={t("Compte")} className="signature-account" value={accountId} onChange={(_, d) => guard.leave(() => setAccountId(d.value))}>
                 {accounts.map((a) => (
                   <option key={a.id} value={a.id}>
                     {a.name} — {a.email}
@@ -439,7 +427,7 @@ function MailSection({ accounts }: { accounts: Account[] }) {
                     <Button
                       size="small"
                       appearance={source !== null ? "primary" : "subtle"}
-                      icon={<Code20Regular />}
+                      icon={<Icon name="code" />}
                       aria-pressed={source !== null}
                       aria-label={t("Code HTML")}
                       title={t("Afficher le code HTML de la signature, pour en coller un ou le retoucher")}
@@ -528,7 +516,7 @@ function MailSection({ accounts }: { accounts: Account[] }) {
                     >
                       <span>{nameOf(e.name)}</span>
                       {e.id === signatureSet.defaultId && (
-                        <Star20Filled className="signature-default" aria-label={t("par défaut")} />
+                        <Icon name="star" filled className="signature-default" label={t("par défaut")} />
                       )}
                     </div>
                     ),
@@ -537,7 +525,7 @@ function MailSection({ accounts }: { accounts: Account[] }) {
                 <div className="signature-list-actions">
                   <Button
                     size="small"
-                    icon={<Add20Regular />}
+                    icon={<Icon name="add" />}
                     disabled={signatureSet.list.length >= MAX_SIGNATURES}
                     title={t("Nouvelle signature (5 au plus)")}
                     aria-label={t("Nouvelle signature")}
@@ -545,14 +533,14 @@ function MailSection({ accounts }: { accounts: Account[] }) {
                   />
                   <Button
                     size="small"
-                    icon={<Edit20Regular />}
+                    icon={<Icon name="edit" />}
                     title={t("Renommer cette signature (F2 ou double-clic)")}
                     aria-label={t("Renommer cette signature")}
                     onClick={() => startRename(selectedId)}
                   />
                   <Button
                     size="small"
-                    icon={selectedId === signatureSet.defaultId ? <Star20Filled /> : <Star20Regular />}
+                    icon={selectedId === signatureSet.defaultId ? <Icon name="star" filled /> : <Icon name="star" />}
                     disabled={selectedId === signatureSet.defaultId}
                     title={t("Ajoutée d'office aux messages de ce compte")}
                     aria-label={t("Signature par défaut")}
@@ -560,7 +548,7 @@ function MailSection({ accounts }: { accounts: Account[] }) {
                   />
                   <Button
                     size="small"
-                    icon={<Delete20Regular />}
+                    icon={<Icon name="delete" />}
                     title={t("Supprimer cette signature")}
                     aria-label={t("Supprimer cette signature")}
                     onClick={removeSignature}
@@ -762,7 +750,7 @@ function AccountsSection({
       )}
 
       <div>
-        <Button appearance="primary" icon={<Add20Regular />} onClick={() => setView({ kind: "add" })}>
+        <Button appearance="primary" icon={<Icon name="add" />} onClick={() => setView({ kind: "add" })}>
           {t("Ajouter un compte")}
         </Button>
       </div>
@@ -786,17 +774,17 @@ function AccountsSection({
                 <MenuTrigger disableButtonEnhancement>
                   <Button
                     appearance="subtle"
-                    icon={<MoreHorizontal20Regular />}
+                    icon={<Icon name="more" />}
                     aria-label={t("Actions pour {name}", { name: c.name })}
                     title={t("Plus d'actions")}
                   />
                 </MenuTrigger>
                 <MenuPopover>
                   <MenuList>
-                    <MenuItem icon={<Edit20Regular />} onClick={() => setView({ kind: "edit", config: c })}>
+                    <MenuItem icon={<Icon name="edit" />} onClick={() => setView({ kind: "edit", config: c })}>
                       {t("Modifier")}
                     </MenuItem>
-                    <MenuItem icon={<Delete20Regular />} onClick={() => setConfirmDelete(c)}>
+                    <MenuItem icon={<Icon name="delete" />} onClick={() => setConfirmDelete(c)}>
                       {t("Supprimer le compte")}
                     </MenuItem>
                   </MenuList>
@@ -810,10 +798,12 @@ function AccountsSection({
                   {t("Les messages restent sur le serveur ; seul le compte est retiré de l'application.")}
                 </MessageBarBody>
                 <MessageBarActions>
-                  <Button appearance="primary" onClick={() => remove(c)}>
-                    {t("Supprimer")}
-                  </Button>
-                  <Button onClick={() => setConfirmDelete(null)}>{t("Annuler")}</Button>
+                  <ActionButtons>
+                    <Button appearance="primary" onClick={() => remove(c)}>
+                      {t("Supprimer")}
+                    </Button>
+                    <Button onClick={() => setConfirmDelete(null)}>{t("Annuler")}</Button>
+                  </ActionButtons>
                 </MessageBarActions>
               </MessageBar>
             )}
@@ -1057,6 +1047,8 @@ function AccountForm({
     }
   };
 
+  // Champs obligatoires de cet affichage : le bouton « Enregistrer » dit ceux qui manquent (lot IF6).
+  const req = requiredFields();
   const serverFields = (kind: "imap" | "smtp", label: string, showCredentials: boolean, header?: ReactNode) => {
     const s = form[kind];
     const oauthControls = (
@@ -1071,7 +1063,7 @@ function AccountForm({
         </Button>
         {signedIn === true && (
           <span className="oauth-status ok">
-            <CheckmarkCircle16Filled /> {t("Connecté")}
+            <Icon name="success" size={16} /> {t("Connecté")}
           </span>
         )}
         {signedIn === false && <span className="oauth-status">{t("Non connecté")}</span>}
@@ -1096,7 +1088,7 @@ function AccountForm({
         {googleState?.signedIn === true && (
           <>
             <span className="oauth-status ok">
-              <CheckmarkCircle16Filled /> {t("Connecté")}
+              <Icon name="success" size={16} /> {t("Connecté")}
             </span>
             {editing && (
               <Button appearance="subtle" size="small" disabled={googleBusy} onClick={googleSignOut}>
@@ -1115,7 +1107,7 @@ function AccountForm({
         {header}
         {showCredentials && (
           <div className="form-row">
-            <Field label={t("Nom d'utilisateur")} required>
+            <Field {...req.field(s.username, t("Nom d'utilisateur"), `${label} — ${t("Nom d'utilisateur")}`)}>
               <Input value={s.username} onChange={(_, d) => updateServer(kind, { username: d.value })} />
             </Field>
             {kind === "imap" && gmailOauth && !googleNeedsClient ? (
@@ -1145,7 +1137,7 @@ function AccountForm({
                 />
               </Field>
             ) : (
-              <Field label={t("Mot de passe")} required={!editing}>
+              <Field {...(editing ? { label: t("Mot de passe") } : req.field(s.password, t("Mot de passe"), `${label} — ${t("Mot de passe")}`))}>
                 <Input
                   type="password"
                   value={s.password}
@@ -1185,14 +1177,14 @@ function AccountForm({
           </>
         )}
         <div className="form-row server-line">
-          <Field label={t("Serveur")} required>
+          <Field {...req.field(s.host, t("Serveur"), `${label} — ${t("Serveur")}`)}>
             <Input
               value={s.host}
               placeholder={kind === "imap" ? t("imap.exemple.com") : t("smtp.exemple.com")}
               onChange={(_, d) => updateServer(kind, { host: d.value.trim() })}
             />
           </Field>
-          <Field label={t("Port")} required>
+          <Field {...req.field(s.port, t("Port"), `${label} — ${t("Port")}`)}>
             <Input
               type="number"
               value={String(s.port)}
@@ -1231,7 +1223,7 @@ function AccountForm({
 
   const check = (label: string, r: { ok: boolean; message: string }) => (
     <div className={r.ok ? "check-line ok" : "check-line ko"}>
-      {r.ok ? <CheckmarkCircle16Filled /> : <DismissCircle16Filled />}
+      {r.ok ? <Icon name="success" size={16} /> : <Icon name="error" size={16} />}
       <strong>{label}</strong> {r.message}
     </div>
   );
@@ -1239,7 +1231,7 @@ function AccountForm({
   return (
     <div className="settings-pane">
       <div className="settings-breadcrumb">
-        <Button appearance="subtle" icon={<ArrowLeft20Regular />} aria-label={t("Retour")} title={t("Retour")} onClick={onCancel} />
+        <Button appearance="subtle" icon={<Icon name="back" />} aria-label={t("Retour")} title={t("Retour")} onClick={onCancel} />
         <h3 className="settings-pane-title">{editing ? t("Modifier « {name} »", { name: initial.name }) : t("Ajouter un compte IMAP")}</h3>
       </div>
 
@@ -1264,7 +1256,7 @@ function AccountForm({
             );
           })()}
           <div className="form-row account-row-fields">
-            <Field label={t("Adresse e-mail")} required>
+            <Field {...req.field(form.email, t("Adresse e-mail"))}>
               <Input
                 type="email"
                 value={form.email}
@@ -1273,7 +1265,7 @@ function AccountForm({
                 onBlur={applyEmail}
               />
             </Field>
-            <Field label={t("Nom affiché du compte")} required>
+            <Field {...req.field(form.name, t("Nom affiché du compte"))}>
               <Input value={form.name} onChange={(_, d) => update({ name: d.value })} />
             </Field>
             <Field label={t("Votre nom")}>
@@ -1407,7 +1399,7 @@ function AccountForm({
                 {googleState?.signedIn === true && (
                   <>
                     <span className="oauth-status ok">
-                      <CheckmarkCircle16Filled /> {t("Agenda et contacts connectés")}
+                      <Icon name="success" size={16} /> {t("Agenda et contacts connectés")}
                     </span>
                     {editing && (
                       <Button appearance="subtle" size="small" disabled={googleBusy} onClick={googleSignOut}>
@@ -1473,12 +1465,14 @@ function AccountForm({
           {t("Tester les paramètres")}
         </Button>
         <span className="spacer" />
-        <Button appearance="primary" onClick={save} disabled={busy !== null}>
-          {busy === "save" ? <LibrixSpinner size={20} label={t("Connexion…")} /> : editing ? t("Enregistrer") : t("Ajouter le compte")}
-        </Button>
-        <Button onClick={onCancel} disabled={busy !== null}>
-          {t("Annuler")}
-        </Button>
+        <ActionButtons>
+          <Button appearance="primary" onClick={save} {...req.submit(busy !== null)}>
+            {busy === "save" ? <LibrixSpinner size={20} label={t("Connexion…")} /> : editing ? t("Enregistrer") : t("Ajouter le compte")}
+          </Button>
+          <Button onClick={onCancel} disabled={busy !== null}>
+            {t("Annuler")}
+          </Button>
+        </ActionButtons>
       </div>
     </div>
   );

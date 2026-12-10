@@ -16,6 +16,7 @@ import { useState } from "react";
 import { t } from "../i18n";
 import { nameProblem, type SavedSearch } from "../saved-searches";
 import type { Account } from "../types";
+import { ActionButtons } from "./ActionButtons";
 
 const ALL = "";
 
@@ -60,7 +61,7 @@ export function SaveSearchDialog({
               {t("La recherche « {query} » apparaîtra dans le volet des dossiers, et sera relancée à chaque ouverture.", { query })}
             </p>
             <Field label={t("Nom")} validationMessage={error ?? problem ?? undefined} validationState={error || problem ? "error" : "none"}>
-              <Input autoFocus value={name} onChange={(_, d) => setName(d.value)} onKeyDown={(e) => e.key === "Enter" && save()} />
+              <Input autoFocus data-initial-focus="" value={name} onChange={(_, d) => setName(d.value)} onKeyDown={(e) => e.key === "Enter" && save()} />
             </Field>
             {accounts.length > 1 && (
               <Field label={t("Chercher dans")}>
@@ -80,10 +81,12 @@ export function SaveSearchDialog({
             )}
           </DialogContent>
           <DialogActions>
-            <Button appearance="primary" disabled={!name.trim() || problem !== null} onClick={save}>
-              {t("Enregistrer")}
-            </Button>
-            <Button onClick={onClose}>{t("Annuler")}</Button>
+            <ActionButtons>
+              <Button appearance="primary" disabled={!name.trim() || problem !== null} onClick={save}>
+                {t("Enregistrer")}
+              </Button>
+              <Button onClick={onClose}>{t("Annuler")}</Button>
+            </ActionButtons>
           </DialogActions>
         </DialogBody>
       </DialogSurface>

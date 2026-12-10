@@ -1,7 +1,7 @@
 // Étiquettes (lot ET) : pastilles d'un message, et listes pour les poser ou
 // les retirer (barre d'actions, clic droit).
 import { MenuDivider, MenuItem, MenuList } from "@fluentui/react-components";
-import { Checkmark16Regular, Dismiss16Regular, Subtract16Regular } from "@fluentui/react-icons";
+import { Icon } from "../icons";
 import { colorName } from "../colors";
 import { t } from "../i18n";
 import { labelsOf, type LabelView } from "../labels";
@@ -39,7 +39,7 @@ interface PickerProps {
   onClear: () => void;
 }
 
-const mark = (s: LabelState) => (s === true ? <Checkmark16Regular /> : s === "mixed" ? <Subtract16Regular /> : null);
+const mark = (s: LabelState) => (s === true ? <Icon name="check" size={16} /> : s === "mixed" ? <Icon name="remove" size={16} /> : null);
 
 /** Contenu du menu « Étiqueter » de la barre d'actions. */
 export function LabelMenuList({ views, state, onToggle, onClear }: PickerProps) {
@@ -64,7 +64,7 @@ export function LabelMenuList({ views, state, onToggle, onClear }: PickerProps) 
         );
       })}
       <MenuDivider />
-      <MenuItem icon={<Dismiss16Regular />} secondaryContent="0" onClick={onClear}>
+      <MenuItem icon={<Icon name="close" size={16} />} secondaryContent="0" onClick={onClear}>
         {t("Retirer toutes les étiquettes")}
       </MenuItem>
     </MenuList>
@@ -105,7 +105,7 @@ export function LabelPanel({ views, state, onToggle, onClear, close }: PickerPro
         }}
       >
         <span className="label-menu-mark">
-          <Dismiss16Regular />
+          <Icon name="close" size={16} />
         </span>
         {t("Retirer toutes les étiquettes")}
       </button>

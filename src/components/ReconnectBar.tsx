@@ -2,7 +2,7 @@
 // (événement `auth-required` envoyé par l'application), au lieu d'une simple erreur.
 import { Button, MessageBar, MessageBarActions, MessageBarBody, MessageBarTitle } from "@fluentui/react-components";
 import { LibrixSpinner } from "./LibrixSpinner";
-import { Dismiss20Regular } from "@fluentui/react-icons";
+import { Icon } from "../icons";
 import { listen } from "@tauri-apps/api/event";
 import { useEffect, useState } from "react";
 import { api, runningInTauri } from "../api";
@@ -78,7 +78,7 @@ export function ReconnectBar({ onReconnected, notify }: Props) {
         </MessageBarBody>
         <MessageBarActions
           containerAction={
-            <Button appearance="transparent" aria-label={t("Plus tard")} title={t("Plus tard")} icon={<Dismiss20Regular />} onClick={drop} />
+            <Button appearance="transparent" aria-label={t("Plus tard")} title={t("Plus tard")} icon={<Icon name="close" />} onClick={drop} />
           }
         >
           <Button appearance="primary" disabled={busy !== null} icon={busy ? <LibrixSpinner size={20} /> : undefined} onClick={reconnect}>

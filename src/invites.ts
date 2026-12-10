@@ -136,6 +136,8 @@ export function announceInvitations(fresh: CalEvent[], when: (e: CalEvent) => st
   for (const e of fresh.slice(0, 5)) {
     const title = e.summary || t("(sans titre)");
     const by = e.organizer ? t("De {name}", { name: e.organizer }) : "";
-    api.showReminder(t("Nouvelle invitation : {title}", { title }), [when(e), by].filter(Boolean).join("\n")).catch(() => {});
+    // Clic sur la notification : l'agenda, au jour du rendez-vous (lot IF7b).
+    const text = [when(e), by].filter(Boolean).join("\n");
+    api.showReminder(t("Nouvelle invitation : {title}", { title }), text, { kind: "day", day: instant(e.start) }).catch(() => {});
   }
 }

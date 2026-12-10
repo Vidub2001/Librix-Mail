@@ -13,12 +13,15 @@ import {
   type TimeFormat,
 } from "../general";
 import type { ThemeMode } from "../theme";
+import { THEME_NAMES, type ThemeName } from "../theme-names";
 import type { UpdateChannel } from "../types";
 import { LANGUAGES, t, type Lang } from "../i18n";
 
 interface Props {
   themeMode: ThemeMode;
   onThemeMode: (mode: ThemeMode) => void;
+  themeName: ThemeName;
+  onThemeName: (name: ThemeName) => void;
 }
 
 /** Vignette de disposition : dossiers à gauche, liste (lignes), volet de lecture. */
@@ -66,7 +69,13 @@ const LAYOUTS: { value: Layout; label: string }[] = [
   { value: "hidden", label: t("Masqué") },
 ];
 
-export function GeneralSection({ themeMode, onThemeMode }: Props) {
+const THEME_LABELS: Record<ThemeName, string> = {
+  classic: t("Classique"),
+  graphite: t("Graphite"),
+  mist: t("Brume"),
+};
+
+export function GeneralSection({ themeMode, onThemeMode, themeName, onThemeName }: Props) {
   const g = useGeneral();
   // Mises à jour par Flatpak ou Snap : rien à régler ici (lot PK1).
   const [channel, setChannel] = useState<UpdateChannel>("github");
@@ -114,6 +123,19 @@ export function GeneralSection({ themeMode, onThemeMode }: Props) {
       <div className="settings-pair lead">
         <fieldset className="account-fieldset">
           <legend>{t("Apparence")}</legend>
+          {/* Thème (lot IFT) : effet immédiat, comme clair et sombre. */}
+          <Select
+            aria-label={t("Thème")}
+            className="inline-select theme-select"
+            value={themeName}
+            onChange={(_, d) => onThemeName(d.value as ThemeName)}
+          >
+            {THEME_NAMES.map((n) => (
+              <option key={n} value={n}>
+                {THEME_LABELS[n]}
+              </option>
+            ))}
+          </Select>
           <RadioGroup value={themeMode} onChange={(_, d) => onThemeMode(d.value as ThemeMode)}>
             <Radio value="system" label={t("Comme le système")} />
             <Radio value="light" label={t("Clair")} />

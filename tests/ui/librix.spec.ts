@@ -8,7 +8,9 @@ async function newMail(context: BrowserContext, page: Page): Promise<Page> {
     context.waitForEvent("page"),
     page.getByRole("button", { name: "Nouveau courrier" }).click(),
   ]);
-  await expect(compose.getByLabel("Objet")).toBeVisible();
+  // La fenêtre de rédaction charge une page entière : sur un agent d'intégration
+  // chargé, cela dépasse les 5 s accordées par défaut à une attente.
+  await expect(compose.getByLabel("Objet")).toBeVisible({ timeout: 20_000 });
   return compose;
 }
 
@@ -147,7 +149,7 @@ test("F5 : la touche Suppr dans Contacts ne touche pas au message sélectionné"
   await expect(page.getByRole("button", { name: "Nouveau contact" })).toBeVisible();
   await page.getByText("Sophie Bernard").filter({ visible: true }).first().click();
   await page.keyboard.press("Delete");
-  await page.getByRole("button", { name: "Boîte de réception unifiée" }).click();
+  await page.getByRole("button", { name: "Courrier", exact: true }).click();
   // Toujours dans la liste (et encore ouvert dans le volet de lecture).
   await expect(page.getByText("Repas de dimanche").first()).toBeVisible();
   await expect(page.getByText("Déplacé vers la corbeille")).toHaveCount(0);
@@ -162,6 +164,9 @@ test("F4 : un rendez-vous de plus de 24 h modifié garde ses heures", async ({ p
   await dialog.getByLabel("Lieu").fill("Lyon, salle Rhône");
   await dialog.getByRole("button", { name: "Enregistrer" }).click();
   await expect(dialog).toHaveCount(0);
+  // L'agenda est relu après la fermeture de l'éditeur ; la notification suit cette relecture.
+  // Sans l'attendre, le clic pouvait ouvrir le rendez-vous d'avant la modification.
+  await expect(page.locator(".fui-ToastTitle").getByText("Rendez-vous modifié")).toBeVisible();
   await page.getByText("Conférence DevOps").first().click();
   await expect(dialog.getByText("Lyon, salle Rhône")).toBeVisible();
   await dialog.getByRole("button", { name: "Modifier" }).click();
@@ -286,6 +291,10 @@ test("DR : recherche enregistrée, rouverte depuis le volet des dossiers, renomm
   const list = page.getByRole("listbox", { name: "Messages" });
   const tree = page.getByRole("tree");
   const input = page.locator(".list-search input");
+  // Au démarrage, le choix du premier dossier (cache, puis serveur) referme
+  // toute recherche en cours : on attend que la boîte soit affichée.
+  await expect(list.locator(".msg").first()).toBeVisible();
+  await expect(page.getByRole("contentinfo")).toContainText("À jour");
   await input.fill("facture");
   await input.press("Enter");
   await expect(page.getByText("Résultats pour « facture »")).toBeVisible();
@@ -309,10 +318,18 @@ test("DR : recherche enregistrée, rouverte depuis le volet des dossiers, renomm
   await page.getByRole("dialog").getByRole("button", { name: "Renommer", exact: true }).click();
   await expect(tree.getByText("Factures reçues", { exact: true })).toBeVisible();
   await tree.getByText("Factures reçues", { exact: true }).click({ button: "right" });
+  // Suppression sans confirmation (lot IF3) : l'avis propose « Annuler », qui la remet.
   await page.getByRole("menuitem", { name: "Supprimer la recherche" }).click();
-  await page.getByRole("dialog").getByRole("button", { name: "Supprimer", exact: true }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(tree.getByText("Factures reçues", { exact: true })).toHaveCount(0);
   await expect(page.locator(".search-header")).toHaveCount(0);
+  await expect(page.getByText("Recherche supprimée", { exact: true })).toBeVisible();
+  await page.getByText("Annuler", { exact: true }).click();
+  await expect(tree.getByText("Factures reçues", { exact: true })).toBeVisible();
+  // Supprimée pour de bon.
+  await tree.getByText("Factures reçues", { exact: true }).click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Supprimer la recherche" }).click();
+  await expect(tree.getByText("Factures reçues", { exact: true })).toHaveCount(0);
 });
 
 test("GR : un groupe tapé dans « À » se remplace par les adresses de ses membres", async ({ context, page }) => {
@@ -424,7 +441,8 @@ test("AP : aperçu d'un PDF joint avec pdf.js, sans aucune requête hors de l'ap
   const list = page.getByRole("listbox", { name: "Messages" });
   await list.getByRole("option").filter({ hasText: "Devis pour l'audit d'architecture" }).first().click();
   const [preview] = await Promise.all([context.waitForEvent("page"), page.getByTitle("Aperçu de cahier-des-charges.pdf").click()]);
-  await expect(preview.getByText("Page 1 sur 1")).toBeVisible();
+  // Nouvelle fenêtre et pdf.js à charger : lent sur un agent chargé, comme la rédaction.
+  await expect(preview.getByText("Page 1 sur 1")).toBeVisible({ timeout: 20_000 });
   await expect(preview.locator(".pdfViewer .page canvas")).toBeVisible();
   await expect(preview.locator(".textLayer")).toContainText("Cahier des charges");
   const zoom = preview.locator(".preview-zoom");
@@ -506,7 +524,7 @@ test("AG : colonne Agenda de la semaine, gardée, et agenda ouvert sur un jour",
   await expect(page.locator(".cal-title")).toBeVisible();
   await expect(column).toBeHidden();
   // Retour au courrier : la colonne y est toujours ; elle se masque par son bouton.
-  await page.getByRole("button", { name: "Boîte de réception unifiée" }).click();
+  await page.getByRole("button", { name: "Courrier", exact: true }).click();
   await column.getByRole("button", { name: "Masquer l'agenda" }).click();
   await expect(column).toHaveCount(0);
 });
@@ -606,6 +624,45 @@ test("T : Paramètres › Général, réglages courts côte à côte", async ({ 
   // Langue, Date et heure, Arrière-plan et Mises à jour restent seuls sur leur ligne.
   expect(await top("Date et heure")).toBeGreaterThan(await top("Langue"));
   expect(await top("Mises à jour")).toBeGreaterThan(await top("Arrière-plan"));
+});
+
+test("IFT : thèmes Graphite et Brume, effet immédiat, police du système", async ({ page }) => {
+  const root = page.locator("html");
+  const token = (name: string) =>
+    page.locator("#root > .provider").evaluate((el, n) => getComputedStyle(el).getPropertyValue(n).trim(), name);
+  // Classique par défaut.
+  await expect(root).toHaveAttribute("data-lx-theme", "classic");
+  const classicFont = await token("--fontFamilyBase");
+  await page.getByRole("button", { name: "Comptes et paramètres" }).click();
+  const settings = page.getByRole("dialog", { name: "Paramètres" });
+  await settings.getByRole("button", { name: "Général" }).click();
+  const choice = settings.getByLabel("Thème", { exact: true });
+  await expect(choice).toHaveValue("classic");
+
+  await choice.selectOption({ label: "Graphite" });
+  await expect(root).toHaveAttribute("data-lx-theme", "graphite");
+  // Les trois thèmes ont la police du système.
+  expect(await token("--fontFamilyBase")).toBe(classicFont);
+  expect(await token("--borderRadiusMedium")).toBe("3px");
+  expect(await token("--colorNeutralBackground2")).toBe("#ecece9");
+  expect(await page.evaluate(() => localStorage.getItem("librix.themeName"))).toBe("graphite");
+
+  await choice.selectOption({ label: "Brume" });
+  await expect(root).toHaveAttribute("data-lx-theme", "mist");
+  expect(await token("--fontFamilyBase")).toBe(classicFont);
+  expect(await token("--borderRadiusMedium")).toBe("12px");
+  // Avatars en carré arrondi, dans la liste comme dans les paramètres.
+  const radius = await page.locator(".msg-avatar").first().evaluate((el) => getComputedStyle(el).borderTopLeftRadius);
+  expect(radius).toBe("38%");
+
+  // Sombre et Brume se combinent.
+  await settings.getByRole("radio", { name: "Sombre" }).click();
+  expect(await token("--colorNeutralBackground1")).toBe("#18283a");
+
+  // Retour à Classique.
+  await choice.selectOption({ label: "Classique" });
+  await expect(root).toHaveAttribute("data-lx-theme", "classic");
+  expect(await token("--fontFamilyBase")).toBe(classicFont);
 });
 
 test("T : « Nouvelle version disponible », trois boutons sur une ligne", async ({ page }) => {
@@ -721,6 +778,8 @@ test("T4 : plusieurs signatures par compte, celle par défaut ajoutée d'office,
   await expect(list.getByRole("option")).toHaveCount(5);
   await expect(settings.getByRole("button", { name: "Nouvelle signature" })).toBeDisabled();
   await settings.getByRole("button", { name: "Fermer" }).click();
+  // Les trois signatures vides ajoutées depuis l'enregistrement : abandonnées, à la demande (lot IF6b).
+  await page.getByRole("dialog", { name: "Modifications non enregistrées" }).getByRole("button", { name: "Abandonner" }).click();
 
   const compose = await newMail(context, page);
   const body = compose.getByLabel("Corps du message");
@@ -776,6 +835,174 @@ test("V : raccourcis clavier de la liste, du volet de lecture et de l'aide", asy
   await page.keyboard.press("/");
   await page.keyboard.type("rjm");
   await expect(page.locator(".list-search input")).toHaveValue("rjm");
+});
+
+test("IFP : palette de commandes, recherche, exécution, raison d'une commande indisponible", async ({ context, page }) => {
+  await page.getByText("Repas de dimanche").click();
+  await expect(page.frameLocator("iframe").first().locator("body")).toContainText("On se retrouve à 12 h 30 dimanche ?");
+  const palette = page.getByRole("dialog", { name: "Palette de commandes" });
+  const field = palette.getByRole("combobox", { name: "Rechercher une commande" });
+  const options = palette.getByRole("option");
+  // Ctrl+K : la palette, le champ de recherche prêt ; chaque commande rappelle son raccourci.
+  await page.keyboard.press("Control+k");
+  await expect(field).toBeFocused();
+  await expect(options.filter({ hasText: "Archiver" }).locator("kbd")).toHaveText("A");
+  // Sans accents ni majuscules ; la première proposition est celle qu'Entrée exécute.
+  await field.fill("repondre");
+  await expect(options).toHaveCount(2);
+  await expect(options.first()).toHaveAttribute("aria-selected", "true");
+  const [reply] = await Promise.all([context.waitForEvent("page"), page.keyboard.press("Enter")]);
+  await expect(reply.getByLabel("Corps du message")).toContainText("On se retrouve à 12 h 30 dimanche ?");
+  await reply.close();
+  await expect(palette).toHaveCount(0);
+  // Flèches dans la liste, puis Entrée ; Ctrl+K aussi depuis un champ de saisie.
+  await page.keyboard.press("/");
+  await page.keyboard.press("Control+k");
+  await field.fill("a");
+  await page.keyboard.press("ArrowDown");
+  await expect(options.nth(1)).toHaveAttribute("aria-selected", "true");
+  await field.fill("agenda");
+  await expect(options).toHaveCount(1);
+  await page.keyboard.press("Enter");
+  await expect(page.locator(".calendar-view")).toBeVisible();
+  // Hors du courrier : « Archiver » reste affichée, avec la raison ; Entrée n'y fait rien.
+  await page.keyboard.press("Control+k");
+  await field.fill("archiver");
+  await expect(options).toHaveCount(1);
+  await expect(options.first()).toHaveAttribute("aria-disabled", "true");
+  await expect(options.first()).toContainText("Disponible dans le courrier");
+  await page.keyboard.press("Enter");
+  await expect(palette).toBeVisible();
+  await field.fill("zzz");
+  await expect(palette.getByText("Aucune commande ne correspond")).toBeVisible();
+  // Les réglages ; pas de palette par-dessus une autre fenêtre ; Échap ferme.
+  await field.fill("parametres");
+  await page.keyboard.press("Enter");
+  const settings = page.getByRole("dialog", { name: "Paramètres" });
+  await expect(settings).toBeVisible();
+  await page.keyboard.press("Control+k");
+  await expect(palette).toHaveCount(0);
+  await page.keyboard.press("Escape");
+  await expect(settings).toHaveCount(0);
+  await page.keyboard.press("Control+k");
+  await expect(field).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(palette).toHaveCount(0);
+});
+
+test("IF2 : F6 et Maj+F6 passent de zone en zone", async ({ page }) => {
+  const zone = () =>
+    page.evaluate(() => {
+      const active = document.activeElement;
+      return [".navrail", ".folder-pane", ".pane.message-list", ".pane.reading"].find((s) => active?.closest(s)) ?? null;
+    });
+  await page.locator(".list-scroll[role='listbox']").focus();
+  expect(await zone()).toBe(".pane.message-list");
+  await page.keyboard.press("Shift+F6");
+  expect(await zone()).toBe(".folder-pane");
+  await page.keyboard.press("Shift+F6");
+  expect(await zone()).toBe(".navrail");
+  await page.keyboard.press("F6");
+  expect(await zone()).toBe(".folder-pane");
+  await page.keyboard.press("F6");
+  expect(await zone()).toBe(".pane.message-list");
+  // Depuis un champ de saisie aussi.
+  await page.locator(".list-search input").focus();
+  await page.keyboard.press("Shift+F6");
+  expect(await zone()).toBe(".folder-pane");
+});
+
+test("IF2 : menu contextuel au clavier, raccourcis rappelés, focus rendu à la liste", async ({ page }) => {
+  await page.getByText("Repas de dimanche").click();
+  const list = page.locator(".list-scroll[role='listbox']");
+  await list.focus();
+  await page.keyboard.press("Shift+F10");
+  const menu = page.getByRole("menu");
+  await expect(menu.getByRole("menuitem", { name: "Ouvrir dans une fenêtre" })).toBeFocused();
+  await page.keyboard.press("End");
+  const remove = menu.getByRole("menuitem", { name: "Supprimer" });
+  await expect(remove).toBeFocused();
+  await expect(remove).toHaveAttribute("aria-keyshortcuts", "Delete");
+  await expect(remove.locator(".context-keys")).toHaveText("Suppr");
+  await page.keyboard.press("Home");
+  await page.keyboard.press("ArrowDown");
+  await expect(menu.getByRole("menuitem", { name: /Marquer comme/ })).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(menu).toHaveCount(0);
+  await expect(list).toBeFocused();
+});
+
+test("IF2 : liste des contacts, un seul arrêt de tabulation et flèches", async ({ page }) => {
+  await page.getByRole("button", { name: "Contacts" }).click();
+  const rows = page.locator(".contact-row");
+  await expect(rows.first()).toBeVisible();
+  await expect(page.locator('.contact-row[tabindex="0"]')).toHaveCount(1);
+  await rows.first().focus();
+  await page.keyboard.press("ArrowDown");
+  await expect(rows.nth(1)).toBeFocused();
+  await page.keyboard.press("End");
+  await expect(rows.last()).toBeFocused();
+  await page.keyboard.press("Home");
+  await expect(rows.first()).toBeFocused();
+});
+
+test("IF2 : agenda, créneau choisi à la souris puis Entrée ou double-clic", async ({ page }) => {
+  await page.getByRole("button", { name: "Agenda", exact: true }).click();
+  const day = page.locator(".cal-day").last();
+  await expect(day).toBeVisible();
+  // Un point visible de la colonne, près de son bord gauche (hors des rendez-vous).
+  const y = await day.evaluate((el) => {
+    let box = el.parentElement;
+    while (box && box.scrollHeight <= box.clientHeight) box = box.parentElement;
+    const top = box ? box.getBoundingClientRect().top : 0;
+    return Math.max(0, top - el.getBoundingClientRect().top) + 40;
+  });
+  const dialog = page.getByRole("dialog");
+  // Un clic choisit la case sans rien créer.
+  await day.click({ position: { x: 3, y } });
+  const picked = page.locator(".cal-selection.picked");
+  await expect(picked).toHaveCount(1);
+  await expect(dialog).toHaveCount(0);
+  // Entrée ouvre le nouveau rendez-vous sur ce créneau.
+  await page.keyboard.press("Enter");
+  await expect(dialog).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await expect(picked).toHaveCount(0);
+  // Double-clic : même effet.
+  await day.dblclick({ position: { x: 3, y: y + 60 } });
+  await expect(dialog).toBeVisible();
+});
+
+test("IF3 : menu contextuel d'un contact, d'une pièce jointe et d'un rendez-vous", async ({ context, page }) => {
+  const menu = page.getByRole("menu");
+  // Pièce jointe : aperçu, application par défaut, téléchargement.
+  const list = page.getByRole("listbox", { name: "Messages" });
+  await list.getByText(/Réunion de lancement du projet de refonte/).click();
+  await page.getByTitle("Aperçu de plan-de-salle.png").click({ button: "right" });
+  await expect(menu.getByRole("menuitem", { name: "Ouvrir avec l'application par défaut" })).toBeVisible();
+  await expect(menu.getByRole("menuitem", { name: "Télécharger" })).toBeVisible();
+  const [preview] = await Promise.all([context.waitForEvent("page"), menu.getByRole("menuitem", { name: "Aperçu" }).click()]);
+  await expect(preview.getByRole("img", { name: "Image jointe" })).toBeVisible();
+  await preview.close();
+
+  // Contact : au clavier (Maj+F10), puis Échap.
+  await page.getByRole("button", { name: "Contacts" }).click();
+  const row = page.locator(".contact-row").first();
+  await row.focus();
+  await page.keyboard.press("Shift+F10");
+  await expect(menu.getByRole("menuitem").first()).toBeFocused();
+  await expect(menu.getByRole("menuitem", { name: "Supprimer" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(menu).toHaveCount(0);
+  await expect(row).toBeFocused();
+
+  // Rendez-vous : « Modifier » ouvre directement l'éditeur.
+  await page.getByRole("button", { name: "Agenda", exact: true }).click();
+  await page.getByText("Conférence DevOps").first().click({ button: "right" });
+  await expect(menu.getByRole("menuitem", { name: "Ouvrir" })).toBeVisible();
+  await menu.getByRole("menuitem", { name: "Modifier" }).click();
+  await expect(page.getByRole("dialog").getByRole("button", { name: "Enregistrer" })).toBeVisible();
 });
 
 test("W1 : envoi retenu par son délai, annulé, puis rouvert sans erreur", async ({ context, page }) => {
@@ -1065,4 +1292,251 @@ test("clic droit › Marquer comme lu sur toute la sélection", async ({ page })
   await list.locator(".msg.selected").first().click({ button: "right" });
   await page.getByRole("menuitem", { name: "Marquer comme lu" }).click();
   await expect(list.locator(".msg.unread")).toHaveCount(0);
+});
+
+test("IF4 : à la taille minimale, rien ne déborde ni ne passe à la ligne", async ({ page }) => {
+  await page.setViewportSize({ width: 1000, height: 600 });
+  const noOverflow = () =>
+    page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth);
+  await expect(page.getByRole("listbox", { name: "Messages" })).toBeVisible();
+  expect(await noOverflow()).toBe(true);
+  // Agenda : la barre tient sur une ligne, le titre est abrégé.
+  await page.getByRole("button", { name: "Agenda", exact: true }).click();
+  const toolbar = page.locator(".cal-toolbar");
+  await expect(toolbar).toBeVisible();
+  expect((await toolbar.boundingBox())?.height ?? 99).toBeLessThan(64);
+  await expect(page.locator(".cal-title-short")).toBeVisible();
+  await expect(page.locator(".cal-title-long")).toBeHidden();
+  const fits = await page
+    .locator(".cal-title")
+    .evaluate((el) => el.scrollWidth <= el.clientWidth);
+  expect(fits).toBe(true);
+  expect(await noOverflow()).toBe(true);
+  // Contacts : « Nouveau groupe » et l'import/export sur la même ligne.
+  await page.getByRole("button", { name: "Contacts", exact: true }).click();
+  const group = await page.getByRole("button", { name: "Nouveau groupe" }).boundingBox();
+  const transfer = await page.locator(".pim-transfer").boundingBox();
+  expect(Math.abs((group?.y ?? 0) - (transfer?.y ?? 99))).toBeLessThan(8);
+  expect(await noOverflow()).toBe(true);
+});
+
+test("IF8 : barre de commandes du message, aucun libellé coupé quand la police est plus large", async ({ page }) => {
+  for (const size of [
+    { width: 1440, height: 900 },
+    { width: 1000, height: 600 },
+  ]) {
+    // Fenêtre ouverte à cette taille : le défaut ne se voyait que dans une barre construite d'emblée à sa largeur.
+    await page.setViewportSize(size);
+    await page.reload();
+    // Lettres écartées : le texte des boutons s'élargit comme avec une police plus large que celle des tests.
+    await page.addStyleTag({ content: ".actionbar .action-btn { letter-spacing: 0.08em; }" });
+    await page.locator(".msg-subject", { hasText: "Repas de dimanche" }).click();
+    await expect(page.locator(".actionbar .action-btn").first()).toBeVisible();
+    // La barre range dans « Plus » ce qui ne tient pas : on lui laisse le temps de se recalculer.
+    await page.waitForTimeout(500);
+    const clipped = await page.locator(".actionbar .action-btn").evaluateAll((buttons) =>
+      buttons
+        .filter((b) => b.getBoundingClientRect().width > 0 && b.scrollWidth > b.clientWidth + 1)
+        .map((b) => b.textContent?.trim() ?? ""),
+    );
+    expect(clipped, `largeur ${size.width}`).toEqual([]);
+  }
+});
+
+test("IF5 : compte, indicateur et agenda dits autrement que par la couleur", async ({ page }) => {
+  const list = page.getByRole("listbox", { name: "Messages" });
+  await expect(list.locator(".msg").first()).toBeVisible();
+  // Pastille du compte : nommée pour les lecteurs d'écran.
+  await expect(list.locator(".msg-account-dot").first()).toHaveAttribute("aria-label", /\S/);
+  // Bouton d'indicateur d'une ligne : son état est dit, pas seulement coloré.
+  await expect(list.locator('.msg-actions button[aria-pressed="true"]').first()).toBeAttached();
+  // Rendez-vous : l'infobulle nomme l'agenda, que la couleur seule désignait.
+  await page.getByRole("button", { name: "Agenda", exact: true }).click();
+  await expect(page.locator(".cal-event").first()).toHaveAttribute("title", / · \S/);
+});
+
+test("IF2d : liens du message au clavier, adresse du lien affichée", async ({ page }) => {
+  await page.getByText("Votre relevé d'octobre est disponible").click();
+  const link = page.frameLocator("iframe.reading-body").getByText("www.banque.example.com");
+  await expect(link).toBeVisible();
+  const hint = page.locator(".link-hint");
+  await expect(hint).toHaveText("");
+  // L depuis la liste : le premier lien du message reçoit le focus, son adresse réelle est affichée.
+  await page.keyboard.press("l");
+  await expect(link).toBeFocused();
+  await expect(hint).toHaveText("https://banque-exemple.example.net/connexion");
+  // F6 dans le message : on en sort, l'adresse s'efface.
+  await page.keyboard.press("F6");
+  await expect(link).not.toBeFocused();
+  await expect(hint).toHaveText("");
+  // Maj+L : le dernier lien.
+  await page.keyboard.press("Shift+L");
+  await expect(hint).not.toHaveText("");
+});
+
+test("IF7 : aide par F1 dans le courrier, l'agenda, les contacts et la rédaction", async ({ context, page }) => {
+  const help = page.getByRole("dialog", { name: "Raccourcis clavier" });
+  const closeHelp = async () => {
+    await page.keyboard.press("Escape");
+    await expect(help).toHaveCount(0);
+  };
+  // Courrier, depuis le champ de recherche, où « ? » serait du texte.
+  await expect(page.getByRole("listbox", { name: "Messages" })).toBeVisible();
+  await page.keyboard.press("/");
+  await expect(page.locator(".list-search input")).toBeFocused();
+  await page.keyboard.press("F1");
+  await expect(help).toContainText("Ouvrir la palette de commandes");
+  await expect(help).toContainText("? ou F1");
+  await closeHelp();
+  // Depuis le corps du message : F1 et Ctrl+K sont rendues à la fenêtre.
+  await page.getByText("Repas de dimanche").click();
+  const body = page.frameLocator("iframe.reading-body").locator("body");
+  await expect(body).toContainText("On se retrouve à 12 h 30 dimanche ?");
+  await body.click();
+  await page.keyboard.press("F1");
+  await expect(help).toBeVisible();
+  await closeHelp();
+  await body.click();
+  await page.keyboard.press("Control+k");
+  await expect(page.getByRole("dialog", { name: "Palette de commandes" })).toBeVisible();
+  await page.keyboard.press("Escape");
+  // Agenda : F1 ; contacts : « ? ».
+  await page.getByRole("button", { name: "Agenda", exact: true }).click();
+  await expect(page.locator(".calendar-view")).toBeVisible();
+  await page.keyboard.press("F1");
+  await expect(help).toBeVisible();
+  await closeHelp();
+  await page.getByRole("button", { name: "Contacts", exact: true }).click();
+  await expect(page.locator(".contacts-list")).toBeVisible();
+  await page.keyboard.press("?");
+  await expect(help).toBeVisible();
+  await closeHelp();
+  // Rédaction : F1 depuis un champ ; l'aide ne montre que les raccourcis de cette fenêtre.
+  await page.getByRole("button", { name: "Courrier", exact: true }).click();
+  const compose = await newMail(context, page);
+  await compose.getByLabel("Objet").click();
+  await compose.keyboard.press("F1");
+  const composeHelp = compose.getByRole("dialog", { name: "Raccourcis clavier" });
+  await expect(composeHelp).toContainText("Enregistrer le brouillon");
+  await expect(composeHelp).toContainText("Ctrl+Entrée");
+  await expect(composeHelp).not.toContainText("Archiver");
+  await compose.keyboard.press("Escape");
+  await expect(composeHelp).toHaveCount(0);
+  await compose.close();
+});
+
+test("IF7 : « Aucun lien dans ce message » s'efface seul", async ({ page }) => {
+  await page.getByText("Repas de dimanche").click();
+  await expect(page.frameLocator("iframe.reading-body").locator("body")).toContainText("On se retrouve à 12 h 30 dimanche ?");
+  const hint = page.locator(".link-hint");
+  await page.keyboard.press("l");
+  await expect(hint).toHaveText("Aucun lien dans ce message");
+  await expect(hint).toHaveText("", { timeout: 10_000 });
+});
+
+test("IF2 : nouveau rendez-vous, le focus va au titre et non au bouton de fermeture", async ({ page }) => {
+  await page.getByRole("button", { name: "Agenda", exact: true }).click();
+  await page.locator(".cal-new").click();
+  const dialog = page.getByRole("dialog", { name: "Nouveau rendez-vous" });
+  await expect(dialog.getByLabel("Titre")).toBeFocused();
+});
+
+// Le navigateur de test se présente par défaut comme un Chrome sous Windows :
+// l'ordre des boutons de Linux se vérifie avec un agent utilisateur de Linux.
+test.describe("sous Linux", () => {
+  test.use({ userAgent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15" });
+
+  test("IF2 : confirmation, bouton sans danger en premier et sous le focus", async ({ page }) => {
+    await page.getByRole("treeitem").filter({ hasText: "Factures" }).click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Supprimer le dossier" }).click();
+    const dialog = page.getByRole("dialog", { name: "Supprimer le dossier" });
+    await expect(dialog.getByRole("button").first()).toHaveText("Annuler");
+    await expect(dialog.getByRole("button", { name: "Annuler" })).toBeFocused();
+  });
+});
+
+test.describe("sous Windows", () => {
+  test.use({ userAgent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36 Edg/130.0.0.0" });
+
+  test("IF2 : confirmation, l'action en premier mais le focus sur le bouton sans danger", async ({ page }) => {
+    await page.getByRole("treeitem").filter({ hasText: "Factures" }).click({ button: "right" });
+    await page.getByRole("menuitem", { name: "Supprimer le dossier" }).click();
+    const dialog = page.getByRole("dialog", { name: "Supprimer le dossier" });
+    await expect(dialog.getByRole("button").first()).toHaveText("Supprimer");
+    await expect(dialog.getByRole("button", { name: "Annuler" })).toBeFocused();
+    // Entrée ne supprime donc rien : elle ferme le dialogue.
+    await page.keyboard.press("Enter");
+    await expect(dialog).toHaveCount(0);
+    await expect(page.getByRole("treeitem").filter({ hasText: "Factures" })).toBeVisible();
+  });
+});
+
+test("IF6 : compte incomplet, le bouton de validation dit ce qui manque", async ({ page }) => {
+  const settings = await wizard(page, "camille@inconnu.example");
+  await settings.getByRole("button", { name: "Modifier à la main" }).click();
+  const add = settings.getByRole("button", { name: "Ajouter le compte" });
+  // Serveurs et mot de passe manquants : nommés par le bouton, inactif mais atteignable.
+  await expect(add).toHaveAttribute("aria-disabled", "true");
+  await expect(add).toHaveAttribute("title", /^À remplir : .*Mot de passe.*Serveur/);
+  // Par leur rôle : le libellé d'un champ obligatoire porte un astérisque, pas son nom accessible.
+  await settings.getByRole("textbox", { name: "Mot de passe", exact: true }).fill("secret-de-test");
+  await settings.getByRole("textbox", { name: "Serveur", exact: true }).first().fill("imap.inconnu.example");
+  await settings.getByRole("textbox", { name: "Serveur", exact: true }).last().fill("smtp.inconnu.example");
+  await expect(add).not.toHaveAttribute("aria-disabled", "true");
+});
+
+test("IF6 : contact sans nom ni adresse, le bouton « Enregistrer » le dit", async ({ page }) => {
+  await page.getByRole("button", { name: "Contacts", exact: true }).click();
+  await page.getByRole("button", { name: "Nouveau contact" }).click();
+  const save = page.getByRole("button", { name: "Enregistrer", exact: true });
+  await expect(save).toHaveAttribute("title", "Indiquez au moins un nom ou une adresse.");
+  await page.getByLabel("Prénom").fill("Camille");
+  await expect(save).not.toHaveAttribute("aria-disabled", "true");
+});
+
+test("IF6b : signature modifiée, quitter la rubrique ou fermer demande quoi en faire", async ({ page }) => {
+  await page.getByRole("button", { name: "Comptes et paramètres" }).click();
+  const settings = page.getByRole("dialog", { name: "Paramètres" });
+  await settings.getByRole("button", { name: "Courrier" }).click();
+  const editor = settings.getByRole("textbox", { name: "Signature mise en forme (messages en HTML)" });
+  await editor.click();
+  await page.keyboard.type("Signature en cours");
+  const ask = page.getByRole("dialog", { name: "Modifications non enregistrées" });
+  // Autre rubrique : question posée, focus sur le bouton sans danger ; « Annuler » reste sur place.
+  await settings.getByRole("button", { name: "Général" }).click();
+  await expect(ask).toContainText("Les signatures ont été modifiées.");
+  await expect(ask.getByRole("button", { name: "Annuler" })).toBeFocused();
+  await ask.getByRole("button", { name: "Annuler" }).click();
+  await expect(editor).toContainText("Signature en cours");
+  // Fermeture des paramètres : même question ; « Enregistrer » enregistre puis ferme.
+  await settings.getByRole("button", { name: "Fermer" }).click();
+  await ask.getByRole("button", { name: "Enregistrer" }).click();
+  await expect(settings).toHaveCount(0);
+  await page.getByRole("button", { name: "Comptes et paramètres" }).click();
+  await settings.getByRole("button", { name: "Courrier" }).click();
+  await expect(editor).toContainText("Signature en cours");
+  // « Abandonner » : la modification suivante est perdue, à la demande.
+  await editor.click();
+  await page.keyboard.type(" à jeter");
+  await settings.getByRole("button", { name: "Général" }).click();
+  await ask.getByRole("button", { name: "Abandonner" }).click();
+  await expect(ask).toHaveCount(0);
+  await settings.getByRole("button", { name: "Courrier" }).click();
+  await expect(editor).toContainText("Signature en cours");
+  await expect(editor).not.toContainText("à jeter");
+  // Sans modification, on change de rubrique sans question.
+  await settings.getByRole("button", { name: "Général" }).click();
+  await expect(ask).toHaveCount(0);
+});
+
+test("IF6b : rappel d'un rendez-vous appliqué dès qu'il est choisi, la fiche reste ouverte", async ({ page }) => {
+  await page.getByRole("button", { name: "Agenda", exact: true }).click();
+  await page.locator(".cal-event").filter({ hasText: "Réunion d'équipe" }).first().click();
+  const sheet = page.getByRole("dialog");
+  const reminder = sheet.getByLabel("Rappel");
+  await reminder.selectOption({ index: 2 });
+  // L'avis est aussi dans la zone lue par les lecteurs d'écran : on vise son titre affiché.
+  await expect(page.locator(".fui-ToastTitle").filter({ hasText: "Rappel enregistré" })).toBeVisible();
+  await expect(sheet.getByRole("button", { name: "Enregistrer le rappel" })).toHaveCount(0);
+  await expect(reminder).toBeVisible();
 });

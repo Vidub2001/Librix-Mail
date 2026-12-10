@@ -2,7 +2,7 @@
 // deux suivants), avec les numéros de semaine. Un clic sur un jour ou sur un
 // numéro de semaine affiche cette semaine dans le planning.
 import { Button } from "@fluentui/react-components";
-import { ChevronLeft16Regular, ChevronRight16Regular } from "@fluentui/react-icons";
+import { Icon } from "../icons";
 import { addDays, monthWeeks } from "../calendar";
 import { locale, t } from "../i18n";
 
@@ -39,8 +39,8 @@ export function MiniMonths({ months, firstDay, weekdays, weekNo, now, shown, bus
               <span className="cal-minimonth-title">{monthYear.format(first)}</span>
               {index === 0 && (
                 <span className="cal-minimonth-nav">
-                  <Button size="small" appearance="subtle" icon={<ChevronLeft16Regular />} aria-label={t("Mois précédent")} title={t("Mois précédent")} onClick={onPrevious} />
-                  <Button size="small" appearance="subtle" icon={<ChevronRight16Regular />} aria-label={t("Mois suivant")} title={t("Mois suivant")} onClick={onNext} />
+                  <Button size="small" appearance="subtle" icon={<Icon name="chevron-left" size={16} />} aria-label={t("Mois précédent")} title={t("Mois précédent")} onClick={onPrevious} />
+                  <Button size="small" appearance="subtle" icon={<Icon name="chevron-right" size={16} />} aria-label={t("Mois suivant")} title={t("Mois suivant")} onClick={onNext} />
                 </span>
               )}
             </div>

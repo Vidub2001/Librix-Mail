@@ -1,6 +1,6 @@
 import { Button } from "@fluentui/react-components";
 import { LibrixSpinner } from "./LibrixSpinner";
-import { ShieldCheckmark20Regular, ShieldError20Regular, ShieldQuestion20Regular } from "@fluentui/react-icons";
+import { Icon, type IconName } from "../icons";
 import { useState } from "react";
 import { dayDate, longDate } from "../format";
 import { t } from "../i18n";
@@ -15,11 +15,11 @@ export function SignatureBar({ signature, onCheck }: { signature: SignatureInfo;
   const [busy, setBusy] = useState(false);
   const kind = tone(signature);
   const why = signature.verdict === "verified" ? "" : whyText(signature.why);
-  const Icon = kind === "good" ? ShieldCheckmark20Regular : kind === "danger" ? ShieldError20Regular : ShieldQuestion20Regular;
+  const icon: IconName = kind === "good" ? "signature-ok" : kind === "danger" ? "signature-bad" : "signature-unknown";
   return (
     <div className={`signature-bar signature-${kind}`} role="status">
       <div className="signature-line">
-        <Icon />
+        <Icon name={icon} />
         <span className="signature-text">
           {verdictText(signature)}
           {why && <> {why}</>}

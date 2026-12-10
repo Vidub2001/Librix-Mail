@@ -134,6 +134,51 @@ En el mismo commit que la corrección:
 
 Desde el lote 8, Semgrep (lote 8b) y Clippy (lote 8c) son bloqueantes sin ninguna tolerancia.
 
+## Accesibilidad
+
+### Qué comprueba `make ui-test`
+
+En los tres temas, en claro y en oscuro, en el correo, el menú contextual, el calendario, los contactos y todas las secciones de los ajustes:
+
+- ningún texto por debajo de un contraste de 4,5:1 (3:1 para un texto grande);
+- ningún comando sin nombre para los lectores de pantalla.
+
+Se añaden el contraste aumentado y los colores impuestos por el sistema, simulados por el navegador de pruebas.
+
+Estos controles no ven los iconos, los textos de ayuda de los campos, las ventanas de redacción y de vista previa, ni lo que un lector de pantalla anuncia realmente. La prueba manual siguiente los completa.
+
+### Prueba con lector de pantalla
+
+Repetirla antes de cada versión, y después de todo lote que toque la interfaz. Una prueba por sistema: Orca en Linux (`Super` + `Alt` + `S` para iniciarlo y detenerlo), NVDA en Windows.
+
+Preparación: una cuenta de correo con algunos mensajes, entre ellos uno no leído, uno con marca y uno con archivo adjunto; un calendario con una cita; un contacto. Pantalla apagada o mirada en otra parte: solo cuenta lo que se dice.
+
+Recorrido, solo con el teclado:
+
+1. Iniciar Librix Mail: se anuncia el nombre de la ventana.
+2. `F6` varias veces: se nombra cada zona (módulos y cuentas, carpetas, mensajes, panel de lectura).
+3. En las carpetas, flechas arriba y abajo: nombre de la carpeta, número de no leídos, estado desplegado o plegado.
+4. En la lista, flechas: remitente, asunto, fecha, «No leído», «Marca», presencia de un archivo adjunto, cuenta del mensaje.
+5. `Intro` en un mensaje: se leen el asunto, el remitente y el cuerpo; un aviso de advertencia se anuncia antes del cuerpo.
+6. Tecla `Menú` o `Mayús` + `F10` en un mensaje: cada comando se lee con su atajo; `Esc` devuelve el foco a la lista.
+7. Responder, escribir una palabra, enviar: los campos «Para», «Asunto» y el cuerpo tienen nombre; se anuncia el envío.
+8. Eliminar un mensaje: el aviso y su botón «Cancelar» se anuncian sin que el foco salga de la lista.
+9. Calendario: día y hora de la casilla elegida; título, horario y calendario de una cita; creación de una cita de principio a fin.
+10. Contactos: nombre y dirección de cada fila; ficha leída campo por campo, etiqueta incluida.
+11. Ajustes: nombre de cada sección, sección abierta señalada; etiqueta y estado de cada ajuste.
+12. Un diálogo de confirmación: título, texto y botones leídos, foco en el botón sin peligro, `Esc` lo cierra.
+
+Anotar para cada defecto: la pantalla, el elemento, lo que se dice y lo que debería decirse. Un elemento mudo, un nombre que no dice la acción («botón» a secas) o un foco perdido es un defecto que corregir antes de la versión.
+
+### Ajustes del sistema
+
+Comprobar en la misma prueba:
+
+- **Texto grande**: el texto de Librix Mail crece, cuerpo del mensaje incluido, sin cortar nada.
+- **Contraste aumentado** (Linux): bordes y filetes más marcados, marco alrededor de la selección.
+- **Colores impuestos** (temas de contraste de Windows): selección, módulo activo y día actual enmarcados; puntos de cuenta, etiquetas y citas siguen en color.
+- **Animaciones reducidas**: sin transiciones.
+
 ## SonarQube
 
 SonarQube Community Build se ejecuta en un contenedor LXC del clúster Proxmox del autor. Sirve de panel de la deuda técnica; no es una salvaguarda.

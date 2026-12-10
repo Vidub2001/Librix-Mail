@@ -62,7 +62,7 @@ Flatpak: `flatpak install --user ./Librix.Mail_x86_64.flatpak`. Snap: then conne
 Flatpak and Snap data are kept apart from the `.deb` installation: to switch, export a backup
 (Settings › Backup) and import it into the new installation.
 
-> **Status:** version 0.6.0, used every day by its author. Feedback and bug reports are welcome.
+> **Status:** version 0.7.0, used every day by its author. Feedback and bug reports are welcome.
 
 ## Features
 
@@ -93,7 +93,17 @@ Flatpak and Snap data are kept apart from the `.deb` installation: to switch, ex
 - Writing: HTML or plain text (default format configurable), up to five signatures per account (formatted and plain text), message templates,
   **undo send** and **send later**, reply and forward, drag-and-drop attachments, automatic draft saving, recipient suggestions,
   **forgotten-attachment warning**.
-- Keyboard shortcuts (reply, forward, read, flag, archive, next message…), listed with the “?” key.
+- Keyboard shortcuts (reply, forward, read, flag, archive, next message…), listed with the “?” key
+  or F1; F1 also opens the help in the calendar, the contacts and the message window.
+- **Command palette** (Ctrl+K): type a few letters, pick a command, and it runs on the current
+  message; each command shows its shortcut, and a command that cannot apply right now stays listed
+  with the reason.
+- **Everything from the keyboard**: F6 moves from one pane of the window to the next, L from one
+  link to the next in the open message (its real address is shown before it opens), and every item
+  has its context menu: messages, folders, contacts, appointments, attachments.
+- **Accessibility**: text contrast measured in the three themes, light and dark; the system's
+  increased-contrast and high-contrast modes honoured; the system's text size followed; nothing
+  conveyed by colour alone.
 - **Labels**: Thunderbird's five (Important, Work, Personal, To do, Later) and your own (name,
   colour), stored as IMAP keywords on the server, so Thunderbird sees them too; shown in the list
   and the reading pane, searchable with `label:`, usable in rules, keys 1 to 9.
@@ -127,6 +137,12 @@ Flatpak and Snap data are kept apart from the `.deb` installation: to switch, ex
   Settings › General); mail, rules and reminders keep running. New-mail notifications come after
   the rules (none for a message they delete), two rules that send a message back and forth no
   longer bounce it, and reminders missed while the app was closed are summarised at startup.
+- **Desktop notifications** (Linux and Windows): one per account, adding up new messages. A click
+  opens the window on what it announces: the message when there is only one, the account's inbox
+  when there are several, the calendar on the day of the appointment for a reminder or an
+  invitation. The notification goes away by itself once its messages are read, deleted or moved,
+  in Librix Mail or elsewhere. “Do not disturb” is the system's own mode: Librix Mail plays no
+  sound itself.
 - Offline: full local cache; actions are queued and replayed when the network is back. Downloading
   message contents can be turned on or off for each account.
 - New versions are announced, at most once a day (can be turned off in Settings › General), or
@@ -147,7 +163,8 @@ Flatpak and Snap data are kept apart from the `.deb` installation: to switch, ex
   synchronised over CardDAV, or kept on this computer.
 
 **Settings**
-- Interface and error-message language (French, English, Spanish), light/dark/system theme, date
+- Interface and error-message language (French, English, Spanish), three themes (Classic, Graphite,
+  Mist), each light, dark or following the system, date
   and time formats, reading pane layout (right, bottom, hidden).
 - Encrypted **backup** of the whole configuration (accounts, passwords, settings, rules, local
   calendars and contacts) to move Librix Mail to another machine.
@@ -281,6 +298,7 @@ src/                     React + Fluent UI interface
   components/            panes, lists, compose, calendar, contacts, settings
 docs/COMPILATION*.md     Linux and Windows build guide (French, English, Spanish)
 docs/AUDIT*.md           checks (make audit); MODELE-MENACE*.md: threat model
+docs/CHARTE*.md          interface guidelines (themes, colors, layout)
 fuzz/, tests/            fuzzing, regression corpus, interface tests
 ```
 
@@ -324,6 +342,9 @@ Next:
   tokens expire after 7 days and a one-click reconnect banner appears.
 - Reminders, rules, follow-ups and the out-of-office reply sent by Librix Mail only run while
   Librix Mail is running (window open or icon in the notification area).
+- A click on a notification is only followed while Librix Mail is running. A notification whose
+  message was read elsewhere is only removed at the next sync. On Linux, depending on the desktop,
+  the system may flag the window instead of bringing it to the front.
 - On GNOME without the AppIndicator extension (enabled by default on Ubuntu), the notification-area
   icon does not show, yet closing the window still hides it: launch Librix Mail again to bring it
   back, or turn the setting off in Settings › General.

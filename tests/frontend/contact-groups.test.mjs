@@ -38,4 +38,10 @@ test("GR : membres proposés, ni groupes ni déjà membres", () => {
   assert.ok(!looksLikeAddress("Paul"));
   assert.ok(!looksLikeAddress("a@b"));
   assert.ok(!looksLikeAddress("a b@c.fr"));
+  assert.ok(looksLikeAddress("  marie@x.fr  "), "espaces autour ignorés");
+  for (const bad of ["marie@x.fr,paul@y.fr", "<marie@x.fr>", 'ma"rie@x.fr', "a@b@c.fr", "marie@x.fr;"]) assert.ok(!looksLikeAddress(bad), bad);
+  // Saisie démesurée : traitée en temps linéaire, sans retour arrière.
+  const started = Date.now();
+  assert.ok(!looksLikeAddress(`a@${"b.".repeat(200_000)}`));
+  assert.ok(Date.now() - started < 500, "moins d'une demi-seconde");
 });

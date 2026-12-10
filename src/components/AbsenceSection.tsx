@@ -20,13 +20,14 @@ import {
   Switch,
   Textarea,
 } from "@fluentui/react-components";
-import { Save20Regular } from "@fluentui/react-icons";
+import { Icon } from "../icons";
 import { useEffect, useState } from "react";
 import { api } from "../api";
 import { DEFAULT_ABSENCE, noteAbsence } from "../absence";
 import { LibrixSpinner } from "./LibrixSpinner";
 import { locale, t } from "../i18n";
 import type { Absence, AbsenceMode, AbsenceState, Account } from "../types";
+import { ActionButtons } from "./ActionButtons";
 
 /** Ce que dit l'enregistrement : absence arrêtée, ou qui répond, et comment. */
 function savedNotice(s: AbsenceState, enabled: boolean): string {
@@ -191,7 +192,7 @@ export function AbsenceSection({ accounts }: { accounts: Account[] }) {
               </MessageBar>
             )}
             <div className="absence-actions">
-              <Button appearance="primary" icon={saving ? <LibrixSpinner size={16} aria-label={t("Enregistrement…")} /> : <Save20Regular />} disabled={saving} onClick={() => void save("ask")}>
+              <Button appearance="primary" icon={saving ? <LibrixSpinner size={16} aria-label={t("Enregistrement…")} /> : <Icon name="save" />} disabled={saving} onClick={() => void save("ask")}>
                 {state.responder === "app" ? t("Enregistrer") : t("Enregistrer sur le serveur")}
               </Button>
             </div>
@@ -231,26 +232,28 @@ export function AbsenceSection({ accounts }: { accounts: Account[] }) {
                 </p>
               </DialogContent>
               <DialogActions>
-                <Button
-                  appearance="primary"
-                  onClick={() => {
-                    setConflict(null);
-                    void save("take-over");
-                  }}
-                >
-                  {t("Prendre sa place")}
-                </Button>
-                <Button
-                  onClick={() => {
-                    setConflict(null);
-                    void save("store-only");
-                  }}
-                >
-                  {t("Déposer seulement")}
-                </Button>
-                <Button appearance="subtle" onClick={() => setConflict(null)}>
-                  {t("Annuler")}
-                </Button>
+                <ActionButtons>
+                  <Button
+                    appearance="primary"
+                    onClick={() => {
+                      setConflict(null);
+                      void save("take-over");
+                    }}
+                  >
+                    {t("Prendre sa place")}
+                  </Button>
+                  <Button
+                    onClick={() => {
+                      setConflict(null);
+                      void save("store-only");
+                    }}
+                  >
+                    {t("Déposer seulement")}
+                  </Button>
+                  <Button appearance="subtle" onClick={() => setConflict(null)}>
+                    {t("Annuler")}
+                  </Button>
+                </ActionButtons>
               </DialogActions>
             </DialogBody>
           </DialogSurface>

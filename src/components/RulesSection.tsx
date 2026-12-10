@@ -1,15 +1,7 @@
 // Paramètres › Règles : liste ordonnée des règles, éditeur, application à un dossier.
 import { Button, Checkbox, Field, Input, MessageBar, MessageBarBody, Select, Switch } from "@fluentui/react-components";
 import { LibrixSpinner } from "./LibrixSpinner";
-import {
-  Add20Regular,
-  ArrowDown20Regular,
-  ArrowUp20Regular,
-  Delete20Regular,
-  Dismiss20Regular,
-  Edit20Regular,
-  Play20Regular,
-} from "@fluentui/react-icons";
+import { Icon } from "../icons";
 import { useEffect, useMemo, useState } from "react";
 import { api } from "../api";
 import { t } from "../i18n";
@@ -33,6 +25,8 @@ import {
 import type { Account, Folder } from "../types";
 import { loadLabels } from "../settings";
 import type { LabelView } from "../labels";
+import { incomplete } from "../required";
+import { ActionButtons } from "./ActionButtons";
 
 interface Props {
   accounts: Account[];
@@ -162,7 +156,7 @@ export function RulesSection({ accounts, notify, initialRule = null }: Props) {
           )}
         </p>
         <div className="rules-toolbar">
-          <Button appearance="primary" icon={<Add20Regular />} onClick={() => setEditing(newRule())}>
+          <Button appearance="primary" icon={<Icon name="add" />} onClick={() => setEditing(newRule())}>
             {t("Nouvelle règle")}
           </Button>
         </div>
@@ -187,21 +181,21 @@ export function RulesSection({ accounts, notify, initialRule = null }: Props) {
                   <span className="muted rule-summary">{summary(r)}</span>
                 </button>
                 <span className="rule-buttons">
-                  <Button appearance="subtle" size="small" icon={<ArrowUp20Regular />} disabled={i === 0} onClick={() => moveRule(i, -1)} aria-label={t("Monter")} title={t("Monter")} />
+                  <Button appearance="subtle" size="small" icon={<Icon name="move-up" />} disabled={i === 0} onClick={() => moveRule(i, -1)} aria-label={t("Monter")} title={t("Monter")} />
                   <Button
                     appearance="subtle"
                     size="small"
-                    icon={<ArrowDown20Regular />}
+                    icon={<Icon name="move-down" />}
                     disabled={i === rules.length - 1}
                     onClick={() => moveRule(i, 1)}
                     aria-label={t("Descendre")}
                     title={t("Descendre")}
                   />
-                  <Button appearance="subtle" size="small" icon={<Edit20Regular />} onClick={() => setEditing(r)} aria-label={t("Modifier")} title={t("Modifier")} />
+                  <Button appearance="subtle" size="small" icon={<Icon name="edit" />} onClick={() => setEditing(r)} aria-label={t("Modifier")} title={t("Modifier")} />
                   <Button
                     appearance="subtle"
                     size="small"
-                    icon={<Delete20Regular />}
+                    icon={<Icon name="delete" />}
                     onClick={() => saveRules(rules.filter((x) => x.id !== r.id))}
                     aria-label={t("Supprimer")}
                     title={t("Supprimer")}
@@ -217,7 +211,7 @@ export function RulesSection({ accounts, notify, initialRule = null }: Props) {
           <p className="muted settings-hint">{t("Passe tous les messages d'un dossier par les règles actives.")}</p>
           <div className="rules-run">
             <FolderSelect folders={folders} accountName={accountName} value={target} onChange={setTarget} />
-            <Button icon={running ? <LibrixSpinner size={20} /> : <Play20Regular />} disabled={running || !target || rules.length === 0} onClick={runNow}>
+            <Button icon={running ? <LibrixSpinner size={20} /> : <Icon name="run" />} disabled={running || !target || rules.length === 0} onClick={runNow}>
               {t("Appliquer")}
             </Button>
           </div>
@@ -288,6 +282,12 @@ function RuleEditor({
     set({ conditions: r.conditions.map((c, j) => (j === i ? { ...c, ...patch } : c)) });
   const setAction = (i: number, patch: Partial<RuleAction>) => set({ actions: r.actions.map((a, j) => (j === i ? { ...a, ...patch } : a)) });
 
+  /** Ce qui manque pour enregistrer la règle ; le bouton le dit tant qu'il est inactif (lot IF6). */
+  const lacking = !r.conditions.some((c) => c.field === "attachment" || c.value.trim() !== "")
+    ? t("Indiquez au moins une condition (avec une valeur).")
+    : !r.actions.some(actionReady)
+      ? t("Choisissez au moins une action (et le dossier de destination).")
+      : undefined;
   const save = () => {
     const conditions = r.conditions.filter((c) => c.field === "attachment" || c.value.trim() !== "");
     const actions = r.actions.filter(actionReady);
@@ -380,7 +380,7 @@ function RuleEditor({
               )}
               <Button
                 appearance="subtle"
-                icon={<Dismiss20Regular />}
+                icon={<Icon name="close" />}
                 disabled={r.conditions.length === 1}
                 onClick={() => set({ conditions: r.conditions.filter((_, j) => j !== i) })}
                 aria-label={t("Retirer la condition")}
@@ -390,7 +390,7 @@ function RuleEditor({
           ))}
           <Button
             appearance="subtle"
-            icon={<Add20Regular />}
+            icon={<Icon name="add" />}
             className="rule-add"
             onClick={() => set({ conditions: [...r.conditions, { field: "subject", op: "contains", value: "" }] })}
           >
@@ -443,7 +443,7 @@ function RuleEditor({
               )}
               <Button
                 appearance="subtle"
-                icon={<Dismiss20Regular />}
+                icon={<Icon name="close" />}
                 disabled={r.actions.length === 1}
                 onClick={() => set({ actions: r.actions.filter((_, j) => j !== i) })}
                 aria-label={t("Retirer l'action")}
@@ -453,7 +453,7 @@ function RuleEditor({
           ))}
           <Button
             appearance="subtle"
-            icon={<Add20Regular />}
+            icon={<Icon name="add" />}
             className="rule-add"
             onClick={() => set({ actions: [...r.actions, { type: "markRead" }] })}
           >
@@ -478,10 +478,12 @@ function RuleEditor({
           </MessageBar>
         )}
         <div className="rule-editor-actions">
-          <Button onClick={onCancel}>{t("Annuler")}</Button>
-          <Button appearance="primary" onClick={save}>
-            {t("Enregistrer")}
-          </Button>
+          <ActionButtons>
+            <Button appearance="primary" onClick={save} {...incomplete(lacking)}>
+              {t("Enregistrer")}
+            </Button>
+            <Button onClick={onCancel}>{t("Annuler")}</Button>
+          </ActionButtons>
         </div>
       </div>
     </div>

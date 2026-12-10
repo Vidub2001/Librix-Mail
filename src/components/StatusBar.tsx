@@ -1,4 +1,4 @@
-import { AirplaneTakeOff16Regular, ArrowSync16Regular, CheckmarkCircle16Regular, CloudCheckmark16Regular, CloudOff16Regular } from "@fluentui/react-icons";
+import { Icon } from "../icons";
 import { useActiveAbsences } from "../absence";
 import { useEffect, useState } from "react";
 import { formatTime } from "../general";
@@ -52,27 +52,27 @@ export function StatusBar(p: Props) {
         !p.offline &&
         lastSync !== null && (
           <span className="status-item" title={t("Les messages sont relevés en arrière-plan")}>
-            <CheckmarkCircle16Regular /> {t("À jour à {time}", { time: formatTime(lastSync) })}
+            <Icon name="done" size={16} /> {t("À jour à {time}", { time: formatTime(lastSync) })}
           </span>
         )
       )}
       {!p.offline && p.offlinePending !== null && p.accountCount > 0 && (
-        <span className="status-item" title={t("Contenu des messages disponible sans connexion (hors corbeille et indésirables)")}>
+        <span className="status-item" title={t("Contenu des messages disponible sans connexion (hors éléments supprimés et indésirables)")}>
           {p.offlinePending > 0 ? (
             <>
               <LibrixSpinner size={14} label={t("Hors connexion : {n} à télécharger", { n: p.offlinePending })} />
             </>
           ) : (
             <>
-              <CloudCheckmark16Regular /> {t("Disponible hors connexion")}
+              <Icon name="offline-ready" size={16} /> {t("Disponible hors connexion")}
             </>
           )}
         </span>
       )}
-      {p.offline && <CloudOff16Regular />}
+      {p.offline && <Icon name="offline" size={16} />}
       {p.pendingActions > 0 && (
         <span className="status-item pending" title={t("Lu, indicateurs, déplacements faits hors connexion : envoyés au serveur au retour du réseau")}>
-          <ArrowSync16Regular />{" "}
+          <Icon name="sync" size={16} />{" "}
           {p.pendingActions > 1
             ? t("{n} actions en attente", { n: p.pendingActions })
             : t("{n} action en attente", { n: p.pendingActions })}
@@ -85,7 +85,7 @@ export function StatusBar(p: Props) {
             accounts: absent.map((id) => p.accountName?.(id) ?? id).join(", "),
           })}
         >
-          <AirplaneTakeOff16Regular /> {t("Absence active")}
+          <Icon name="offline-mode" size={16} /> {t("Absence active")}
         </span>
       )}
       <span className="status-spacer" />

@@ -501,6 +501,7 @@ pub fn run() {
             commands::list_accounts,
             commands::show_reminder,
             commands::notify_new_mail,
+            commands::dismiss_new_mail,
             commands::set_keep_in_tray,
             commands::set_language,
             commands::auth_pending,

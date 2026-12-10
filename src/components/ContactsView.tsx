@@ -1,7 +1,10 @@
 // Contacts : liste à gauche (recherche, regroupée par initiale), fiche à droite.
+import { groupAddresses } from "../contact-groups";
+import { moveFocus } from "../roving";
+import { ContextMenu, isMenuKey, type ContextMenuItem } from "./ContextMenu";
 import { Avatar, Button, Field, Input, SearchBox, Select, Textarea } from "@fluentui/react-components";
 import { LibrixSpinner } from "./LibrixSpinner";
-import { Add20Regular, Delete20Regular, Mail20Regular, People20Regular, PeopleAdd20Regular, PersonAdd20Regular, Save20Regular } from "@fluentui/react-icons";
+import { Icon } from "../icons";
 import { useEffect, useMemo, useState } from "react";
 import { api } from "../api";
 import { locale, t } from "../i18n";
@@ -9,7 +12,13 @@ import type { Account, Contact, PimCollection } from "../types";
 import { contactName, useGeneral } from "../general";
 import { ConfirmDialog } from "./Dialogs";
 import { PimTransfer } from "./PimTransfer";
+import { incomplete } from "../required";
 import { ContactGroupForm } from "./ContactGroupForm";
+
+/** Fiche sans nom ni adresse : rien à enregistrer. */
+function contactEmpty(c: Contact): boolean {
+  return ![c.givenName, c.familyName, c.name, ...c.emails].some((v) => (v ?? "").trim() !== "");
+}
 
 interface Props {
   accounts: Account[];
@@ -64,6 +73,7 @@ export function ContactsView({ accounts, onWrite, notify, version }: Props) {
   const [book, setBook] = useState("local:contacts");
   const [busy, setBusy] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [menu, setMenu] = useState<{ c: Contact; x: number; y: number } | null>(null);
   /**
    * Prénom et nom montrés à l'ouverture de la fiche : tant qu'ils ne changent
    * pas, le nom affiché d'origine est gardé (« Dupont, Jean (ACME) »,
@@ -254,14 +264,40 @@ export function ContactsView({ accounts, onWrite, notify, version }: Props) {
       : sameNames
         ? display(draft)
         : liveLabel(draft);
+  // Menu contextuel d'une ligne (lot IF3) : les commandes de la fiche, sans commande nouvelle.
+  const menuItems = (c: Contact): ContextMenuItem[] => {
+    const addresses = c.group ? groupAddresses(c, list ?? []).emails : c.emails.filter(Boolean);
+    return [
+      { label: c.group ? t("Ouvrir le groupe") : t("Ouvrir la fiche"), icon: <Icon name={c.group ? "group" : "person"} size={16} />, onClick: () => open(c) },
+      {
+        label: c.group ? t("Écrire au groupe") : t("Écrire un message"),
+        icon: <Icon name="mail" size={16} />,
+        disabled: addresses.length === 0,
+        onClick: () => (c.group ? onWrite(addresses.join("; "), "") : onWrite(addresses[0], display(c))),
+      },
+      {
+        label: t("Supprimer"),
+        icon: <Icon name="delete" size={16} />,
+        danger: true,
+        // La fiche s'ouvre et la confirmation habituelle est demandée.
+        onClick: () => {
+          open(c);
+          setConfirmDelete(true);
+        },
+      },
+    ];
+  };
+
+  // Arrêt de tabulation de la liste : la fiche ouverte si elle est affichée, sinon la première ligne.
+  const tabStop = shown.some((c) => c.id === selected) ? selected : shown[0]?.id;
   return (
     <div className="pim-view contacts-view">
       <section className="pane contacts-list">
         <div className="pim-toolbar">
-          <Button appearance="primary" icon={<PersonAdd20Regular />} onClick={() => create()}>
+          <Button appearance="primary" icon={<Icon name="contact-add" />} onClick={() => create()}>
             {t("Nouveau contact")}
           </Button>
-          <Button icon={<PeopleAdd20Regular />} onClick={() => create(true)}>
+          <Button icon={<Icon name="group-add" />} onClick={() => create(true)}>
             {t("Nouveau groupe")}
           </Button>
           <PimTransfer
@@ -274,14 +310,38 @@ export function ContactsView({ accounts, onWrite, notify, version }: Props) {
         </div>
         <SearchBox className="pim-search" placeholder={t("Rechercher un contact")} value={query} onChange={(_, d) => setQuery(d.value)} />
         <div className="contacts-scroll">
-          {list === null && <LibrixSpinner size={28} className="list-loading" />}
+          {list === null && <LibrixSpinner size={28} className="list-loading" aria-label={t("Chargement")} />}
           {list !== null && shown.length === 0 && <div className="list-empty">{query ? t("Aucun résultat.") : t("Aucun contact.")}</div>}
           {groups.map(([letter, items]) => (
             <div key={letter}>
               <div className="group-label">{letter}</div>
               {items.map((c) => (
-                <button key={c.id} type="button" className={c.id === selected ? "contact-row selected" : "contact-row"} onClick={() => open(c)}>
-                  {c.group ? <Avatar icon={<People20Regular />} aria-label={c.name} size={32} color="brand" /> : <Avatar name={display(c)} size={32} color="colorful" />}
+                <button
+                  key={c.id}
+                  type="button"
+                  className={c.id === selected ? "contact-row selected" : "contact-row"}
+                  // Clavier (lot IF2) : la liste est un seul arrêt de tabulation ; ↑ ↓ Début Fin
+                  // passent d'une ligne à l'autre, Entrée ouvre la fiche.
+                  tabIndex={c.id === tabStop ? 0 : -1}
+                  onKeyDown={(e) => {
+                    if (e.ctrlKey || e.altKey || e.metaKey) return;
+                    // Touche Menu ou Maj+F10 : menu contextuel de la ligne (lot IF3).
+                    if (isMenuKey(e)) {
+                      e.preventDefault();
+                      const box = e.currentTarget.getBoundingClientRect();
+                      setMenu({ c, x: box.left + 24, y: box.bottom });
+                      return;
+                    }
+                    const list = e.currentTarget.closest<HTMLElement>(".contacts-scroll");
+                    if (list && moveFocus(list, ".contact-row", e.key)) e.preventDefault();
+                  }}
+                  onContextMenu={(e) => {
+                    e.preventDefault();
+                    setMenu({ c, x: e.clientX, y: e.clientY });
+                  }}
+                  onClick={() => open(c)}
+                >
+                  {c.group ? <Avatar icon={<Icon name="group" />} aria-label={c.name} size={32} color="brand" /> : <Avatar name={display(c)} size={32} color="colorful" />}
                   <span className="contact-text">
                     <span className="contact-name">
                       {current === "all" && sources.length > 1 && (
@@ -336,7 +396,7 @@ export function ContactsView({ accounts, onWrite, notify, version }: Props) {
         <div className="contact-detail-body">
         {!draft ? (
           <div className="reading-empty">
-            <PersonAdd20Regular />
+            <Icon name="contact-add" />
             <p>{t("Sélectionnez un contact")}</p>
             <p className="muted">{t("ou créez-en un nouveau")}</p>
           </div>
@@ -362,14 +422,19 @@ export function ContactsView({ accounts, onWrite, notify, version }: Props) {
               <h2>{draftLabel || t("Nouveau contact")}</h2>
               <span className="contact-actions">
                 {draft.emails[0] && (
-                  <Button icon={<Mail20Regular />} onClick={() => onWrite(draft.emails[0], draft.name)}>
+                  <Button icon={<Icon name="mail" />} onClick={() => onWrite(draft.emails[0], draft.name)}>
                     {t("Écrire")}
                   </Button>
                 )}
-                <Button appearance="primary" icon={busy ? <LibrixSpinner size={20} /> : <Save20Regular />} disabled={busy} onClick={save}>
+                <Button
+                  appearance="primary"
+                  icon={busy ? <LibrixSpinner size={20} /> : <Icon name="save" />}
+                  {...incomplete(contactEmpty(draft) ? t("Indiquez au moins un nom ou une adresse.") : undefined, busy)}
+                  onClick={save}
+                >
                   {t("Enregistrer")}
                 </Button>
-                <Button icon={<Delete20Regular />} disabled={busy} onClick={() => (draft.id ? setConfirmDelete(true) : remove())}>
+                <Button icon={<Icon name="delete" />} disabled={busy} onClick={() => (draft.id ? setConfirmDelete(true) : remove())}>
                   {draft.id ? t("Supprimer") : t("Annuler")}
                 </Button>
               </span>
@@ -408,7 +473,7 @@ export function ContactsView({ accounts, onWrite, notify, version }: Props) {
                   {draft[field].map((v, i) => (
                     <Input key={i} value={v} type={field === "emails" ? "email" : "tel"} onChange={(_, d) => setList_(field, i, d.value)} />
                   ))}
-                  <Button size="small" appearance="transparent" icon={<Add20Regular />} onClick={() => setDraft({ ...draft, [field]: [...draft[field], ""] })}>
+                  <Button size="small" appearance="transparent" icon={<Icon name="add" />} onClick={() => setDraft({ ...draft, [field]: [...draft[field], ""] })}>
                     {field === "emails" ? t("Ajouter une adresse") : t("Ajouter un numéro")}
                   </Button>
                 </div>
@@ -421,6 +486,7 @@ export function ContactsView({ accounts, onWrite, notify, version }: Props) {
         )}
         </div>
       </section>
+      {menu && <ContextMenu x={menu.x} y={menu.y} items={menuItems(menu.c)} onClose={() => setMenu(null)} />}
       {confirmDelete && draft && (
         <ConfirmDialog
           title={draft.group ? t("Supprimer le groupe") : t("Supprimer le contact")}

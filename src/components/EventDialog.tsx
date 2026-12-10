@@ -19,20 +19,7 @@ import {
   Textarea,
 } from "@fluentui/react-components";
 import { LibrixSpinner } from "./LibrixSpinner";
-import {
-  Alert20Regular,
-  ArrowRepeatAll20Regular,
-  CalendarLtr20Regular,
-  Clock20Regular,
-  Delete20Regular,
-  Dismiss20Regular,
-  Location20Regular,
-  People20Regular,
-  Person20Regular,
-  Save20Regular,
-  TextDescription20Regular,
-  Video20Regular,
-} from "@fluentui/react-icons";
+import { Icon } from "../icons";
 import { useRef, useState } from "react";
 import { api } from "../api";
 import { ConfirmDialog } from "./Dialogs";
@@ -55,6 +42,7 @@ import {
   type Freq,
   type Recurrence,
 } from "../recurrence";
+import { ActionButtons } from "./ActionButtons";
 
 /** Rendez-vous à créer (`occurrence` nulle) ou à modifier. */
 export interface EventDraft {
@@ -275,7 +263,7 @@ export function EventDelete({
       {series || parent ? (
         <Menu positioning="above-start">
           <MenuTrigger disableButtonEnhancement>
-            <MenuButton appearance="subtle" className="event-delete" icon={<Delete20Regular />} disabled={busy}>
+            <MenuButton appearance="subtle" className="event-delete" icon={<Icon name="delete" />} disabled={busy}>
               {t("Supprimer")}
             </MenuButton>
           </MenuTrigger>
@@ -287,7 +275,7 @@ export function EventDelete({
           </MenuPopover>
         </Menu>
       ) : (
-        <Button appearance="subtle" className="event-delete" icon={<Delete20Regular />} disabled={busy} onClick={() => setConfirming("all")}>
+        <Button appearance="subtle" className="event-delete" icon={<Icon name="delete" />} disabled={busy} onClick={() => setConfirming("all")}>
           {t("Supprimer")}
         </Button>
       )}
@@ -498,7 +486,7 @@ export function EventDialog({ draft, calendars, accounts, onClose, onSaved, onEr
         <DialogBody>
           <DialogTitle
             action={
-              <Button appearance="subtle" aria-label={t("Fermer")} icon={<Dismiss20Regular />} disabled={busy} onClick={onClose} />
+              <Button appearance="subtle" aria-label={t("Fermer")} icon={<Icon name="close" />} disabled={busy} onClick={onClose} />
             }
           >
             {original ? t("Rendez-vous") : t("Nouveau rendez-vous")}
@@ -510,6 +498,7 @@ export function EventDialog({ draft, calendars, accounts, onClose, onSaved, onEr
               appearance="underline"
               value={summary}
               autoFocus={!original}
+              data-initial-focus={original ? undefined : ""}
               onChange={(_, d) => setSummary(d.value)}
               placeholder={t("Ajouter un titre")}
               aria-label={t("Titre")}
@@ -517,20 +506,20 @@ export function EventDialog({ draft, calendars, accounts, onClose, onSaved, onEr
 
             {original?.organizer && (
               <div className="event-row">
-                <Person20Regular className="event-icon" aria-hidden />
+                <Icon name="person" className="event-icon" />
                 <span className="muted">{t("Organisé par {name}", { name: original.organizer })}</span>
               </div>
             )}
             {!!(parent ?? original)?.attendees?.length && (
               // Organisateur, invités et leur réponse en tête, comme dans Thunderbird (lot H1b).
               <div className="event-row top">
-                <People20Regular className="event-icon" aria-hidden />
+                <Icon name="group" className="event-icon" />
                 <GuestList attendees={(parent ?? original)?.attendees ?? []} />
               </div>
             )}
 
             <div className="event-row">
-              <CalendarLtr20Regular className="event-icon" aria-hidden />
+              <Icon name="calendar" className="event-icon" />
               <Select value={calendar} onChange={(_, d) => setCalendar(d.value)} aria-label={t("Agenda")} disabled={single}>
                 {calendars.map((c) => (
                   <option key={c.url} value={c.url}>
@@ -541,7 +530,7 @@ export function EventDialog({ draft, calendars, accounts, onClose, onSaved, onEr
             </div>
 
             <div className="event-row top">
-              <Clock20Regular className="event-icon" aria-hidden />
+              <Icon name="later" className="event-icon" />
               <div className="event-times">
                 <span className="event-time-label">{t("Début")}</span>
                 <Input type="date" value={startDate} onChange={(_, d) => changeStart(d.value, startTime)} aria-label={t("Date de début")} />
@@ -572,7 +561,7 @@ export function EventDialog({ draft, calendars, accounts, onClose, onSaved, onEr
             </div>
 
             <div className="event-row">
-              <ArrowRepeatAll20Regular className="event-icon" aria-hidden />
+              <Icon name="recurrence" className="event-icon" />
               <div className="event-pair">
                 <Select
                   disabled={single}
@@ -598,7 +587,7 @@ export function EventDialog({ draft, calendars, accounts, onClose, onSaved, onEr
                   <option value="custom">{t("Personnalisée…")}</option>
                 </Select>
                 <span className="event-pair-item">
-                  <Alert20Regular className="event-icon" aria-hidden />
+                  <Icon name="reminder" className="event-icon" />
                   <Select value={String(reminder)} onChange={(_, d) => setReminder(Number(d.value))} aria-label={t("Rappel")}>
                     {!REMINDER_CHOICES.some((c) => c.value === reminder) && (
                       <option value={String(reminder)}>{reminderLabel(reminder)}</option>
@@ -619,14 +608,14 @@ export function EventDialog({ draft, calendars, accounts, onClose, onSaved, onEr
             {single && <p className="muted event-note">{t("Les modifications ne portent que sur cette occurrence.")}</p>}
 
             <div className="event-row">
-              <Location20Regular className="event-icon" aria-hidden />
+              <Icon name="location" className="event-icon" />
               <Input value={location} onChange={(_, d) => setLocation(d.value)} placeholder={t("Ajouter un lieu")} aria-label={t("Lieu")} />
             </div>
 
             {meeting && (
               // Lien de visioconférence (Google Meet, Teams, Zoom…) trouvé dans le lieu ou la description (lot H1b).
               <div className="event-row">
-                <Video20Regular className="event-icon" aria-hidden />
+                <Icon name="video" className="event-icon" />
                 <span>
                   <Button appearance="primary" disabled={busy} onClick={() => void api.openUrl(meeting.url)}>
                     {t("Participer avec {service}", { service: meeting.service })}
@@ -636,7 +625,7 @@ export function EventDialog({ draft, calendars, accounts, onClose, onSaved, onEr
             )}
 
             <div className="event-row top">
-              <TextDescription20Regular className="event-icon" aria-hidden />
+              <Icon name="description" className="event-icon" />
               <Textarea
                 value={description}
                 rows={4}
@@ -657,18 +646,20 @@ export function EventDialog({ draft, calendars, accounts, onClose, onSaved, onEr
               </Button>
             )}
             <span className="event-actions-spacer" />
-            <Button disabled={busy} onClick={onClose}>
-              {t("Annuler")}
-            </Button>
-            <Button
-              appearance="primary"
-              disabled={busy}
-              onClick={save}
-              icon={busy ? <LibrixSpinner size={20} /> : <Save20Regular />}
-              title={t("Enregistrer (Ctrl+Entrée)")}
-            >
-              {t("Enregistrer")}
-            </Button>
+            <ActionButtons>
+              <Button
+                appearance="primary"
+                disabled={busy}
+                onClick={save}
+                icon={busy ? <LibrixSpinner size={20} /> : <Icon name="save" />}
+                title={t("Enregistrer (Ctrl+Entrée)")}
+              >
+                {t("Enregistrer")}
+              </Button>
+              <Button disabled={busy} onClick={onClose}>
+                {t("Annuler")}
+              </Button>
+            </ActionButtons>
           </DialogActions>
         </DialogBody>
         {source && original && <SourceDialog id={original.id} onClose={() => setSource(false)} />}

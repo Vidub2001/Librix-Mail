@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 
 export interface ContextMenuItem {
   label: string;
@@ -6,11 +6,41 @@ export interface ContextMenuItem {
   danger?: boolean;
   disabled?: boolean;
   onClick?: () => void;
+  /** Raccourci clavier de la commande, rappelé à droite (« R », « Suppr »). */
+  keys?: string;
+  /** Le même raccourci pour `aria-keyshortcuts` (« R », « Delete »). */
+  ariaKeys?: string;
   /**
    * Sous-menu ouvert à droite au survol de l'entrée (lot Q : « Déplacer
    * vers… ») ; reçoit de quoi fermer tout le menu une fois le choix fait.
    */
   panel?: (close: () => void) => ReactNode;
+}
+
+/** Vrai pour la touche Menu ou Maj+F10 : ouverture du menu contextuel au clavier. */
+export function isMenuKey(e: { key: string; shiftKey: boolean }): boolean {
+  return e.key === "ContextMenu" || (e.key === "F10" && e.shiftKey);
+}
+
+/**
+ * De quoi ouvrir le menu contextuel d'un élément (lot IF3) : au clic droit,
+ * sous le curseur ; à la touche Menu ou Maj+F10, sous l'élément.
+ */
+export function menuTriggers(open: (x: number, y: number) => void) {
+  return {
+    onContextMenu: (e: ReactMouseEvent<HTMLElement>) => {
+      e.preventDefault();
+      e.stopPropagation();
+      open(e.clientX, e.clientY);
+    },
+    onKeyDown: (e: ReactKeyboardEvent<HTMLElement>) => {
+      if (!isMenuKey(e)) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const box = e.currentTarget.getBoundingClientRect();
+      open(box.left + 24, box.bottom);
+    },
+  };
 }
 
 interface Props {
@@ -78,6 +108,81 @@ export function ContextMenu({ x, y, items, onClose }: Props) {
 
   const openItem = items.find((item) => item.label === open && item.panel && !item.disabled);
 
+  // Clavier (lot IF2) : le focus entre dans le menu à l'ouverture et revient
+  // d'où il venait à la fermeture.
+  // L'origine est notée une seule fois, hors du menu : en mode strict de
+  // développement l'effet tourne deux fois, et la seconde fois le focus est
+  // déjà sur une commande du menu.
+  const origin = useRef<HTMLElement | null>(null);
+  useEffect(() => {
+    const active = document.activeElement;
+    if (origin.current === null && active instanceof HTMLElement && !ref.current?.contains(active)) origin.current = active;
+    enabledItems()[0]?.focus();
+    return () => {
+      // Seulement si rien d'autre n'a pris le focus entre-temps (champ de renommage, dialogue).
+      // Le menu peut être encore à l'écran (mode strict) : on ne rend le focus qu'une fois qu'il en est sorti.
+      const now = document.activeElement;
+      const menuGone = !ref.current?.isConnected;
+      if (menuGone && origin.current?.isConnected && (now === null || now === document.body)) origin.current.focus();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  /** Entrées atteignables, dans l'ordre du menu. */
+  function enabledItems(): HTMLButtonElement[] {
+    return [...(ref.current?.querySelectorAll<HTMLButtonElement>(":scope > .context-item:not(:disabled)") ?? [])];
+  }
+
+  /** Flèches, Début, Fin dans le menu ; → ouvre un sous-menu, ← le referme ; Tab ferme le menu. */
+  const onKeyDown = (e: ReactKeyboardEvent<HTMLDivElement>) => {
+    const target = e.target as HTMLElement;
+    const inPanel = panelRef.current?.contains(target) ?? false;
+    if (e.key === "Tab") {
+      e.preventDefault();
+      onClose();
+      return;
+    }
+    if (inPanel) {
+      // Le sous-menu garde ses propres touches ; ← revient à son entrée, hors d'un champ de saisie.
+      if (e.key === "ArrowLeft" && !target.closest("input, textarea, select")) {
+        e.preventDefault();
+        const back = open ? itemRefs.current.get(open) : undefined;
+        setOpen(null);
+        back?.focus();
+      }
+      return;
+    }
+    const list = enabledItems();
+    const at = list.indexOf(target as HTMLButtonElement);
+    const go = (i: number) => {
+      e.preventDefault();
+      list[(i + list.length) % list.length]?.focus();
+    };
+    switch (e.key) {
+      case "ArrowDown":
+        return go(at + 1);
+      case "ArrowUp":
+        return go(at < 0 ? list.length - 1 : at - 1);
+      case "Home":
+        return go(0);
+      case "End":
+        return go(list.length - 1);
+      case "ArrowRight": {
+        const item = items.find((x) => itemRefs.current.get(x.label) === target);
+        if (!item?.panel) return;
+        e.preventDefault();
+        setOpen(item.label);
+        // Le sous-menu est dessiné au tour suivant : le focus y entre alors.
+        requestAnimationFrame(() =>
+          panelRef.current
+            ?.querySelector<HTMLElement>("button:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex='-1'])")
+            ?.focus(),
+        );
+        return;
+      }
+    }
+  };
+
   return (
     <div
       ref={ref}
@@ -86,6 +191,7 @@ export function ContextMenu({ x, y, items, onClose }: Props) {
       tabIndex={-1}
       style={pos}
       onContextMenu={(e) => e.preventDefault()}
+      onKeyDown={onKeyDown}
     >
       {items.map((item) => (
         <button
@@ -107,6 +213,7 @@ export function ContextMenu({ x, y, items, onClose }: Props) {
             .filter(Boolean)
             .join(" ")}
           disabled={item.disabled}
+          aria-keyshortcuts={item.ariaKeys}
           onMouseEnter={() => setOpen(item.panel ? item.label : null)}
           onClick={() => {
             if (item.panel) {
@@ -118,7 +225,8 @@ export function ContextMenu({ x, y, items, onClose }: Props) {
           }}
         >
           <span className="context-icon">{item.icon}</span>
-          {item.label}
+          <span className="context-label">{item.label}</span>
+          {item.keys && <span className="context-keys" aria-hidden="true">{item.keys}</span>}
           {item.panel && <span className="context-chevron" aria-hidden="true">›</span>}
         </button>
       ))}

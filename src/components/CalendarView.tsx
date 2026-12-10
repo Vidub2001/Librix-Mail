@@ -2,7 +2,7 @@
 // affichés (cases à cocher) et leur couleur.
 import { formatHour, formatTime, useGeneral } from "../general";
 import { Button, Checkbox, Popover, PopoverSurface, PopoverTrigger } from "@fluentui/react-components";
-import { Add20Regular, ArrowClockwise20Regular, ChevronLeft20Regular, ChevronRight20Regular } from "@fluentui/react-icons";
+import { Icon } from "../icons";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api } from "../api";
 import { addDays, atMinute, busyDays as busyDaysIn, minuteOfDay, occurrences, weekNumber, weekStart, type Occurrence } from "../calendar";
@@ -10,7 +10,8 @@ import type { Account, CalEvent, PimCollection } from "../types";
 import { EventDialog, type EventDraft } from "./EventDialog";
 import { EventSheet } from "./EventSheet";
 import { PimTransfer } from "./PimTransfer";
-import { allDeclined } from "../invites";
+import { allDeclined, isInvited } from "../invites";
+import { ContextMenu, menuTriggers, type ContextMenuItem } from "./ContextMenu";
 import { MiniMonths } from "./MiniMonths";
 import { colorName } from "../colors";
 import { locale, t } from "../i18n";
@@ -42,10 +43,13 @@ const hourHeight = (scale: number) => (scale >= 30 ? 48 : scale === 15 ? 80 : 10
 const DAY_MS = 86_400_000;
 
 const dayName = new Intl.DateTimeFormat(locale(), { weekday: "long" });
+const dayShort = new Intl.DateTimeFormat(locale(), { weekday: "short" });
 const monthName = new Intl.DateTimeFormat(locale(), { month: "long" });
 const monthYear = new Intl.DateTimeFormat(locale(), { month: "long", year: "numeric" });
 /** Période de la vue semaine : « 3 – 9 novembre 2026 », « November 3 – 9, 2026 ». */
 const dayRange = new Intl.DateTimeFormat(locale(), { day: "numeric", month: "long", year: "numeric" });
+const dayRangeShort = new Intl.DateTimeFormat(locale(), { day: "numeric", month: "short", year: "numeric" });
+const dayMonthShort = new Intl.DateTimeFormat(locale(), { day: "numeric", month: "short" });
 const hourFmt = { format: (d: Date | number) => formatTime(d) };
 /** Noms courts des jours (index 0 = dimanche) ; le 1er janvier 2023 est un dimanche. */
 const WEEKDAY_NAMES = (() => {
@@ -111,14 +115,28 @@ export function CalendarView({ accounts, notify, version, syncing, onSync, start
   const [dialog, setDialog] = useState<EventDraft | null>(null);
   /** Fiche passée à l'éditeur (« Modifier ») ; chaque rendez-vous ouvert repart de sa fiche. */
   const [editing, setEditing] = useState(false);
-  useEffect(() => setEditing(false), [dialog]);
+  /** « Modifier » du menu contextuel : la fiche s'ouvre directement sur l'éditeur. */
+  const editNext = useRef(false);
+  useEffect(() => {
+    setEditing(editNext.current);
+    editNext.current = false;
+  }, [dialog]);
+  /** Menu contextuel d'un rendez-vous (lot IF3). */
+  const [eventMenu, setEventMenu] = useState<{ o: Occurrence; x: number; y: number } | null>(null);
   const [now, setNow] = useState(Date.now());
   const scroller = useRef<HTMLDivElement>(null);
   const mode = prefs.mode;
   // Mini-mois de gauche : décalage par rapport au mois en cours.
   const [miniOffset, setMiniOffset] = useState(0);
   // Créneau en cours de sélection à la souris (vue semaine), en minutes depuis minuit.
-  const [drag, setDrag] = useState<{ day: number; anchor: number; from: number; to: number } | null>(null);
+  const [drag, setDrag] = useState<{ day: number; anchor: number; from: number; to: number; keep: boolean } | null>(null);
+  /**
+   * Case choisie d'un clic (lot IF2) : elle reste marquée ; Entrée ou un
+   * double-clic dessus ouvre le nouveau rendez-vous. Glisser sur plusieurs
+   * cases ouvre le rendez-vous sans attendre. `from` et `to` en minutes
+   * depuis minuit ; absents pour une journée entière (vue Mois).
+   */
+  const [picked, setPicked] = useState<{ day: number; from?: number; to?: number } | null>(null);
 
   const updatePrefs = (patch: Partial<CalendarPrefs>) =>
     setPrefs((p) => {
@@ -158,6 +176,11 @@ export function CalendarView({ accounts, notify, version, syncing, onSync, start
 
   const colorFor = (url: string, account: string) => calendarColor(url, account, prefs.colors, defaults, accounts);
   const colorOf = (o: Occurrence) => colorFor(o.event.calendar, o.event.source);
+  /** Infobulle d'un rendez-vous, avec le nom de son agenda : la couleur seule ne le dit pas (lot IF5). */
+  const tipOf = (o: Occurrence, text: string) => {
+    const name = calendars.find((cal) => cal.url === o.event.calendar)?.name;
+    return name ? `${text} · ${name}` : text;
+  };
 
   // Période affichée.
   const [from, to] = useMemo(() => {
@@ -184,6 +207,25 @@ export function CalendarView({ accounts, notify, version, syncing, onSync, start
     return () => window.removeEventListener("keydown", cancel);
   }, [drag]);
 
+  // Créneau choisi : Entrée ouvre le nouveau rendez-vous, Échap l'oublie. Pas
+  // quand la touche s'adresse à un bouton, à un champ, à un dialogue ou à un menu.
+  useEffect(() => {
+    if (!picked || dialog) return;
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.target as HTMLElement).closest("button, a, input, textarea, select, [role='dialog'], [role='menu']")) return;
+      if (e.key === "Escape") setPicked(null);
+      else if (e.key === "Enter" && !e.ctrlKey && !e.altKey && !e.metaKey) {
+        e.preventDefault();
+        createPicked(picked);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  });
+
+  // Un créneau choisi ne vaut que pour la période et la vue affichées.
+  useEffect(() => setPicked(null), [from, to, prefs.mode]);
+
   // Mini-mois : le mois en cours (décalable) et les deux suivants, avec leurs jours occupés.
   const miniFirst = addMonths(firstOfMonth(now), miniOffset);
   const miniMonths = [0, 1, 2].map((i) => addMonths(miniFirst, i));
@@ -206,6 +248,16 @@ export function CalendarView({ accounts, notify, version, syncing, onSync, start
     return general.weekNumbers ? t("{range} · semaine {n}", { range, n: weekNo(from) }) : range;
   })();
 
+  /** Titre abrégé pour une fenêtre étroite (lot IF4) : mois abrégés, sans le numéro de semaine (il est dans les mini-mois). */
+  const shortTitle = (() => {
+    if (mode !== "week") return title;
+    const start = new Date(from);
+    const end = new Date(addDays(from, 6));
+    // Semaine à cheval sur deux années : l'année une seule fois, celle de la fin.
+    if (start.getFullYear() !== end.getFullYear()) return `${dayMonthShort.format(start)} – ${dayRangeShort.format(end)}`;
+    return dayRangeShort.formatRange(start, end);
+  })();
+
   const visibleCalendars = calendars.filter((c) => !hidden.has(c.url));
   const defaultCalendar =
     visibleCalendars.find((c) => c.account !== "local")?.url ?? visibleCalendars[0]?.url ?? calendars[0]?.url ?? "local:calendar";
@@ -215,6 +267,20 @@ export function CalendarView({ accounts, notify, version, syncing, onSync, start
    * occurrence modifiée (`series` rempli) : elle seule se modifie. « Toute la
    * journée » vient de l'événement, pas de sa durée (24 h ou plus, F4).
    */
+  /** Commandes du menu d'un rendez-vous : celles de sa fiche. Une invitation reçue ne se modifie pas. */
+  const eventMenuItems = (o: Occurrence): ContextMenuItem[] => [
+    { label: t("Ouvrir"), icon: <Icon name="calendar" size={16} />, onClick: () => openOccurrence(o) },
+    {
+      label: t("Modifier"),
+      icon: <Icon name="edit" size={16} />,
+      disabled: isInvited(o.series ?? o.event, accounts.map((a) => a.email)),
+      onClick: () => {
+        editNext.current = true;
+        openOccurrence(o);
+      },
+    },
+  ];
+
   const openOccurrence = (o: Occurrence) => {
     setDialog({ occurrence: o, calendar: o.event.calendar, start: o.start, end: o.end, allDay: o.allDay });
   };
@@ -234,6 +300,17 @@ export function CalendarView({ accounts, notify, version, syncing, onSync, start
   const createRange = (dayStart: number, from: number, to: number) => {
     setDialog({ occurrence: null, calendar: defaultCalendar, start: atMinute(dayStart, from), end: atMinute(dayStart, to), allDay: false });
   };
+
+  /** Nouveau rendez-vous sur le créneau choisi, qui cesse d'être marqué. */
+  const createPicked = (slot: { day: number; from?: number; to?: number }) => {
+    setPicked(null);
+    if (slot.from === undefined || slot.to === undefined) createAt(slot.day, null);
+    else createRange(slot.day, slot.from, slot.to);
+  };
+
+  /** Vrai si la minute tombe dans le créneau choisi de ce jour. */
+  const inPicked = (day: number, minute: number) =>
+    picked !== null && picked.day === day && picked.from !== undefined && picked.to !== undefined && minute >= picked.from && minute < picked.to;
 
   /** Case visée dans une colonne de jour, en minutes depuis minuit, selon l'échelle (10, 15, 30 ou 60 min). */
   const slotAt = (e: { clientY: number; currentTarget: HTMLElement }) => {
@@ -259,7 +336,7 @@ export function CalendarView({ accounts, notify, version, syncing, onSync, start
 
   const sidebar = (
     <aside className="cal-sidebar">
-      <Button appearance="primary" icon={<Add20Regular />} className="cal-new" onClick={() => createAt(startOfDay(Date.now()), Math.min(22, new Date().getHours() + 1) * 60)}>
+      <Button appearance="primary" icon={<Icon name="add" />} className="cal-new" onClick={() => createAt(startOfDay(Date.now()), Math.min(22, new Date().getHours() + 1) * 60)}>
         {t("Nouveau rendez-vous")}
       </Button>
       <MiniMonths
@@ -329,7 +406,11 @@ export function CalendarView({ accounts, notify, version, syncing, onSync, start
           <div className="cal-gutter" />
           {days.map((d) => (
             <div key={d} className={sameDay(d, now) ? "cal-dayhead today" : "cal-dayhead"}>
-              <span className="cal-dayname">{dayName.format(d)}</span>
+              {/* Nom entier, ou abrégé quand les colonnes sont étroites (lot IF4). */}
+              <span className="cal-dayname long">{dayName.format(d)}</span>
+              <span className="cal-dayname short" aria-hidden>
+                {dayShort.format(d)}
+              </span>
               <span className="cal-daynum">{new Date(d).getDate()}</span>
             </div>
           ))}
@@ -349,7 +430,8 @@ export function CalendarView({ accounts, notify, version, syncing, onSync, start
                   className="cal-event allday"
                   style={{ gridColumn: `${first + 1} / ${Math.max(first, last) + 2}`, ["--event-color" as string]: colorOf(o) }}
                   onClick={() => openOccurrence(o)}
-                  title={o.event.summary}
+                  {...menuTriggers((x, y) => setEventMenu({ o, x, y }))}
+                  title={tipOf(o, o.event.summary)}
                 >
                   {o.event.summary || t("(sans titre)")}
                 </button>
@@ -374,17 +456,21 @@ export function CalendarView({ accounts, notify, version, syncing, onSync, start
                 <div
                   key={d}
                   className="cal-day"
+                  // Double-clic : nouveau rendez-vous sur le créneau choisi (le premier
+                  // clic a choisi la case, ou gardé le créneau déjà choisi s'il est dedans).
                   onDoubleClick={(e) => {
-                    if (e.target !== e.currentTarget) return;
-                    createAt(d, slotAt(e));
+                    if (e.target !== e.currentTarget && !(e.target as HTMLElement).classList.contains("cal-selection")) return;
+                    const m = slotAt(e);
+                    if (picked && inPicked(d, m)) createPicked(picked);
+                    else createAt(d, m);
                   }}
-                  // Glisser sur plusieurs cases : nouveau rendez-vous sur ce créneau.
-                  // Un simple clic ne crée rien (le double-clic crée une case).
+                  // Clic sur une case : elle est choisie et reste marquée ; Entrée ou un
+                  // double-clic dessus ouvre le rendez-vous.
                   onPointerDown={(e) => {
                     if (e.button !== 0 || e.target !== e.currentTarget) return;
                     e.currentTarget.setPointerCapture(e.pointerId);
                     const m = slotAt(e);
-                    setDrag({ day: d, anchor: m, from: m, to: m + scale });
+                    setDrag({ day: d, anchor: m, from: m, to: m + scale, keep: inPicked(d, m) });
                   }}
                   onPointerMove={(e) => {
                     if (!drag || drag.day !== d) return;
@@ -396,7 +482,14 @@ export function CalendarView({ accounts, notify, version, syncing, onSync, start
                   onPointerUp={() => {
                     if (!drag || drag.day !== d) return;
                     setDrag(null);
-                    if (drag.to - drag.from > scale) createRange(d, drag.from, drag.to);
+                    // Glisser sur plusieurs cases : le rendez-vous s'ouvre dès le relâchement.
+                    if (drag.to - drag.from > scale) {
+                      setPicked(null);
+                      createRange(d, drag.from, drag.to);
+                      return;
+                    }
+                    // Simple clic : la case est choisie, sauf si elle l'est déjà (premier temps d'un double-clic).
+                    if (!drag.keep) setPicked({ day: d, from: drag.from, to: drag.to });
                   }}
                   onPointerCancel={() => setDrag(null)}
                 >
@@ -408,15 +501,26 @@ export function CalendarView({ accounts, notify, version, syncing, onSync, start
                     />
                   ))}
                   {sameDay(d, now) && <div className="cal-now" style={{ top: (minuteOfDay(now, d) / 60) * HOUR_PX }} />}
-                  {drag && drag.day === d && (
-                    <div
-                      className="cal-selection"
-                      style={{ top: (drag.from / 60) * HOUR_PX, height: ((drag.to - drag.from) / 60) * HOUR_PX }}
-                      aria-hidden
-                    >
-                      {hourFmt.format(atMinute(d, drag.from))} – {hourFmt.format(atMinute(d, drag.to))}
-                    </div>
-                  )}
+                  {(() => {
+                    // Créneau en cours de sélection, sinon créneau choisi.
+                    const shown =
+                      drag && drag.day === d
+                        ? drag
+                        : picked && picked.day === d && picked.from !== undefined && picked.to !== undefined
+                          ? { from: picked.from, to: picked.to }
+                          : null;
+                    return (
+                      shown && (
+                        <div
+                          className={drag && drag.day === d ? "cal-selection" : "cal-selection picked"}
+                          style={{ top: (shown.from / 60) * HOUR_PX, height: ((shown.to - shown.from) / 60) * HOUR_PX }}
+                          title={t("Entrée ou double-clic : nouveau rendez-vous sur ce créneau")}
+                        >
+                          {hourFmt.format(atMinute(d, shown.from))} – {hourFmt.format(atMinute(d, shown.to))}
+                        </div>
+                      )
+                    );
+                  })()}
                   {items.map(({ o, col, cols }) => {
                     // Position d'après l'heure affichée, pas la durée depuis minuit :
                     // juste aussi les jours de changement d'heure (F15).
@@ -437,7 +541,8 @@ export function CalendarView({ accounts, notify, version, syncing, onSync, start
                           ["--event-color" as string]: colorOf(o),
                         }}
                         onClick={() => openOccurrence(o)}
-                        title={`${hourFmt.format(o.start)} – ${hourFmt.format(o.end)} ${o.event.summary}`}
+                  {...menuTriggers((x, y) => setEventMenu({ o, x, y }))}
+                        title={tipOf(o, `${hourFmt.format(o.start)} – ${hourFmt.format(o.end)} ${o.event.summary}`)}
                       >
                         <span className="cal-event-title">{o.event.summary || t("(sans titre)")}</span>
                         {height > 34 && (
@@ -486,8 +591,30 @@ export function CalendarView({ accounts, notify, version, syncing, onSync, start
               weekCell,
               <div
                 key={d}
-                className={["cal-cell", outside && "outside", sameDay(d, now) && "today"].filter(Boolean).join(" ")}
-                onDoubleClick={(e) => e.target === e.currentTarget && createAt(d, null)}
+                className={["cal-cell", outside && "outside", sameDay(d, now) && "today", picked?.day === d && picked.from === undefined && "picked"]
+                  .filter(Boolean)
+                  .join(" ")}
+                // Case de la grille du mois : un clic choisit le jour ; Entrée ou un
+                // double-clic y crée un rendez-vous. Elle prend le focus au clic, et
+                // répond alors elle-même au clavier (Espace choisit, Entrée crée).
+                role="gridcell"
+                tabIndex={-1}
+                aria-selected={picked?.day === d && picked.from === undefined}
+                aria-label={dayRange.format(d)}
+                onClick={(e) => e.target === e.currentTarget && setPicked({ day: d })}
+                onDoubleClick={(e) => e.target === e.currentTarget && createPicked({ day: d })}
+                onKeyDown={(e) => {
+                  if (e.target !== e.currentTarget || e.ctrlKey || e.altKey || e.metaKey) return;
+                  if (e.key === " ") {
+                    e.preventDefault();
+                    setPicked({ day: d });
+                  } else if (e.key === "Enter") {
+                    e.preventDefault();
+                    // La touche ne remonte pas à la fenêtre, qui créerait un second rendez-vous.
+                    e.nativeEvent.stopImmediatePropagation();
+                    createPicked({ day: d });
+                  }
+                }}
               >
                 <button type="button" className="cal-cell-num" onClick={() => openWeek(d)} title={t("Voir la semaine")}>
                   {new Date(d).getDate()}
@@ -499,7 +626,8 @@ export function CalendarView({ accounts, notify, version, syncing, onSync, start
                     className={isAllDay(o) ? "cal-chip allday" : "cal-chip"}
                     style={{ ["--event-color" as string]: colorOf(o) }}
                     onClick={() => openOccurrence(o)}
-                    title={o.event.summary}
+                  {...menuTriggers((x, y) => setEventMenu({ o, x, y }))}
+                    title={tipOf(o, o.event.summary)}
                   >
                     {!isAllDay(o) && <span className="cal-chip-time">{hourFmt.format(o.start)}</span>}
                     {o.event.summary || t("(sans titre)")}
@@ -600,9 +728,13 @@ export function CalendarView({ accounts, notify, version, syncing, onSync, start
           >
             {t("Aujourd'hui")}
           </Button>
-          <Button appearance="subtle" icon={<ChevronLeft20Regular />} aria-label={t("Précédent")} onClick={() => move(-1)} />
-          <Button appearance="subtle" icon={<ChevronRight20Regular />} aria-label={t("Suivant")} onClick={() => move(1)} />
-          <h2 className="cal-title">{title}</h2>
+          <Button appearance="subtle" icon={<Icon name="chevron-left" />} aria-label={t("Précédent")} onClick={() => move(-1)} />
+          <Button appearance="subtle" icon={<Icon name="chevron-right" />} aria-label={t("Suivant")} onClick={() => move(1)} />
+          {/* Titre sur une ligne, coupé proprement si la place manque (lot IF4) ; entier en infobulle. */}
+          <h2 className="cal-title" title={title} aria-label={title}>
+            <span className="cal-title-long">{title}</span>
+            <span className="cal-title-short">{shortTitle}</span>
+          </h2>
           <span className="status-spacer" />
           <div className="fmt-segmented cal-modes" role="radiogroup" aria-label={t("Vue")}>
             {(
@@ -625,13 +757,14 @@ export function CalendarView({ accounts, notify, version, syncing, onSync, start
             ))}
           </div>
           <PimTransfer kind="calendar" collections={calendars} accounts={accounts} notify={notify} onImported={() => void reload()} />
-          <Button appearance="subtle" icon={syncing ? <LibrixSpinner size={16} /> : <ArrowClockwise20Regular />} disabled={syncing} onClick={onSync}>
+          <Button appearance="subtle" icon={syncing ? <LibrixSpinner size={16} /> : <Icon name="sync" />} disabled={syncing} onClick={onSync} title={t("Synchroniser")}>
             {t("Synchroniser")}
           </Button>
         </div>
         {mode === "week" ? weekView() : mode === "month" ? monthView() : yearView()}
       </div>
 
+      {eventMenu && <ContextMenu x={eventMenu.x} y={eventMenu.y} items={eventMenuItems(eventMenu.o)} onClose={() => setEventMenu(null)} />}
       {dialog && dialog.occurrence && !editing ? (
         // Rendez-vous existant : sa fiche d'abord ; « Modifier » ouvre l'éditeur (lot H1b).
         <EventSheet
@@ -642,6 +775,10 @@ export function CalendarView({ accounts, notify, version, syncing, onSync, start
           onEdit={() => setEditing(true)}
           onSaved={async (message) => {
             setDialog(null);
+            await reload();
+            notify(message);
+          }}
+          onChanged={async (message) => {
             await reload();
             notify(message);
           }}

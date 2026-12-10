@@ -10,6 +10,13 @@ all-features = false
 # Toute faille, crate abandonnée ou défaut de sûreté connu est bloquant, sauf
 # s'il figure dans le bloc ci-dessous avec une raison.
 #
+# Crates abandonnées : toutes, dépendances indirectes comprises. Écrit en
+# toutes lettres pour ne pas dépendre du choix par défaut de la version de
+# cargo-deny installée : le 6 décembre 2026, l'agent d'intégration jugeait
+# inutiles les quatre exceptions « abandonnée » du bloc ci-dessous, que le
+# poste de développement (cargo-deny 0.20.2) rencontrait bien.
+unmaintained = "all"
+#
 # Hors de ce bloc, parce que cargo-deny ne la signale pas (défaut d'une
 # dépendance indirecte, `unsound` limité au périmètre du dépôt) mais Dependabot
 # si : RUSTSEC-2024-0429 / GHSA-wrw7-89jp-8q8g, `glib` 0.18 (itérateur

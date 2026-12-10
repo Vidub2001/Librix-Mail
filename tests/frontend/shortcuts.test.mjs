@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-const { shortcutFor, withKeys } = await import("../../src/shortcuts.ts");
+const { isHelpKey, isWindowKey, shortcutFor, withKeys } = await import("../../src/shortcuts.ts");
 
 const key = (k, mods = {}) => ({ key: k, ctrlKey: false, altKey: false, metaKey: false, shiftKey: false, ...mods });
 
@@ -52,4 +52,16 @@ test("V : rien avec Ctrl, Alt ou Cmd, ni pour les autres touches", () => {
 
 test("V : infobulle avec les touches", () => {
   assert.equal(withKeys("Répondre", "reply"), "Répondre (R)");
+});
+
+test("IF7 : F1 pour l'aide, partout ; F1 et Ctrl+K valent pour toute la fenêtre", () => {
+  assert.equal(shortcutFor(key("F1")), "help");
+  assert.ok(isHelpKey(key("F1")));
+  assert.ok(!isHelpKey(key("F1", { shiftKey: true })), "Maj+F1 laissée au système");
+  assert.ok(!isHelpKey(key("F1", { ctrlKey: true })));
+  assert.ok(!isHelpKey(key("?", { shiftKey: true })), "« ? » : seulement hors d'un champ de saisie");
+  assert.ok(isWindowKey(key("F1")));
+  assert.ok(isWindowKey(key("k", { ctrlKey: true })));
+  assert.ok(!isWindowKey(key("k")));
+  assert.ok(!isWindowKey(key("r")));
 });

@@ -9,6 +9,7 @@ const COMMANDS: &[&str] = &[
     "list_accounts",
     "show_reminder",
     "notify_new_mail",
+    "dismiss_new_mail",
     "set_keep_in_tray",
     "set_language",
     "auth_pending",

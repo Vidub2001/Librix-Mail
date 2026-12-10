@@ -59,7 +59,7 @@ export async function notifyMain(event: WindowEvent): Promise<void> {
 }
 
 /** Réglages que la fenêtre principale confie aux fenêtres qu'elle ouvre. */
-const SHARED_KEYS = ["librix.general", "librix.mail", "librix.theme"];
+const SHARED_KEYS = ["librix.general", "librix.mail", "librix.theme", "librix.themeName"];
 
 function settingsSnapshot(): string {
   const out: Record<string, string> = {};
