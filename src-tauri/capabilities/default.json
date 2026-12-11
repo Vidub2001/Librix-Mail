@@ -64,6 +64,7 @@
     "allow-update-account",
     "allow-answer-dav-site",
     "allow-remove-account",
+    "allow-reorder-accounts",
     "allow-list-account-configs",
     "allow-oauth-sign-in",
     "allow-prefetch-step",

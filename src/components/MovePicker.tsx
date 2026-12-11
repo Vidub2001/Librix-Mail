@@ -112,8 +112,20 @@ export function MovePicker(p: Props) {
             {recents.length === 0 && <p className="move-empty">{t("Tapez le nom d'un dossier pour le trouver.")}</p>}
             {recents.map(({ folder, account, parents }) => {
               index += 1;
-              const where = [parents, p.accounts.length > 1 ? account.name : ""].filter(Boolean).join(" · ");
-              return option(index, folder, where ? <span className="move-parents">{where}</span> : null, 0);
+              // Récents : le compte seul, pour laisser la place au nom du dossier ;
+              // le chemin complet reste dans l'infobulle et dans la recherche (lot RC1).
+              const where = p.accounts.length > 1 ? account.name : "";
+              const path = [parents, folder.name].filter(Boolean).join(" › ");
+              return option(
+                index,
+                folder,
+                where ? (
+                  <span className="move-parents" title={`${path} · ${where}`}>
+                    {where}
+                  </span>
+                ) : null,
+                0,
+              );
             })}
           </>
         )}

@@ -656,6 +656,15 @@ fn write_when(name: &str, w: &When) -> String {
     }
 }
 
+/// Même rendez-vous : UID identiques, ou qui ne diffèrent que par un `@`
+/// devenu `_`. Le serveur de Mailo réécrit ainsi l'UID d'une occurrence
+/// modifiée (`…@vortexmail` → `…_vortexmail`, lot AGD) : sans cela, la série
+/// et son occurrence ne se reconnaissent plus, et l'une perd l'autre à
+/// l'enregistrement suivant.
+fn same_uid(a: &str, b: &str) -> bool {
+    a == b || (a.len() == b.len() && a.chars().zip(b.chars()).all(|(x, y)| x == y || matches!((x, y), ('@', '_') | ('_', '@'))))
+}
+
 /// Calendrier contenant l'événement ; `raw` : version d'origine (propriétés
 /// inconnues, fuseaux et occurrences modifiées conservés). `stamp` : `DTSTAMP`
 /// UTC (`AAAAMMJJTHHMMSSZ`).
@@ -672,7 +681,7 @@ pub(crate) fn write_ical(e: &Event, raw: Option<&str>, stamp: &str) -> String {
     let ours: Vec<Vec<String>> = raw
         .map_or_default(vevent_blocks)
         .into_iter()
-        .filter(|b| block_lines(b).any(|l| l.name == "UID" && l.value.trim() == e.uid))
+        .filter(|b| block_lines(b).any(|l| l.name == "UID" && same_uid(l.value.trim(), &e.uid)))
         .collect();
     let master = ours.iter().find(|b| recurrence_of(b).is_none()).map(|b| b.join("\r\n"));
     let overrides: Vec<(When, &Vec<String>)> = ours.iter().filter_map(|b| recurrence_of(b).map(|rid| (rid, b))).collect();
@@ -1351,6 +1360,34 @@ mod tests {
         assert_eq!((back[0].summary.as_str(), back[0].rrule.as_str()), ("Point", "FREQ=WEEKLY;BYDAY=TU"));
         assert_eq!((back[1].summary.as_str(), back[1].recurrence_id.as_str()), ("Point (jeudi)", "20261117T140000"));
         assert!(out.contains("RECURRENCE-ID;TZID=Europe/Paris:20261117T140000"));
+    }
+
+    #[test]
+    fn occurrence_dont_le_serveur_a_reecrit_l_uid() {
+        // Mailo : l'occurrence modifiée revient avec `_` à la place de `@` dans l'UID.
+        let raw = "BEGIN:VCALENDAR\r\n\
+                   BEGIN:VEVENT\r\nUID:s1@vortexmail\r\nDTSTART;TZID=Europe/Paris:20261110T140000\r\n\
+                   DTEND;TZID=Europe/Paris:20261110T150000\r\nRRULE:FREQ=WEEKLY;INTERVAL=1\r\nSUMMARY:Test\r\nEND:VEVENT\r\n\
+                   BEGIN:VEVENT\r\nUID:s1_vortexmail\r\nDTSTART;TZID=Europe/Paris:20261209T110000\r\n\
+                   DTEND;TZID=Europe/Paris:20261209T120000\r\nSUMMARY:Test (mercredi)\r\n\
+                   RECURRENCE-ID;TZID=Europe/Paris:20261208T140000\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n";
+        let events = parse_ical(raw);
+        assert!(same_uid(&events[0].uid, &events[1].uid));
+        assert!(!same_uid("s1@vortexmail", "s2@vortexmail"));
+
+        // La série réécrite garde son occurrence modifiée.
+        let mut series = events[0].clone();
+        series.summary = "Test hebdo".into();
+        let out = write_ical(&series, Some(raw), "20261211T120000Z");
+        assert!(out.contains("Test (mercredi)"), "{out}");
+
+        // L'occurrence réécrite garde sa série.
+        let mut one = events[1].clone();
+        one.summary = "Test (jeudi)".into();
+        let back = parse_ical(&write_ical(&one, Some(raw), "20261211T120000Z"));
+        assert_eq!(back.len(), 2);
+        assert_eq!(back[0].rrule, "FREQ=WEEKLY;INTERVAL=1");
+        assert_eq!(back[1].summary, "Test (jeudi)");
     }
 
     #[test]

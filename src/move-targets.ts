@@ -50,7 +50,7 @@ export function moveTargets(accounts: Account[], folders: Folder[], query: strin
 
 /** Derniers dossiers où l'on a déplacé des messages, du plus récent au plus ancien. */
 const RECENT_KEY = "librix.move.recent";
-const RECENT_MAX = 5;
+const RECENT_MAX = 15;
 
 /** Identifiants des dossiers récents (ceux de `localStorage`). */
 export function recentMoveIds(): string[] {

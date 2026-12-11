@@ -406,7 +406,9 @@ function* recurrences(e: CalEvent, until: number, from = -Infinity): Generator<n
 /** Occurrences visibles entre `from` et `to` (ms), séries développées et exceptions appliquées. */
 export function occurrences(events: CalEvent[], from: number, to: number): Occurrence[] {
   const out: Occurrence[] = [];
-  const seriesKey = (e: CalEvent) => `${e.id}|${e.uid}`;
+  // UID comparé sans distinguer `@` et `_` : le serveur de Mailo réécrit ainsi
+  // l'UID d'une occurrence modifiée (lot AGD), comme `pimfmt::same_uid`.
+  const seriesKey = (e: CalEvent) => `${e.id}|${e.uid.replaceAll("@", "_")}`;
   const masters = new Map(events.filter((e) => !e.recurrenceId && e.rrule).map((e) => [seriesKey(e), e]));
   const overrides = events.filter((e) => e.recurrenceId);
   /** Occurrence d'origine remplacée par une occurrence modifiée. */

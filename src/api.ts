@@ -537,6 +537,9 @@ export const api = {
 
   removeAccount: (id: string): Promise<void> =>
     inTauri ? invoke("remove_account", { id }) : desktopOnly(),
+  /** Nouvel ordre des comptes (lot RC1), repris partout où ils sont listés. */
+  reorderAccounts: (ids: string[]): Promise<void> =>
+    inTauri ? invoke("reorder_accounts", { ids }) : desktopOnly(),
 };
 
 export const runningInTauri = inTauri;

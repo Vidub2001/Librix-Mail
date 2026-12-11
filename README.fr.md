@@ -62,7 +62,7 @@ Flatpak : `flatpak install --user ./Librix.Mail_x86_64.flatpak`. Snap : connecte
 Les données du Flatpak et du Snap sont séparées de celles du `.deb` : pour passer de l'un à l'autre,
 exportez une sauvegarde (Paramètres › Sauvegarde) puis importez-la dans la nouvelle installation.
 
-> **État :** version 0.7.0, utilisée tous les jours par son auteur. Les retours et signalements sont les bienvenus.
+> **État :** version 0.7.1, utilisée tous les jours par son auteur. Les retours et signalements sont les bienvenus.
 
 ## Fonctionnalités
 
@@ -72,8 +72,8 @@ exportez une sauvegarde (Paramètres › Sauvegarde) puis importez-la dans la no
 **Courrier**
 - Comptes IMAP/SMTP : SSL/TLS ou STARTTLS ; mot de passe ou connexion OAuth2 (Outlook.com, comptes
   personnels O365, Gmail).
-- Boîtes unifiées (réception, envoyés, brouillons…) ou comptes séparés ; gestion complète des
-  dossiers (créer, renommer, déplacer, supprimer, vider).
+- Boîtes unifiées (réception, envoyés, brouillons…) ou comptes séparés, dans l'ordre choisi ;
+  gestion complète des dossiers (créer, renommer, déplacer, supprimer, vider).
 - **Conversations** : messages d'une même discussion regroupés dans la liste (vos réponses
   comprises), dépliables, et listés sous l'objet dans le volet de lecture ; à plat au choix,
   partout ou par dossier.
@@ -161,13 +161,16 @@ exportez une sauvegarde (Paramètres › Sauvegarde) puis importez-la dans la no
   CalDAV/CardDAV ; agendas et carnets d'adresses « Sur cet ordinateur ».
 - Vues semaine, mois et année ; couleur par agenda ; numéros de semaine (ISO 8601, semaine du
   1er janvier ou première semaine complète) ; premier jour de la semaine et échelle de la grille
-  réglables.
+  réglables ; vue semaine en journée de travail (8 h – 20 h) ou journée entière.
+- **Rendez-vous déplacés à la souris** en vue semaine et en vue mois, durée gardée ; pour une
+  série, l'occurrence seule ou toute la série.
 - Rendez-vous : répétitions (y compris personnalisées : jours de la semaine, intervalle, jour du
   mois, fin), **rappels** (notifications du bureau, synchronisés avec les serveurs).
 - **Tâches** (CalDAV) : ajout rapide, case pour terminer, échéance, priorité, notes, choix de la liste.
 - **Colonne Agenda** à côté des messages : le mois avec les numéros de semaine, les rendez-vous
   de la semaine et les tâches en cours ; affichée ou masquée depuis la barre d'actions.
-- Contacts par compte, avec prénom et nom (ordre d'affichage réglable).
+- Contacts par compte, avec prénom et nom (ordre d'affichage réglable) : carnets et groupes à
+  gauche, tous les contacts en grille classée par lettre, fiche ouverte à droite.
 - **Groupes de contacts** : choisis dans « À », « Cc » ou « Cci », ils sont remplacés par les
   adresses de leurs membres ; synchronisés en CardDAV, ou gardés sur cet ordinateur.
 

@@ -1,5 +1,6 @@
-// Contacts : liste à gauche (recherche, regroupée par initiale), fiche à droite.
-import { groupAddresses } from "../contact-groups";
+// Contacts : carnets et groupes à gauche, tous les contacts au milieu en
+// grille regroupée par initiale, fiche à droite quand un contact est ouvert (lot RC1).
+import { groupAddresses, membersOf } from "../contact-groups";
 import { moveFocus } from "../roving";
 import { ContextMenu, isMenuKey, type ContextMenuItem } from "./ContextMenu";
 import { Avatar, Button, Field, Input, SearchBox, Select, Textarea } from "@fluentui/react-components";
@@ -74,6 +75,10 @@ export function ContactsView({ accounts, onWrite, notify, version }: Props) {
   const [busy, setBusy] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [menu, setMenu] = useState<{ c: Contact; x: number; y: number } | null>(null);
+  /** Lettre de la section en haut de la grille : marquée dans la barre des lettres (lot RC1). */
+  const [atLetter, setAtLetter] = useState<string | null>(null);
+  /** Groupe choisi dans le volet de gauche : la grille ne montre que ses membres (lot RC1). */
+  const [groupFilter, setGroupFilter] = useState<string | null>(null);
   /**
    * Prénom et nom montrés à l'ouverture de la fiche : tant qu'ils ne changent
    * pas, le nom affiché d'origine est gardé (« Dupont, Jean (ACME) »,
@@ -140,7 +145,7 @@ export function ContactsView({ accounts, onWrite, notify, version }: Props) {
       : all;
   }, [list, query, current]);
 
-  const groups = useMemo(() => {
+  const grouped = useMemo(() => {
     const map = new Map<string, Contact[]>();
     // Tri et initiales selon l'ordre choisi (Paramètres › Général).
     const sorted = shown
@@ -288,10 +293,34 @@ export function ContactsView({ accounts, onWrite, notify, version }: Props) {
     ];
   };
 
-  // Arrêt de tabulation de la liste : la fiche ouverte si elle est affichée, sinon la première ligne.
-  const tabStop = shown.some((c) => c.id === selected) ? selected : shown[0]?.id;
+  // Groupes (lot GR) dans le volet de gauche ; un groupe choisi limite la grille à ses membres (lot RC1).
+  const groupList = useMemo(
+    () => (list ?? []).filter((c) => c.group).sort((a, b) => a.name.localeCompare(b.name, locale(), { sensitivity: "base" })),
+    [list],
+  );
+  const pickedGroup = groupFilter ? groupList.find((g) => g.id === groupFilter) : undefined;
+  const memberIds = useMemo(
+    () => (pickedGroup ? new Set(membersOf(pickedGroup, list ?? []).flatMap((m) => (m.contact ? [m.contact.id] : []))) : null),
+    [pickedGroup, list],
+  );
+  const cards = useMemo(
+    () => grouped.map(([letter, items]) => [letter, items.filter((c) => !c.group && (!memberIds || memberIds.has(c.id)))] as const).filter(([, items]) => items.length > 0),
+    [grouped, memberIds],
+  );
+  const cardCount = cards.reduce((n, [, items]) => n + items.length, 0);
+  const people = (list ?? []).filter((c) => !c.group);
+  const heading = pickedGroup ? pickedGroup.name : current === "all" ? t("Tous les contacts") : accountName(current);
+  const present = new Set(cards.map(([letter]) => letter));
+  const close = () => {
+    setDraft(null);
+    setSelected(null);
+  };
+
+  // Arrêt de tabulation de la liste : la fiche ouverte si elle est affichée, sinon la première carte.
+  const flat = cards.flatMap(([, items]) => items);
+  const tabStop = flat.some((c) => c.id === selected) ? selected : flat[0]?.id;
   return (
-    <div className="pim-view contacts-view">
+    <div className={draft ? "pim-view contacts-view has-detail" : "pim-view contacts-view"}>
       <section className="pane contacts-list">
         <div className="pim-toolbar">
           <Button appearance="primary" icon={<Icon name="contact-add" />} onClick={() => create()}>
@@ -309,98 +338,168 @@ export function ContactsView({ accounts, onWrite, notify, version }: Props) {
           />
         </div>
         <SearchBox className="pim-search" placeholder={t("Rechercher un contact")} value={query} onChange={(_, d) => setQuery(d.value)} />
-        <div className="contacts-scroll">
-          {list === null && <LibrixSpinner size={28} className="list-loading" aria-label={t("Chargement")} />}
-          {list !== null && shown.length === 0 && <div className="list-empty">{query ? t("Aucun résultat.") : t("Aucun contact.")}</div>}
-          {groups.map(([letter, items]) => (
-            <div key={letter}>
-              <div className="group-label">{letter}</div>
-              {items.map((c) => (
-                <button
-                  key={c.id}
-                  type="button"
-                  className={c.id === selected ? "contact-row selected" : "contact-row"}
-                  // Clavier (lot IF2) : la liste est un seul arrêt de tabulation ; ↑ ↓ Début Fin
-                  // passent d'une ligne à l'autre, Entrée ouvre la fiche.
-                  tabIndex={c.id === tabStop ? 0 : -1}
-                  onKeyDown={(e) => {
-                    if (e.ctrlKey || e.altKey || e.metaKey) return;
-                    // Touche Menu ou Maj+F10 : menu contextuel de la ligne (lot IF3).
-                    if (isMenuKey(e)) {
-                      e.preventDefault();
-                      const box = e.currentTarget.getBoundingClientRect();
-                      setMenu({ c, x: box.left + 24, y: box.bottom });
-                      return;
-                    }
-                    const list = e.currentTarget.closest<HTMLElement>(".contacts-scroll");
-                    if (list && moveFocus(list, ".contact-row", e.key)) e.preventDefault();
-                  }}
-                  onContextMenu={(e) => {
-                    e.preventDefault();
-                    setMenu({ c, x: e.clientX, y: e.clientY });
-                  }}
-                  onClick={() => open(c)}
-                >
-                  {c.group ? <Avatar icon={<Icon name="group" />} aria-label={c.name} size={32} color="brand" /> : <Avatar name={display(c)} size={32} color="colorful" />}
-                  <span className="contact-text">
-                    <span className="contact-name">
-                      {current === "all" && sources.length > 1 && (
-                        <span className="account-dot" style={{ background: colorOf(c.source) }} title={accountName(c.source)} />
-                      )}
-                      {display(c)}
-                    </span>
-                    <span className="muted">
-                      {c.group
-                        ? (c.members?.length ?? 0) > 1
-                          ? t("Groupe, {n} membres", { n: c.members?.length ?? 0 })
-                          : t("Groupe, {n} membre", { n: c.members?.length ?? 0 })
-                        : (c.emails[0] ?? c.organization)}
-                    </span>
-                  </span>
-                </button>
-              ))}
-            </div>
+        <div className="contacts-side">
+          <div className="contacts-side-title">{t("Carnets d'adresses")}</div>
+          <button
+            type="button"
+            aria-pressed={current === "all" && !pickedGroup}
+            className={current === "all" && !pickedGroup ? "contact-source on" : "contact-source"}
+            onClick={() => {
+              setSource("all");
+              setGroupFilter(null);
+            }}
+          >
+            <span className="contact-source-name">{t("Tous")}</span>
+            <span className="contact-count">{people.length}</span>
+          </button>
+          {sources.map((x) => (
+            <button
+              key={x.id}
+              type="button"
+              aria-pressed={current === x.id && !pickedGroup}
+              className={current === x.id && !pickedGroup ? "contact-source on" : "contact-source"}
+              onClick={() => {
+                setSource(x.id);
+                setGroupFilter(null);
+              }}
+              title={x.name}
+            >
+              <span className="account-dot" style={{ background: x.color }} />
+              <span className="contact-source-name">{x.name}</span>
+              <span className="contact-count">{x.count}</span>
+            </button>
+          ))}
+          <div className="contacts-side-title">{t("Groupes et listes de diffusion")}</div>
+          {groupList.length === 0 && <p className="muted contacts-side-empty">{t("Aucun groupe.")}</p>}
+          {groupList.map((g) => (
+            <button
+              key={g.id}
+              type="button"
+              aria-pressed={g.id === groupFilter}
+              className={g.id === groupFilter ? "contact-source contact-group on" : "contact-source contact-group"}
+              onClick={() => {
+                setGroupFilter(g.id);
+                open(g);
+              }}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                setMenu({ c: g, x: e.clientX, y: e.clientY });
+              }}
+            >
+              <Icon name="group" size={16} />
+              <span className="contact-text">
+                <span className="contact-source-name">{g.name}</span>
+                <span className="muted">
+                  {(g.members?.length ?? 0) > 1
+                    ? t("Groupe, {n} membres", { n: g.members?.length ?? 0 })
+                    : t("Groupe, {n} membre", { n: g.members?.length ?? 0 })}
+                </span>
+              </span>
+            </button>
           ))}
         </div>
       </section>
 
-      <section className="pane contact-detail">
-          {sources.length > 1 && (
-            <div className="contact-sources" role="tablist" aria-label={t("Compte")}>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={current === "all"}
-                className={current === "all" ? "contact-source on" : "contact-source"}
-                onClick={() => setSource("all")}
-              >
-                {t("Tous")} <span className="contact-count">{list?.length ?? 0}</span>
-              </button>
-              {sources.map((x) => (
-                <button
-                  key={x.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={current === x.id}
-                  className={current === x.id ? "contact-source on" : "contact-source"}
-                  onClick={() => setSource(x.id)}
-                  title={x.name}
-                >
-                  <span className="account-dot" style={{ background: x.color }} />
-                  <span className="contact-source-name">{x.name}</span>
-                  <span className="contact-count">{x.count}</span>
-                </button>
-              ))}
-            </div>
-          )}
-        <div className="contact-detail-body">
-        {!draft ? (
-          <div className="reading-empty">
-            <Icon name="contact-add" />
-            <p>{t("Sélectionnez un contact")}</p>
-            <p className="muted">{t("ou créez-en un nouveau")}</p>
+      <section className="pane contacts-cards" aria-label={heading}>
+        <div className="contacts-cards-head">
+          <h2>{heading}</h2>
+          <span className="muted">{cardCount > 1 ? t("{n} contacts", { n: cardCount }) : t("{n} contact", { n: cardCount })}</span>
+        </div>
+        <div className="contacts-cards-body">
+          <div
+            className="contacts-scroll"
+            onScroll={(e) => {
+              // Section dont le titre a passé le haut de la grille : la lettre courante.
+              const top = e.currentTarget.getBoundingClientRect().top + 4;
+              let at: string | null = null;
+              for (const section of e.currentTarget.querySelectorAll<HTMLElement>("[data-letter]")) {
+                if (section.getBoundingClientRect().top <= top) at = section.dataset.letter ?? null;
+                else break;
+              }
+              if (at !== atLetter) setAtLetter(at);
+            }}
+          >
+            {list === null && <LibrixSpinner size={28} className="list-loading" aria-label={t("Chargement")} />}
+            {list !== null && cardCount === 0 && <div className="list-empty">{query ? t("Aucun résultat.") : t("Aucun contact.")}</div>}
+            {cards.map(([letter, items]) => (
+              <div key={letter} id={`contacts-letter-${letter}`} data-letter={letter}>
+                <div className="group-label">{letter}</div>
+                <div className="contacts-grid">
+                  {items.map((c) => (
+                    <button
+                      key={c.id}
+                      type="button"
+                      className={c.id === selected ? "contact-row selected" : "contact-row"}
+                      // Clavier (lot IF2) : la liste est un seul arrêt de tabulation ; ↑ ↓ Début Fin
+                      // passent d'une carte à l'autre, Entrée ouvre la fiche.
+                      tabIndex={c.id === tabStop ? 0 : -1}
+                      onKeyDown={(e) => {
+                        if (e.ctrlKey || e.altKey || e.metaKey) return;
+                        // Touche Menu ou Maj+F10 : menu contextuel de la carte (lot IF3).
+                        if (isMenuKey(e)) {
+                          e.preventDefault();
+                          const box = e.currentTarget.getBoundingClientRect();
+                          setMenu({ c, x: box.left + 24, y: box.bottom });
+                          return;
+                        }
+                        const list = e.currentTarget.closest<HTMLElement>(".contacts-scroll");
+                        const key = e.key === "ArrowRight" ? "ArrowDown" : e.key === "ArrowLeft" ? "ArrowUp" : e.key;
+                        if (list && moveFocus(list, ".contact-row", key)) e.preventDefault();
+                      }}
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        setMenu({ c, x: e.clientX, y: e.clientY });
+                      }}
+                      onClick={() => open(c)}
+                    >
+                      <Avatar name={display(c)} size={36} color="colorful" />
+                      <span className="contact-text">
+                        <span className="contact-name">{display(c)}</span>
+                        <span className="muted contact-sub">
+                          {current === "all" && sources.length > 1 && (
+                            <span className="account-dot" style={{ background: colorOf(c.source) }} title={accountName(c.source)} />
+                          )}
+                          <span>{c.emails[0] || c.phones[0] || c.organization || accountName(c.source)}</span>
+                        </span>
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ))}
           </div>
-        ) : draft.group ? (
+          <nav className="contacts-letters" aria-label={t("Aller à la lettre")}>
+            {["#", ..."ABCDEFGHIJKLMNOPQRSTUVWXYZ"].map((letter) => (
+              <button
+                key={letter}
+                type="button"
+                tabIndex={-1}
+                disabled={!present.has(letter)}
+                aria-current={(atLetter ?? cards[0]?.[0]) === letter ? "true" : undefined}
+                onClick={() => {
+                  setAtLetter(letter);
+                  document.getElementById(`contacts-letter-${letter}`)?.scrollIntoView({ block: "start" });
+                }}
+              >
+                {letter}
+              </button>
+            ))}
+          </nav>
+        </div>
+      </section>
+
+      {draft && (
+      <section className="pane contact-detail">
+        <Button
+          className="contact-close"
+          appearance="subtle"
+          icon={<Icon name="close" />}
+          aria-label={t("Fermer la fiche")}
+          title={t("Fermer la fiche")}
+          onClick={close}
+        />
+        <div className="contact-detail-body">
+        {draft.group ? (
           <ContactGroupForm
             draft={draft}
             onChange={setDraft}
@@ -486,6 +585,7 @@ export function ContactsView({ accounts, onWrite, notify, version }: Props) {
         )}
         </div>
       </section>
+      )}
       {menu && <ContextMenu x={menu.x} y={menu.y} items={menuItems(menu.c)} onClose={() => setMenu(null)} />}
       {confirmDelete && draft && (
         <ConfirmDialog

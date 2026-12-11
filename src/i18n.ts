@@ -43,11 +43,24 @@ export function locale(): string {
 }
 
 /**
+ * Un même mot français peut demander deux traductions : « Annuler » ferme un
+ * dialogue (Cancel) ou défait une action (Undo). La clé porte alors un
+ * contexte après `@@`, qui n'est jamais affiché : t("Annuler@@action").
+ */
+const CONTEXT = "@@";
+
+/** Texte d'une clé, sans son contexte. */
+export function withoutContext(key: string): string {
+  const at = key.indexOf(CONTEXT);
+  return at < 0 ? key : key.slice(0, at);
+}
+
+/**
  * Texte traduit. `vars` remplace les `{nom}` du texte :
  * t("{n} messages", { n: 3 }).
  */
 export function t(fr: string, vars?: Record<string, string | number>): string {
   const l = lang();
-  const text = l === "fr" ? fr : (DICTS[l][fr] ?? fr);
+  const text = l === "fr" ? withoutContext(fr) : (DICTS[l][fr] ?? withoutContext(fr));
   return vars ? text.replace(/\{(\w+)\}/g, (all, k: string) => (k in vars ? String(vars[k]) : all)) : text;
 }

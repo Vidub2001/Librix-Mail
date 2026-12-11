@@ -52,7 +52,7 @@ for (const theme of THEMES) {
       await check(page, "agenda, mois", found);
 
       await page.getByRole("button", { name: "Contacts", exact: true }).click();
-      await page.locator(".contacts-list").getByText("Marie Dupont").click();
+      await page.locator(".contacts-cards").getByText("Marie Dupont").click();
       await check(page, "contacts", found);
 
       await page.getByRole("button", { name: "Comptes et paramètres" }).click();

@@ -62,7 +62,7 @@ Flatpak: `flatpak install --user ./Librix.Mail_x86_64.flatpak`. Snap: después c
 Los datos del Flatpak y del Snap están separados de los del `.deb`: para cambiar, exporta una copia de seguridad
 (Ajustes › Copia de seguridad) e impórtala en la nueva instalación.
 
-> **Estado:** versión 0.7.0, usada a diario por su autor. Se agradecen los comentarios y los avisos de errores.
+> **Estado:** versión 0.7.1, usada a diario por su autor. Se agradecen los comentarios y los avisos de errores.
 
 ## Funciones
 
@@ -72,8 +72,8 @@ Los datos del Flatpak y del Snap están separados de los del `.deb`: para cambia
 **Correo**
 - Cuentas IMAP/SMTP: SSL/TLS o STARTTLS; contraseña o inicio de sesión OAuth2 (Outlook.com, cuentas
   personales de O365, Gmail).
-- Carpetas unificadas (Bandeja de entrada, Enviados, Borradores…) o cuentas separadas; gestión
-  completa de carpetas (crear, renombrar, mover, eliminar, vaciar).
+- Carpetas unificadas (Bandeja de entrada, Enviados, Borradores…) o cuentas separadas, en el orden
+  que elijas; gestión completa de carpetas (crear, renombrar, mover, eliminar, vaciar).
 - **Conversaciones**: mensajes de una misma conversación agrupados en la lista (tus respuestas
   incluidas), desplegables y mostrados bajo el asunto en el panel de lectura; sin agrupar si se
   prefiere, en todas partes o por carpeta.
@@ -159,7 +159,9 @@ Los datos del Flatpak y del Snap están separados de los del `.deb`: para cambia
   CalDAV/CardDAV; además, calendarios y libretas de direcciones locales «En este equipo».
 - Vistas de semana, mes y año; colores por calendario; números de semana (ISO 8601, semana que
   contiene el 1 de enero o primera semana completa); primer día de la semana y escala de la
-  cuadrícula configurables.
+  cuadrícula configurables; vista de semana en jornada laboral (de 8 h a 20 h) o día completo.
+- **Citas movidas con el ratón** en las vistas de semana y mes, con la misma duración; para una
+  serie, solo esa repetición o toda la serie.
 - Eventos: repetición (incluidas reglas personalizadas: días de la semana, intervalo, día del mes,
   fin), **recordatorios** (notificaciones de escritorio, sincronizados con los servidores).
 - **Tareas** (CalDAV): alta rápida, casilla para completar, vencimiento, prioridad, notas, elección
@@ -167,7 +169,9 @@ Los datos del Flatpak y del Snap están separados de los del `.deb`: para cambia
 - **Calendario de la semana** junto a los mensajes, en una columna: el mes con los números de
   semana, las citas de la semana y las tareas pendientes; se muestra u oculta desde la barra de
   acciones.
-- Contactos por cuenta, con nombre y apellidos (orden de visualización configurable).
+- Contactos por cuenta, con nombre y apellidos (orden de visualización configurable): libretas y
+  grupos a la izquierda, todos los contactos en una cuadrícula ordenada por letra, la ficha abierta
+  a la derecha.
 - **Grupos de contactos**: elegidos en «Para», «CC» o «CCO», se sustituyen por las direcciones de
   sus miembros; sincronizados por CardDAV, o guardados en este equipo.
 

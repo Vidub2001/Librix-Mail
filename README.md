@@ -62,7 +62,7 @@ Flatpak: `flatpak install --user ./Librix.Mail_x86_64.flatpak`. Snap: then conne
 Flatpak and Snap data are kept apart from the `.deb` installation: to switch, export a backup
 (Settings › Backup) and import it into the new installation.
 
-> **Status:** version 0.7.0, used every day by its author. Feedback and bug reports are welcome.
+> **Status:** version 0.7.1, used every day by its author. Feedback and bug reports are welcome.
 
 ## Features
 
@@ -72,8 +72,8 @@ Flatpak and Snap data are kept apart from the `.deb` installation: to switch, ex
 **Mail**
 - IMAP/SMTP accounts: SSL/TLS or STARTTLS; password or OAuth2 sign-in (Outlook.com, O365 personal
   accounts, Gmail).
-- Unified folders (Inbox, Sent, Drafts…) or separate accounts; full folder management (create,
-  rename, move, delete, empty).
+- Unified folders (Inbox, Sent, Drafts…) or separate accounts, in the order you choose; full
+  folder management (create, rename, move, delete, empty).
 - **Conversations**: messages from the same discussion grouped in the list (your replies
   included), expandable, and listed under the subject in the reading pane; flat if you prefer,
   everywhere or per folder.
@@ -152,13 +152,17 @@ Flatpak and Snap data are kept apart from the `.deb` installation: to switch, ex
 - Gmail (Google OAuth2, CalDAV/CardDAV), Outlook.com, Mailo/Netcourrier and any CalDAV/CardDAV
   server; plus local "On this computer" calendars and address books.
 - Week, month and year views; per-calendar colours; week numbers (ISO 8601, week containing
-  January 1st, or first full week); configurable first day of the week and grid scale.
+  January 1st, or first full week); configurable first day of the week and grid scale; week view
+  as a working day (8 a.m. – 8 p.m.) or the whole day.
+- **Events moved with the mouse** in the week and month views, keeping their length; for a series,
+  the single occurrence or the entire series.
 - Events: recurrence (including custom rules: weekdays, interval, day of month, end), **reminders**
   (desktop notifications, synchronised with the servers).
 - **Tasks** (CalDAV): quick add, tick to complete, due date, priority, notes, choice of list.
 - **Calendar column** next to the messages: month with week numbers, the week's events and the
   open tasks; shown or hidden from the toolbar.
-- Contacts per account, with given and family names (display order configurable).
+- Contacts per account, with given and family names (display order configurable): address books
+  and groups on the left, all contacts in a grid sorted by letter, the open card on the right.
 - **Contact groups**: picked in “To”, “Cc” or “Bcc”, they are replaced by their members' addresses;
   synchronised over CardDAV, or kept on this computer.
 

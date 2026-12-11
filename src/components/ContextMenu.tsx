@@ -70,8 +70,10 @@ export function ContextMenu({ x, y, items, onClose }: Props) {
     });
   }, [x, y]);
 
-  // Sous-menu à droite du menu, à hauteur de son entrée ; à gauche, ou plus
-  // haut, s'il sortirait de la fenêtre.
+  // Sous-menu à droite du menu, à hauteur de son entrée ; à gauche s'il
+  // sortirait de la fenêtre. Près du bas de la fenêtre, il s'ouvre vers le
+  // haut, son bas aligné sur l'entrée, pour rester visible en entier (lot RC1).
+  // Replacé quand sa taille change (liste des dossiers chargée, recherche).
   useLayoutEffect(() => {
     const menu = ref.current;
     const panel = panelRef.current;
@@ -80,12 +82,20 @@ export function ContextMenu({ x, y, items, onClose }: Props) {
       setPanelPos(null);
       return;
     }
-    const m = menu.getBoundingClientRect();
-    const { width, height } = panel.getBoundingClientRect();
-    const right = m.right - 4;
-    const left = right + width > window.innerWidth - 8 ? Math.max(8, m.left - width + 4) : right;
-    const top = Math.max(8, Math.min(item.getBoundingClientRect().top - 4, window.innerHeight - height - 8));
-    setPanelPos({ left: left - m.left, top: top - m.top });
+    const place = () => {
+      const m = menu.getBoundingClientRect();
+      const it = item.getBoundingClientRect();
+      const { width, height } = panel.getBoundingClientRect();
+      const right = m.right - 4;
+      const left = right + width > window.innerWidth - 8 ? Math.max(8, m.left - width + 4) : right;
+      const down = it.top - 4;
+      const top = down + height <= window.innerHeight - 8 ? down : Math.max(8, it.bottom + 4 - height);
+      setPanelPos((prev) => (prev && prev.left === left - m.left && prev.top === top - m.top ? prev : { left: left - m.left, top: top - m.top }));
+    };
+    place();
+    const watch = new ResizeObserver(place);
+    watch.observe(panel);
+    return () => watch.disconnect();
   }, [open, pos]);
 
   useEffect(() => {

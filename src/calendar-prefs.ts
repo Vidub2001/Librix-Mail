@@ -16,6 +16,8 @@ export interface CalendarPrefs {
   hidden: string[];
   colors: Record<string, string>;
   mode: CalendarMode;
+  /** Vue semaine : journée entière (0 h – 24 h) ; sinon 8 h – 20 h (lot AGD). */
+  fullDay?: boolean;
 }
 
 export function loadCalendarPrefs(): CalendarPrefs {

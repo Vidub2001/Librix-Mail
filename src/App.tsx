@@ -1043,7 +1043,7 @@ function Shell({ theme }: { theme: ReturnType<typeof useThemeMode> }) {
     };
     dispatchToast(
       <Toast>
-        <ToastTitle action={<Link onClick={undo}>{t("Annuler")}</Link>}>{t("Recherche supprimée")}</ToastTitle>
+        <ToastTitle action={<Link onClick={undo}>{t("Annuler@@action")}</Link>}>{t("Recherche supprimée")}</ToastTitle>
         <ToastBody>{s.name}</ToastBody>
       </Toast>,
       { toastId, intent: "info", timeout: 8000 },
@@ -2231,7 +2231,7 @@ function Shell({ theme }: { theme: ReturnType<typeof useThemeMode> }) {
     };
     dispatchToast(
       <Toast>
-        <ToastTitle action={<Link onClick={cancel}>{t("Annuler")}</Link>}>
+        <ToastTitle action={<Link onClick={cancel}>{t("Annuler@@action")}</Link>}>
           <SendCountdown seconds={delay} />
         </ToastTitle>
       </Toast>,
@@ -2330,56 +2330,70 @@ function Shell({ theme }: { theme: ReturnType<typeof useThemeMode> }) {
     const timer = window.setTimeout(async () => {
       for (const [key, b] of await backups()) {
         const title = b.draft.subject || t("(sans objet)");
+        // Avis sans délai : « Rouvrir » ou « Supprimer » le retire (lot RC1 ;
+        // il restait affiché jusqu'au prochain démarrage).
+        const toastId = `draft-backup-${key}`;
         dispatchToast(
           <Toast>
             <ToastTitle
               action={
-                <Link
-                  onClick={() => {
-                    // L'ancienne copie n'est retirée qu'une fois la fenêtre
-                    // ouverte : celle-ci écrit aussitôt la sienne puis enregistre
-                    // sur le serveur (relecture complète n° 33).
-                    void openComposeWindow({
-                      key: Date.now(),
-                      mode: "draft",
-                      accountId: b.accountId,
-                      to: b.draft.to.join("; "),
-                      cc: b.draft.cc.join("; "),
-                      bcc: b.draft.bcc.join("; "),
-                      subject: b.draft.subject,
-                      html: b.draft.html,
-                      inReplyTo: b.draft.inReplyTo,
-                      references: b.draft.references,
-                      answeredId: null,
-                      attachments: [],
-                      // Numéro de la session précédente : il désigne peut-être un
-                      // autre message maintenant (numéros attribués à chaque
-                      // lancement). Un nouveau brouillon est enregistré ; l'ancien,
-                      // s'il avait atteint le serveur, reste dans « Brouillons ».
-                      draftId: null,
-                      plainText: b.draft.plainText,
-                      recovered: true,
-                    })
-                      .then(() => clearBackup(key))
-                      .catch(() => {
-                        // fenêtre non ouverte : la copie reste proposée au prochain démarrage
-                      });
-                  }}
-                >
-                  {t("Rouvrir")}
-                </Link>
+                <span className="toast-actions">
+                  <Link
+                    onClick={() => {
+                      dismissToast(toastId);
+                      // L'ancienne copie n'est retirée qu'une fois la fenêtre
+                      // ouverte : celle-ci écrit aussitôt la sienne puis enregistre
+                      // sur le serveur (relecture complète n° 33).
+                      void openComposeWindow({
+                        key: Date.now(),
+                        mode: "draft",
+                        accountId: b.accountId,
+                        to: b.draft.to.join("; "),
+                        cc: b.draft.cc.join("; "),
+                        bcc: b.draft.bcc.join("; "),
+                        subject: b.draft.subject,
+                        html: b.draft.html,
+                        inReplyTo: b.draft.inReplyTo,
+                        references: b.draft.references,
+                        answeredId: null,
+                        attachments: [],
+                        // Numéro de la session précédente : il désigne peut-être un
+                        // autre message maintenant (numéros attribués à chaque
+                        // lancement). Un nouveau brouillon est enregistré ; l'ancien,
+                        // s'il avait atteint le serveur, reste dans « Brouillons ».
+                        draftId: null,
+                        plainText: b.draft.plainText,
+                        recovered: true,
+                      })
+                        .then(() => clearBackup(key))
+                        .catch(() => {
+                          // fenêtre non ouverte : la copie reste proposée au prochain démarrage
+                        });
+                    }}
+                  >
+                    {t("Rouvrir")}
+                  </Link>
+                  <Link
+                    onClick={() => {
+                      dismissToast(toastId);
+                      void clearBackup(key);
+                    }}
+                  >
+                    {t("Supprimer")}
+                  </Link>
+                </span>
               }
             >
               {t("Brouillon non enregistré retrouvé")}
             </ToastTitle>
             <ToastBody>{t("« {title} » — sans ses pièces jointes.", { title })}</ToastBody>
           </Toast>,
-          { intent: "info", timeout: -1 },
+          { intent: "info", timeout: -1, toastId },
         );
       }
     }, 1500);
     return () => window.clearTimeout(timer);
-  }, [dispatchToast]);
+  }, [dispatchToast, dismissToast]);
 
   const openMessage = selectedIds.length === 1 ? current : null;
   /** Colonne Agenda (lot AG), en dernière colonne de la grille. */

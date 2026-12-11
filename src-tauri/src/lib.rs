@@ -554,6 +554,7 @@ pub fn run() {
             commands::update_account,
             commands::answer_dav_site,
             commands::remove_account,
+            commands::reorder_accounts,
             commands::list_account_configs,
             commands::oauth_sign_in,
             commands::prefetch_step,

@@ -1964,6 +1964,24 @@ pub(crate) async fn o365_sign_out(state: State<'_, AppState>, account_id: String
     .await
 }
 
+/// Nouvel ordre des comptes, choisi dans les réglages (lot RC1) : enregistré
+/// dans `accounts.json`, puis appliqué à la barre latérale et aux dossiers.
+#[tauri::command]
+pub(crate) async fn reorder_accounts(state: State<'_, AppState>, ids: Vec<String>) -> CmdResult<()> {
+    let (router, file, configs) = (router(&state), state.config_file.clone(), Arc::clone(&state.configs));
+    blocking(move || {
+        let r = &router;
+        let ordered = config::reorder(r.configs(), &ids)?;
+        config::save(&file, &ordered)?;
+        if !r.reorder_accounts(&ids) {
+            return Err(tr!("Ordre des comptes invalide").into());
+        }
+        *lock(&configs)? = r.configs();
+        Ok(())
+    })
+    .await
+}
+
 #[tauri::command]
 pub(crate) async fn remove_account(state: State<'_, AppState>, id: String) -> CmdResult<()> {
     let (router, file, watchers) = (router(&state), state.config_file.clone(), Arc::clone(&state.watchers));

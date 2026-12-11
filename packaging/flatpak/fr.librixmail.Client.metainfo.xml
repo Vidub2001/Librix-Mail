@@ -122,6 +122,13 @@
 
   <!-- Une entrée par version, la plus récente en tête (à compléter à chaque étiquette). -->
   <releases>
+    <release version="0.7.1" date="2026-12-12">
+      <description>
+        <p>Fixes for 0.7.0: drag and drop of messages is back on Linux, a missing Sent or Drafts folder is created when needed, and the scroll bar no longer hides the delete button. Accounts can be put in any order, contacts get a new layout with all contacts in a grid, and calendar events can be moved with the mouse; the week view shows a working day or the whole day, and the year view fills the window.</p>
+        <p xml:lang="fr">Corrections de la 0.7.0 : le glisser-déposer des messages revient sous Linux, un dossier Envoyés ou Brouillons manquant est créé au besoin, et la barre de défilement ne cache plus le bouton de suppression. L'ordre des comptes se règle, les contacts ont une nouvelle mise en page avec tous les contacts en grille, et les rendez-vous se déplacent à la souris ; la vue semaine montre la journée de travail ou la journée entière, et la vue année remplit la fenêtre.</p>
+        <p xml:lang="es">Correcciones de la 0.7.0: vuelve el arrastrar y soltar de mensajes en Linux, se crea una carpeta Enviados o Borradores que falte, y la barra de desplazamiento ya no oculta el botón de eliminar. Las cuentas se pueden ordenar, los contactos tienen una nueva disposición con todos los contactos en cuadrícula, y las citas se mueven con el ratón; la vista de semana muestra la jornada laboral o el día completo, y la vista de año ocupa toda la ventana.</p>
+      </description>
+    </release>
     <release version="0.7.0" date="2026-12-10">
       <description>
         <p>A new interface: three themes (Classic, Graphite, Mist), each in light and dark, a new layout and new icons, a command palette (Ctrl+K), everything reachable from the keyboard, help on F1, and notifications that open the message they announce. Text contrast is measured in every theme, and the system's text size and contrast settings are followed.</p>

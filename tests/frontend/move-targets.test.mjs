@@ -53,13 +53,14 @@ test("Q : la recherche garde les noms qui correspondent, sans casse ni accents",
   assert.equal(folded("Éléments Envoyés"), "elements envoyes");
 });
 
-test("Q : dossiers récents, du plus récent au plus ancien, cinq au plus", () => {
+test("Q : dossiers récents, du plus récent au plus ancien, quinze au plus (RC1)", () => {
   localStorage.removeItem("librix.move.recent");
   assert.deepEqual(recentMoveIds(), []);
   for (const id of ["perso:Factures", "pro:Clients", "perso:Recus", "pro:Clients"]) rememberMoveTarget(id);
   assert.deepEqual(recentMoveIds(), ["pro:Clients", "perso:Recus", "perso:Factures"], "déjà présent : remonté en tête");
-  for (const id of ["a", "b", "c", "d"]) rememberMoveTarget(id);
-  assert.equal(recentMoveIds().length, 5);
+  for (let i = 0; i < 20; i++) rememberMoveTarget(`d${i}`);
+  assert.equal(recentMoveIds().length, 15);
+  assert.equal(recentMoveIds()[0], "d19", "le dernier en tête");
   localStorage.setItem("librix.move.recent", "{pas une liste");
   assert.deepEqual(recentMoveIds(), [], "illisible : aucun");
 });

@@ -130,6 +130,30 @@ function setDragGhost(dt: DataTransfer, label: string) {
 
 const PAGE = 150;
 
+/** Rend le focus à la liste qui porte la ligne (`aria-activedescendant`). */
+function focusList(row: HTMLElement) {
+  row.closest<HTMLElement>("[role='listbox']")?.focus();
+}
+
+/**
+ * Garde le focus sur la ligne pendant l'appui du bouton gauche, puis le rend à
+ * la liste au relâchement ou à la fin d'un glisser. Sous WebKitGTK, déplacer le
+ * focus pendant l'appui empêche le glisser de démarrer (lot RC1).
+ */
+function holdFocus(row: HTMLElement, held: { current: boolean }) {
+  held.current = true;
+  const release = () => {
+    held.current = false;
+    window.removeEventListener("pointerup", release, true);
+    window.removeEventListener("pointercancel", release, true);
+    window.removeEventListener("dragend", release, true);
+    if (document.activeElement === row) focusList(row);
+  };
+  window.addEventListener("pointerup", release, true);
+  window.addEventListener("pointercancel", release, true);
+  window.addEventListener("dragend", release, true);
+}
+
 /** Identifiant de la ligne d'un message (`aria-activedescendant`). */
 const rowId = (id: number) => `msg-row-${id}`;
 
@@ -175,6 +199,8 @@ const Row = memo(function Row({
   labels: LabelView[];
   actions: RowActions;
 }) {
+  // Appui du bouton gauche en cours sur cette ligne (voir `holdFocus`).
+  const held = useRef(false);
   // Conversation : la ligne de tête est en gras s'il reste un non lu dans la conversation.
   const unread = thread?.head ? thread.unread > 0 : !m.flags.seen;
   const classes = [
@@ -195,9 +221,16 @@ const Row = memo(function Row({
       // focalisable par programme (option, règle Sonar S6852), mais le focus
       // reçu d'un clic est aussitôt rendu à la liste. Une ligne focalisée
       // l'emportait en disparaissant (Suppr), et les flèches ne répondaient
-      // plus (lot R2).
+      // plus (lot R2). Pendant un appui du bouton gauche, le focus reste sur la
+      // ligne jusqu'au relâchement : WebKitGTK abandonne le glisser-déposer si
+      // le focus change pendant l'appui (lot RC1).
       tabIndex={-1}
-      onFocus={(e) => e.currentTarget.closest<HTMLElement>("[role='listbox']")?.focus()}
+      onPointerDown={(e) => {
+        if (e.button === 0) holdFocus(e.currentTarget, held);
+      }}
+      onFocus={(e) => {
+        if (!held.current) focusList(e.currentTarget);
+      }}
       aria-selected={selected}
       className={classes}
       draggable

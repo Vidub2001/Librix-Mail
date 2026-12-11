@@ -927,13 +927,18 @@ body.resizing iframe {
   background: var(--colorNeutralBackground1Hover);
 }
 
+/* Le nom du dossier passe avant le compte ou le chemin (lot RC1). */
 .move-name {
+  flex: 1 1 auto;
+  min-width: 4em;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
 .move-parents {
+  flex: 0 1 auto;
+  max-width: 50%;
   margin-left: auto;
   overflow: hidden;
   color: var(--colorNeutralForeground3);
@@ -1746,7 +1751,9 @@ body.resizing .splitter::after {
 /* Lignes séparées par un filet, sur toute la largeur de la liste (lot IFD). */
 .msg {
   margin: 0;
-  padding: var(--lx-space-m-nudge) var(--lx-space-m) var(--lx-space-m-nudge) var(--lx-space-l);
+  /* À droite, la place de la barre de défilement : sous Linux, elle se pose
+     sur la liste et cachait la corbeille du survol (lot RC1). */
+  padding: var(--lx-space-m-nudge) var(--lx-space-xl) var(--lx-space-m-nudge) var(--lx-space-l);
   gap: var(--lx-space-m);
   border-bottom: 1px solid var(--colorNeutralStroke3);
   border-radius: 0;
@@ -2777,6 +2784,9 @@ body.resizing .splitter::after {
 .contacts-list .pim-toolbar .fui-Button {
   flex: 1 1 auto;
   min-width: 0;
+  /* Hauteur des boutons ordinaires : sans elle, « Nouveau groupe » et
+     l'import, sans marge verticale, n'avaient que la hauteur du texte (lot RC1). */
+  min-height: 32px;
   padding: 0 var(--lx-space-s-nudge);
   white-space: nowrap;
 }
@@ -2787,14 +2797,166 @@ body.resizing .splitter::after {
   border-radius: 10px;
 }
 
-/* Contacts : liste + fiche */
+/* Contacts (lot RC1) : carnets et groupes à gauche, tous les contacts au
+   milieu en grille, fiche à droite quand un contact est ouvert, à sa
+   largeur d'avant (560 px). Fenêtre étroite : la fiche prend la place de la grille. */
 .contacts-view {
   display: grid;
-  grid-template-columns: 320px minmax(0, 1fr);
+  grid-template-columns: 264px minmax(0, 1fr);
+}
+
+.contacts-view.has-detail {
+  grid-template-columns: 264px minmax(0, 1fr) 560px;
+}
+
+@media (max-width: 80em) {
+  .contacts-view.has-detail {
+    grid-template-columns: 264px minmax(0, 1fr);
+  }
+
+  .contacts-view.has-detail .contacts-cards {
+    display: none;
+  }
 }
 
 .contacts-list {
   border-right: 1px solid var(--colorNeutralStroke2);
+  background: var(--colorNeutralBackground2);
+}
+
+.contacts-side {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: var(--lx-space-xxs);
+  padding: 0 var(--lx-space-m) var(--lx-space-m);
+}
+
+.contacts-side-title {
+  margin-top: var(--lx-space-m);
+  padding: 0 var(--lx-space-s) var(--lx-space-xs);
+  font-size: var(--lx-text-caption);
+  font-weight: 600;
+  color: var(--colorNeutralForeground2);
+}
+
+.contacts-side-empty {
+  margin: 0;
+  padding: 0 var(--lx-space-s);
+  font-size: var(--lx-text-caption);
+}
+
+/* Carnets et groupes : une ligne chacun, plus des pastilles. */
+.contacts-side .contact-source {
+  display: flex;
+  max-width: none;
+  min-height: 32px;
+  padding: var(--lx-space-xs) var(--lx-space-s);
+  border: 0;
+  border-radius: var(--borderRadiusMedium);
+  color: var(--colorNeutralForeground1);
+  text-align: left;
+}
+
+.contacts-side .contact-source.on {
+  background: var(--colorNeutralBackground1Selected);
+}
+
+.contacts-side .contact-source-name {
+  flex: 1;
+  min-width: 0;
+}
+
+.contacts-side .contact-group .contact-text {
+  flex: 1;
+  font-size: var(--lx-text-body);
+}
+
+.contacts-side .contact-group .muted {
+  font-size: var(--lx-text-caption);
+  font-weight: 400;
+}
+
+.contacts-cards-head {
+  display: flex;
+  align-items: baseline;
+  gap: var(--lx-space-m);
+  padding: var(--lx-space-m) var(--lx-space-xl);
+  border-bottom: 1px solid var(--colorNeutralStroke2);
+}
+
+.contacts-cards-head h2 {
+  margin: 0;
+  font-size: var(--lx-text-subtitle);
+  font-weight: 600;
+}
+
+.contacts-cards-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+
+.contacts-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: var(--lx-space-xs);
+  padding: var(--lx-space-xs) var(--lx-space-l) var(--lx-space-s);
+}
+
+/* Barre des lettres : saut vers une initiale ; les lettres absentes restent grises. */
+.contacts-letters {
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  width: 28px;
+  padding: var(--lx-space-s) 0;
+}
+
+.contacts-letters button {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--colorBrandForeground1);
+  font: inherit;
+  font-size: var(--lx-text-caption);
+  font-weight: 600;
+  line-height: 1.5;
+  cursor: pointer;
+}
+
+.contacts-letters button:disabled {
+  color: var(--colorNeutralForegroundDisabled);
+  font-weight: 400;
+  cursor: default;
+}
+
+.contact-detail {
+  position: relative;
+  border-left: 1px solid var(--colorNeutralStroke2);
+}
+
+.contact-close {
+  position: absolute;
+  top: var(--lx-space-s);
+  right: var(--lx-space-s);
+  z-index: 1;
+}
+
+.contact-sub {
+  display: flex;
+  align-items: center;
+  gap: var(--lx-space-s-nudge);
+  min-width: 0;
+}
+
+.contact-sub > span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .contacts-scroll {
@@ -2828,10 +2990,11 @@ body.resizing .splitter::after {
   padding: 0 0 var(--lx-space-m);
 }
 
+/* Cartes de la grille (lot RC1) : arrondies, sans filet. */
 .contact-row {
-  padding: var(--lx-space-s) var(--lx-space-l);
-  border-bottom: 1px solid var(--colorNeutralStroke3);
-  border-radius: 0;
+  padding: var(--lx-space-s) var(--lx-space-m-nudge);
+  border: 1px solid transparent;
+  border-radius: var(--borderRadiusMedium);
 }
 
 .contact-row.selected {
@@ -5866,19 +6029,22 @@ body.resizing-rows {
 
 /* Nom du jour et titre de la période : entiers par défaut, abrégés sous 1400 px. */
 .cal-dayname.short,
-.cal-title-short {
+.cal-title-short,
+.cal-range-short {
   display: none;
 }
 
 /* Seuils en em : ils suivent la taille du texte du système (1400 px à taille normale). */
 @media (max-width: 87.5em) {
   .cal-dayname.long,
-  .cal-title-long {
+  .cal-title-long,
+  .cal-range-long {
     display: none;
   }
 
   .cal-dayname.short,
-  .cal-title-short {
+  .cal-title-short,
+  .cal-range-short {
     display: inline;
   }
 
@@ -5891,6 +6057,15 @@ body.resizing-rows {
 
   .cal-toolbar > .status-spacer ~ .fui-Button .fui-Button__icon {
     margin: 0;
+  }
+
+  /* Plage horaire : son nom abrégé reste écrit, il dit la plage affichée (lot AGD). */
+  .cal-toolbar > .status-spacer ~ .fui-Button.cal-hours-range {
+    font-size: var(--lx-text-body);
+  }
+
+  .cal-toolbar > .status-spacer ~ .fui-Button.cal-hours-range .fui-Button__icon {
+    margin-right: var(--lx-space-xs);
   }
 }
 
@@ -5920,6 +6095,11 @@ body.resizing-rows {
 
   .cal-toolbar > .cal-title {
     font-size: var(--lx-text-body);
+  }
+
+  /* Plage horaire : la bascule quitte la barre pour le coin de la grille (lot AGD). */
+  .cal-toolbar .cal-hours-range {
+    display: none;
   }
 }
 
@@ -6033,4 +6213,197 @@ body.resizing-rows {
 .link-hint:empty {
   padding: 0;
   border: none;
+}
+
+/* Deux actions dans le titre d'un avis (lot RC1 : brouillon retrouvé). */
+.toast-actions {
+  display: inline-flex;
+  gap: var(--lx-space-m);
+}
+
+/* Fiche à droite (lot RC1) : la place du bouton « Fermer la fiche » en haut. */
+.contact-detail .contact-form {
+  padding-top: calc(var(--lx-space-xl) + var(--lx-space-l));
+}
+
+/* Contacts (lot RC1) : lettres des sections de la grille et barre des
+   lettres deux fois plus grandes, à la même taille ; la barre rapetisse
+   seulement si la fenêtre est trop basse pour ses 27 lettres. */
+.contacts-cards .group-label {
+  padding: var(--lx-space-m) var(--lx-space-l) var(--lx-space-xs);
+  font-size: calc(var(--lx-text-caption) * 2);
+  line-height: 1.1;
+  color: var(--colorNeutralForeground1);
+}
+
+.contacts-letters {
+  width: 40px;
+}
+
+.contacts-letters button {
+  font-size: min(calc(var(--lx-text-caption) * 2), 2.2vh);
+  line-height: 1.15;
+}
+
+/* Barre des lettres : survol et lettre courante (celle cliquée, puis celle
+   en haut de la grille pendant le défilement). */
+.contacts-letters {
+  align-items: center;
+  gap: 1px;
+}
+
+.contacts-letters button {
+  width: 32px;
+  border-radius: var(--borderRadiusMedium);
+  transition: background-color 0.1s, color 0.1s;
+}
+
+.contacts-letters button:not(:disabled):hover {
+  background: var(--colorNeutralBackground1Hover);
+  color: var(--colorBrandForeground2);
+}
+
+.contacts-letters button[aria-current="true"],
+.contacts-letters button[aria-current="true"]:hover {
+  background: var(--colorBrandBackground);
+  color: var(--colorNeutralForegroundOnBrand);
+}
+
+@media (forced-colors: active) {
+  .contacts-letters button[aria-current="true"] {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+}
+
+/* ---------- Agenda : déplacement à la souris (lot AGD) ---------- */
+
+.cal-event,
+.cal-chip {
+  touch-action: none;
+}
+
+/* Rendez-vous déplacé : estompé à sa place d'origine. */
+.cal-event.moving,
+.cal-chip.moving {
+  opacity: 0.4;
+}
+
+/* Place d'arrivée, à la durée du rendez-vous. */
+.cal-event.move-ghost {
+  z-index: 3;
+  pointer-events: none;
+  outline: 2px dashed var(--event-color);
+  outline-offset: -1px;
+  box-shadow: var(--shadow8);
+}
+
+.cal-cell.drop-target {
+  box-shadow: inset 0 0 0 2px var(--colorBrandStroke1);
+  background: var(--colorBrandBackground2);
+}
+
+/* 8 h – 20 h : rendez-vous avant ou après la plage, signalés dans la colonne du jour. */
+.cal-outside {
+  position: absolute;
+  left: 2px;
+  right: 2px;
+  z-index: 2;
+  padding: 0 var(--lx-space-xs);
+  border: 1px solid var(--colorNeutralStroke2);
+  border-radius: var(--borderRadiusMedium);
+  background: var(--colorNeutralBackground3);
+  color: var(--colorNeutralForeground2);
+  font: inherit;
+  font-size: var(--lx-text-caption);
+  cursor: pointer;
+}
+
+.cal-outside.top {
+  top: 2px;
+}
+
+.cal-outside.bottom {
+  bottom: 2px;
+}
+
+.cal-outside:hover {
+  background: var(--colorNeutralBackground3Hover);
+}
+
+
+/* Vue Année (lot AGD) : les douze mois remplissent la fenêtre, 4 × 3,
+   6 × 2 sur un écran très large ; les jours grandissent avec la fenêtre. */
+.cal-year {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-auto-rows: minmax(230px, 1fr);
+  gap: var(--lx-space-m) var(--lx-space-xl);
+}
+
+@media (min-aspect-ratio: 2 / 1) {
+  .cal-year {
+    grid-template-columns: repeat(6, minmax(0, 1fr));
+  }
+}
+
+.cal-year .cal-mini {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.cal-year .cal-mini-title {
+  align-self: flex-start;
+  font-size: calc(var(--lx-text-body) * 1.15);
+}
+
+.cal-year .cal-mini-grid {
+  flex: 1;
+  grid-template-rows: auto repeat(6, minmax(0, 1fr));
+  align-items: center;
+  justify-items: center;
+  font-size: clamp(12px, 1.5vh, 18px);
+}
+
+.cal-year .cal-mini-grid.with-weeks {
+  grid-template-columns: 2.2em repeat(7, minmax(0, 1fr));
+}
+
+.cal-year .cal-mini-wd,
+.cal-year .cal-mini-weekno,
+.cal-year .cal-mini-day {
+  font-size: inherit;
+}
+
+.cal-year .cal-mini-day {
+  width: min(100%, 2.4em);
+  height: auto;
+  aspect-ratio: 1;
+}
+
+/* Bascule de la plage horaire dans le coin de la grille, au-dessus des heures :
+   seulement dans une fenêtre étroite (lot AGD). */
+.cal-hours-corner {
+  display: none;
+  align-items: center;
+  justify-content: center;
+  margin: var(--lx-space-xs) auto;
+  padding: var(--lx-space-xxs) var(--lx-space-s-nudge);
+  border: 1px solid var(--colorNeutralStroke1);
+  border-radius: var(--borderRadiusMedium);
+  background: var(--colorNeutralBackground1);
+  color: var(--colorNeutralForeground1);
+  font: inherit;
+  font-size: var(--lx-text-caption);
+  cursor: pointer;
+}
+
+.cal-hours-corner:hover {
+  background: var(--colorNeutralBackground1Hover);
+}
+
+@media (max-width: 68.75em) {
+  .cal-hours-corner {
+    display: inline-flex;
+  }
 }

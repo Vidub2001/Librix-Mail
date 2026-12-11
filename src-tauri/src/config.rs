@@ -224,6 +224,24 @@ pub(crate) fn load(path: &Path) -> Result<Vec<AccountConfig>, String> {
     }
 }
 
+/// Comptes rangés dans l'ordre de `ids`, choisi dans les réglages (lot RC1).
+///
+/// # Errors
+///
+/// Si `ids` ne nomme pas chaque compte exactement une fois : un compte ajouté
+/// ou retiré entre-temps, ou une liste fabriquée.
+pub(crate) fn reorder(accounts: Vec<AccountConfig>, ids: &[String]) -> Result<Vec<AccountConfig>, String> {
+    let invalid = || tr!("Ordre des comptes invalide").to_string();
+    if ids.len() != accounts.len() {
+        return Err(invalid());
+    }
+    let mut slots: Vec<Option<AccountConfig>> = accounts.into_iter().map(Some).collect();
+    // Un identifiant répété ne retrouve plus son compte, déjà pris : refusé.
+    ids.iter()
+        .map(|id| slots.iter_mut().find(|slot| slot.as_ref().is_some_and(|c| &c.id == id)).and_then(Option::take).ok_or_else(invalid))
+        .collect()
+}
+
 pub(crate) fn save(path: &Path, accounts: &[AccountConfig]) -> Result<(), String> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir).map_err(|e| tr!("création de {dir} impossible : {e}", dir = dir.display(), e = e))?;
@@ -279,6 +297,30 @@ mod tests {
             username: "moi".into(),
             password: "secret".into(),
             pinned_cert: String::new(),
+        }
+    }
+
+    fn named(id: &str) -> AccountConfig {
+        AccountConfig { id: id.into(), ..account() }
+    }
+
+    fn ids_of(accounts: &[AccountConfig]) -> Vec<&str> {
+        accounts.iter().map(|c| c.id.as_str()).collect()
+    }
+
+    #[test]
+    fn reorder_suit_l_ordre_choisi() {
+        let order: Vec<String> = ["c", "a", "b"].map(String::from).into();
+        let got = reorder(vec![named("a"), named("b"), named("c")], &order).expect("ordre complet");
+        assert_eq!(ids_of(&got), ["c", "a", "b"]);
+    }
+
+    #[test]
+    fn reorder_refuse_une_liste_incomplete_ou_repetee() {
+        let all = || vec![named("a"), named("b")];
+        for ids in [vec!["a"], vec!["a", "a"], vec!["a", "x"], vec!["a", "b", "c"]] {
+            let ids: Vec<String> = ids.into_iter().map(String::from).collect();
+            assert!(reorder(all(), &ids).is_err(), "liste acceptée à tort : {ids:?}");
         }
     }
 

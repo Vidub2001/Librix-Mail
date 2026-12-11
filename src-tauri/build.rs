@@ -61,6 +61,7 @@ const COMMANDS: &[&str] = &[
     "update_account",
     "answer_dav_site",
     "remove_account",
+    "reorder_accounts",
     "list_account_configs",
     "oauth_sign_in",
     "prefetch_step",

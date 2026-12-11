@@ -871,6 +871,15 @@ fn role_by_name(entry: &ListEntry) -> Option<FolderRole> {
     Some(role)
 }
 
+/// Chemin d'un dossier spécial créé par Librix Mail (lot RC1) : sous `INBOX`
+/// quand les autres dossiers spéciaux du compte y sont, sinon à la racine.
+fn special_path(parent: Option<&str>, delimiter: char, leaf: &str) -> String {
+    match parent {
+        Some(parent) => format!("{parent}{delimiter}{leaf}"),
+        None => leaf.to_string(),
+    }
+}
+
 fn role_rank(role: FolderRole) -> u8 {
     match role {
         FolderRole::Inbox => 0,
@@ -1486,6 +1495,25 @@ impl Router {
 
     pub fn config(&self, id: &str) -> Option<AccountConfig> {
         self.all_accounts().iter().find(|a| a.config.id == id).map(|a| a.config.clone())
+    }
+
+    /// Range les comptes dans l'ordre de `ids` (lot RC1) ; l'ordre est repris
+    /// partout où les comptes sont listés. Renvoie `false`, sans rien changer,
+    /// si `ids` ne nomme pas exactement les comptes en place.
+    pub fn reorder_accounts(&self, ids: &[String]) -> bool {
+        let rank = |a: &Arc<ImapAccount>| ids.iter().position(|id| *id == a.config.id);
+        let done = {
+            let mut list = self.accounts.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let complete = list.len() == ids.len() && list.iter().all(|a| rank(a).is_some());
+            if complete {
+                list.sort_by_key(rank);
+            }
+            complete
+        };
+        if done {
+            self.publish_accounts();
+        }
+        done
     }
 
     pub fn add_account(&self, config: AccountConfig) {
@@ -2520,9 +2548,16 @@ impl Router {
         // son API comme par son serveur SMTP : une copie de plus ferait doublon
         // (relecture complète n° 28).
         let service_keeps_copy = by_api || transport::is_microsoft_host(&smtp.host);
-        match self.folder_by_role(account_id, FolderRole::Sent) {
-            Some(folder) if service_keeps_copy => report.saved_in = self.folder(&folder).map(|f| f.name),
-            Some(folder) => {
+        // Boîte sans « Éléments envoyés » (boîte OVH neuve) : le dossier est
+        // créé au premier envoi, comme le fait Thunderbird (lot RC1).
+        let sent = if service_keeps_copy {
+            Ok(self.folder_by_role(account_id, FolderRole::Sent))
+        } else {
+            self.special_folder(account_id, FolderRole::Sent).map(Some)
+        };
+        match sent {
+            Ok(Some(folder)) if service_keeps_copy => report.saved_in = self.folder(&folder).map(|f| f.name),
+            Ok(Some(folder)) => {
                 let (_, mailbox) = Self::split_folder(&folder)?;
                 let saved = self.deposit_sent(account_id, &mailbox, date, &kept, Attempt::First);
                 match saved {
@@ -2539,9 +2574,10 @@ impl Router {
                     Err(e) => report.warning = Some(tr!("Envoyé, mais copie dans « Éléments envoyés » impossible : {e}", e = e)),
                 }
             }
-            None => {
+            Ok(None) => {
                 report.warning = Some(tr!("Envoyé ; aucun dossier « Éléments envoyés » trouvé pour la copie.").into());
             }
+            Err(e) => report.warning = Some(tr!("Envoyé, mais copie dans « Éléments envoyés » impossible : {e}", e = e)),
         }
         self.note_follow_ups(account_id, &draft, &message_id, date, &mut report);
         if let Some(id) = answered {
@@ -2581,9 +2617,8 @@ impl Router {
             }
         }
         let config = self.config(account_id).ok_or_else(|| MailError::NotFound(tr!("compte {account}", account = account_id)))?;
-        let folder = self
-            .folder_by_role(account_id, FolderRole::Drafts)
-            .ok_or_else(|| MailError::NotFound(tr!("Aucun dossier « Brouillons » sur ce compte.").into()))?;
+        // Boîte sans « Brouillons » : le dossier est créé au premier brouillon (lot RC1).
+        let folder = self.special_folder(account_id, FolderRole::Drafts)?;
         let (_, mailbox) = Self::split_folder(&folder)?;
         draft.from_email.clone_from(&config.email);
         draft.from_name.clone_from(&config.display_name);
@@ -3177,6 +3212,50 @@ impl Router {
         self.imap_account(account_id).ok()?.find_folder(|f| f.role == role).map(|f| f.id)
     }
 
+    /// Dossier « Éléments envoyés » ou « Brouillons » d'un compte, créé s'il
+    /// manque (lot RC1) : une boîte neuve n'a parfois que la réception et la
+    /// corbeille. Nommé `Sent` ou `Drafts`, reconnus par leur nom, au même
+    /// niveau que les dossiers spéciaux du compte (`INBOX.Trash` chez OVH
+    /// donne `INBOX.Sent`), sinon à la racine.
+    ///
+    /// # Errors
+    ///
+    /// Compte inconnu, autre rôle que ces deux-là, serveur injoignable, ou
+    /// dossier toujours introuvable après la création.
+    fn special_folder(&self, account_id: &str, role: FolderRole) -> Result<FolderId, MailError> {
+        if let Some(found) = self.folder_by_role(account_id, role) {
+            return Ok(found);
+        }
+        let (leaf, missing) = match role {
+            FolderRole::Sent => ("Sent", tr!("Aucun dossier « Éléments envoyés » sur ce compte.")),
+            FolderRole::Drafts => ("Drafts", tr!("Aucun dossier « Brouillons » sur ce compte.")),
+            _ => return Err(MailError::NotFound(tr!("Dossier spécial inconnu.").into())),
+        };
+        let account = self.imap_account(account_id)?;
+        let delimiter = account.run(Lane::User, imap_lite::Client::delimiter).map_err(backend)?;
+        let under_inbox = account
+            .find_folder(|f| !matches!(f.role, FolderRole::Inbox | FolderRole::Custom))
+            .and_then(|f| f.path.rsplit_once(delimiter).map(|(parent, _)| parent.to_string()))
+            .filter(|parent| parent.eq_ignore_ascii_case("INBOX"));
+        let path = special_path(under_inbox.as_deref(), delimiter, leaf);
+        // Refus du serveur gardé pour le message : le dossier peut aussi
+        // exister déjà sans avoir été relu, ce que la relecture tranche.
+        let created = account.run(Lane::User, |s| {
+            s.create(&path)?;
+            // Abonné, pour qu'il apparaisse aussi en vue unifiée.
+            let _ = s.subscribe(&path);
+            Ok(())
+        });
+        if let Some(e) = refresh_account_folders(&account, &self.cache) {
+            crate::diag::report(&e.message);
+        }
+        match (self.folder_by_role(account_id, role), created) {
+            (Some(found), _) => Ok(found),
+            (None, Err(e)) => Err(backend(e)),
+            (None, Ok(())) => Err(MailError::NotFound(missing.into())),
+        }
+    }
+
     /// Conversations d'un dossier (lot U2) : celle de chaque message du
     /// dossier, et les messages envoyés qui en font partie (décision de
     /// Fabrice du 24 novembre 2026 : comptés et montrés dans la conversation
@@ -3500,6 +3579,12 @@ fn imap_search_keys(q: &SearchQuery) -> Vec<SearchKey> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dossier_special_cree_au_niveau_des_autres() {
+        assert_eq!(special_path(Some("INBOX"), '.', "Sent"), "INBOX.Sent");
+        assert_eq!(special_path(None, '/', "Drafts"), "Drafts");
+    }
 
     #[test]
     fn e8a_expediteur_de_la_ligne_from() {

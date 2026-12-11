@@ -710,6 +710,21 @@ function AccountsSection({
     setView({ kind: "list" });
   };
 
+  /** Ordre des comptes (lot RC1), repris dans la barre latérale et les dossiers. */
+  const move = async (i: number, delta: -1 | 1) => {
+    const j = i + delta;
+    if (j < 0 || j >= configs.length) return;
+    const ids = configs.map((c) => c.id);
+    [ids[i], ids[j]] = [ids[j], ids[i]];
+    try {
+      await api.reorderAccounts(ids);
+      onChanged();
+      await reload();
+    } catch (e) {
+      setError(String(e));
+    }
+  };
+
   if (view.kind === "add") {
     return (
       <AccountWizard
@@ -757,7 +772,7 @@ function AccountsSection({
 
       <div className="account-list">
         {configs.length === 0 && <p className="muted">{t("Aucun compte IMAP configuré pour l'instant.")}</p>}
-        {configs.map((c) => (
+        {configs.map((c, i) => (
           <div key={c.id}>
             <div className="account-row">
               <span className="account-avatar" style={{ background: c.color }}>
@@ -770,6 +785,26 @@ function AccountsSection({
                   IMAP {c.imap.host}:{c.imap.port} · SMTP {c.smtp.host}:{c.smtp.port}
                 </span>
               </div>
+              {configs.length > 1 && (
+                <>
+                  <Button
+                    appearance="subtle"
+                    icon={<Icon name="move-up" />}
+                    disabled={i === 0}
+                    aria-label={t("Monter « {name} »", { name: c.name })}
+                    title={t("Monter")}
+                    onClick={() => void move(i, -1)}
+                  />
+                  <Button
+                    appearance="subtle"
+                    icon={<Icon name="move-down" />}
+                    disabled={i === configs.length - 1}
+                    aria-label={t("Descendre « {name} »", { name: c.name })}
+                    title={t("Descendre")}
+                    onClick={() => void move(i, 1)}
+                  />
+                </>
+              )}
               <Menu positioning="below-end">
                 <MenuTrigger disableButtonEnhancement>
                   <Button
