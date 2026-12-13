@@ -450,6 +450,45 @@ pub struct Header {
 
 type Res<T> = Result<T, String>;
 
+/// Actions en attente du réseau sur un dossier (lot RC2) : ce que le cache doit
+/// montrer tant que le serveur ne les a pas reçues. Sans elles, une
+/// synchronisation remettait dans le dossier un message déjà déplacé ou
+/// supprimé, avec son ancien état « non lu ».
+#[derive(Debug, Default)]
+struct PendingOverlay {
+    /// Messages dont le déplacement (ou la suppression) attend.
+    moved: HashSet<u32>,
+    /// Marques à poser (`true`) ou à retirer, dans l'ordre des actions.
+    flags: Vec<(u32, String, bool)>,
+}
+
+impl PendingOverlay {
+    fn is_empty(&self) -> bool {
+        self.moved.is_empty() && self.flags.is_empty()
+    }
+
+    /// Applique les marques en attente aux drapeaux relus sur le serveur.
+    fn apply(&self, uid: u32, flags: &mut Flags) {
+        for (_, flag, on) in self.flags.iter().filter(|(u, _, _)| *u == uid) {
+            if flag.eq_ignore_ascii_case("\\Seen") {
+                flags.seen = *on;
+            } else if flag.eq_ignore_ascii_case("\\Flagged") {
+                flags.flagged = *on;
+            } else if flag.eq_ignore_ascii_case("\\Answered") {
+                flags.answered = *on;
+            } else if keywords::is_keyword(flag) && keywords::contains(&flags.keywords, flag) != *on {
+                let mut list: Vec<&str> = flags.keywords.iter().map(String::as_str).collect();
+                if *on {
+                    list.push(flag.as_str());
+                } else {
+                    list.retain(|k| !k.eq_ignore_ascii_case(flag));
+                }
+                flags.keywords = keywords::normalize(list);
+            }
+        }
+    }
+}
+
 /// SQLite et `SQLCipher` initialisés une fois, avant toute autre connexion.
 /// Deux connexions ouvertes en même temps au tout début (tests en parallèle,
 /// ou démarrage) pouvaient voir `SQLCipher` pas encore prêt : « sqlcipher not
@@ -1462,6 +1501,27 @@ impl Cache {
         if headers.is_empty() {
             return Ok(());
         }
+        // Actions en attente : un message déplacé ne revient pas, ses marques
+        // en attente l'emportent sur celles du serveur (lot RC2).
+        let overlay = self.pending_overlay(account, path)?;
+        let adjusted: Vec<Header>;
+        let headers = if overlay.is_empty() {
+            headers
+        } else {
+            adjusted = headers
+                .iter()
+                .filter(|h| !overlay.moved.contains(&h.uid))
+                .cloned()
+                .map(|mut h| {
+                    overlay.apply(h.uid, &mut h.flags);
+                    h
+                })
+                .collect();
+            if adjusted.is_empty() {
+                return Ok(());
+            }
+            adjusted.as_slice()
+        };
         self.revisions.touch(account, path);
         let tx = self.conn.savepoint().map_err(sql)?;
         {
@@ -1590,6 +1650,22 @@ impl Cache {
         if flags.is_empty() {
             return Ok(());
         }
+        // Marques en attente du réseau : gardées jusqu'à leur envoi (lot RC2).
+        let overlay = self.pending_overlay(account, path)?;
+        let adjusted: Vec<(u32, Flags)>;
+        let flags = if overlay.flags.is_empty() {
+            flags
+        } else {
+            adjusted = flags
+                .iter()
+                .cloned()
+                .map(|(uid, mut f)| {
+                    overlay.apply(uid, &mut f);
+                    (uid, f)
+                })
+                .collect();
+            adjusted.as_slice()
+        };
         let tx = self.conn.savepoint().map_err(sql)?;
         let mut changed = 0;
         {
@@ -2072,6 +2148,30 @@ impl Cache {
             })
             .map_err(sql)?;
         rows.collect::<Result<Vec<_>, _>>().map_err(sql)
+    }
+
+    /// Actions en attente sur un dossier, telles que le cache doit les montrer.
+    fn pending_overlay(&self, account: &str, path: &str) -> Res<PendingOverlay> {
+        let mut stmt = self
+            .conn
+            .prepare_cached("SELECT kind, uids, arg, value FROM pending_actions WHERE account = ?1 AND mailbox = ?2 ORDER BY id")
+            .map_err(sql)?;
+        let rows = stmt
+            .query_map(params![account, path], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, bool>(3)?))
+            })
+            .map_err(sql)?;
+        let mut overlay = PendingOverlay::default();
+        for row in rows {
+            let (kind, uids, arg, value) = row.map_err(sql)?;
+            let uids = uids.split(',').filter_map(|u| u.parse::<u32>().ok());
+            match kind.as_str() {
+                "move" => overlay.moved.extend(uids),
+                "flag" => overlay.flags.extend(uids.map(|u| (u, arg.clone(), value))),
+                _ => {}
+            }
+        }
+        Ok(overlay)
     }
 
     pub fn pending_remove(&mut self, id: i64) -> Res<()> {
@@ -2899,6 +2999,41 @@ mod tests {
         c.conn.execute_batch("BEGIN").unwrap();
         c.atomically(|c| c.delete_messages("a", "INBOX", &[3])).unwrap();
         assert_eq!(c.cached_uids("a", "INBOX").unwrap(), vec![1, 2]);
+    }
+
+    #[test]
+    fn rc2_actions_en_attente_gardees_a_la_synchronisation() {
+        // Hors ligne : le message 2 a été déplacé, le message 1 lu. La
+        // synchronisation relit le serveur, qui n'a encore rien reçu : le
+        // message 2 ne revient pas, le message 1 reste lu (lot RC2).
+        let mut c = Cache::in_memory().unwrap();
+        let action = |kind: &str, uid: u32, arg: &str| PendingAction {
+            id: 0,
+            kind: kind.into(),
+            account: "a".into(),
+            mailbox: "INBOX".into(),
+            uids: vec![uid],
+            arg: arg.into(),
+            value: true,
+        };
+        c.pending_push(&action("move", 2, "a:Archive")).unwrap();
+        c.pending_push(&action("flag", 1, "\\Seen")).unwrap();
+        c.upsert_headers("a", "INBOX", &[header(1, 10, false), header(2, 20, false), header(3, 30, false)]).unwrap();
+        assert_eq!(c.cached_uids("a", "INBOX").unwrap(), vec![1, 3], "message déplacé gardé hors du dossier");
+        assert!(c.header("a", "INBOX", 1).unwrap().unwrap().flags.seen, "marque « lu » en attente gardée");
+        c.update_flags("a", "INBOX", &[(1, Flags::default())]).unwrap();
+        assert!(c.header("a", "INBOX", 1).unwrap().unwrap().flags.seen, "toujours lu après la relecture des états");
+        // Autre dossier : rien n'est écarté.
+        c.upsert_headers("a", "Archive", &[header(2, 20, false)]).unwrap();
+        assert_eq!(c.cached_uids("a", "Archive").unwrap(), vec![2]);
+        // Actions envoyées : l'état du serveur reprend la main.
+        for pending in c.pending_actions().unwrap() {
+            c.pending_remove(pending.id).unwrap();
+        }
+        c.update_flags("a", "INBOX", &[(1, Flags::default())]).unwrap();
+        assert!(!c.header("a", "INBOX", 1).unwrap().unwrap().flags.seen);
+        c.upsert_headers("a", "INBOX", &[header(2, 20, false)]).unwrap();
+        assert_eq!(c.cached_uids("a", "INBOX").unwrap(), vec![1, 2, 3]);
     }
 
     #[test]

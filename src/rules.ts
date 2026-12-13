@@ -5,7 +5,7 @@
 import { useEffect, useState } from "react";
 import { api } from "./api";
 import { secureStore } from "./secure-store";
-import { applySync, knownRevisions, type KnownList } from "./lists";
+import { applySync, knownRevisions, type KnownList, type ListSync } from "./lists";
 import { t } from "./i18n";
 import { randomId } from "./text";
 import type { Folder, Message, MessageSummary, MoveReport } from "./types";
@@ -482,6 +482,41 @@ export async function applyRules(messages: MessageSummary[], folder: Folder, rul
 }
 
 let running = false;
+
+/**
+ * Dossiers tout juste synchronisés par la liste affichée (lot RC2), avec
+ * l'heure : les règles, lancées aussitôt après, les lisent dans le cache au
+ * lieu de les synchroniser une seconde fois.
+ */
+const freshlySynced = new Map<string, number>();
+/** Délai pendant lequel une synchronisation est considérée comme toute fraîche. */
+const FRESH_MS = 10_000;
+
+/** Note des dossiers que la liste affichée vient de synchroniser sans erreur. */
+export function noteSynced(folderIds: string[]): void {
+  const now = Date.now();
+  for (const id of folderIds) freshlySynced.set(id, now);
+}
+
+/**
+ * Listes des dossiers `ids` dans leur ordre : synchronisées avec les serveurs,
+ * sauf celles qui viennent de l'être, lues dans le cache.
+ */
+async function freshLists(ids: string[], known: (number | null)[]): Promise<ListSync[]> {
+  const now = Date.now();
+  const fresh = ids.map((id) => now - (freshlySynced.get(id) ?? 0) < FRESH_MS);
+  const pick = (keep: boolean) => ids.flatMap((id, i) => (fresh[i] === keep ? [{ id, known: known[i] ?? null }] : []));
+  const [cached, synced] = [pick(true), pick(false)];
+  const [fromCache, fromServer] = await Promise.all([
+    cached.length > 0 ? api.cachedChangedLists(cached.map((x) => x.id), cached.map((x) => x.known)) : Promise.resolve([]),
+    synced.length > 0 ? api.syncChangedLists(synced.map((x) => x.id), synced.map((x) => x.known)) : Promise.resolve([]),
+  ]);
+  const byId = new Map([...fromCache, ...fromServer].map((r) => [r.folderId, r]));
+  return ids.flatMap((id) => {
+    const r = byId.get(id);
+    return r ? [r] : [];
+  });
+}
 /** Listes des boîtes de réception au passage précédent, avec leur version (audit P8). */
 const inboxLists = new Map<string, KnownList>();
 
@@ -505,7 +540,8 @@ export async function runInboxRules(folders: Folder[]): Promise<InboxReport | nu
     if (inboxes.length === 0) return null;
     const ids = inboxes.map((f) => f.id);
     // Boîte inchangée depuis le passage précédent : ni relue, ni rehachée (audit P8).
-    const synced = await api.syncChangedLists(ids, knownRevisions(inboxLists, ids));
+    // Boîtes synchronisées à l'instant par la liste affichée : lues dans le cache (lot RC2).
+    const synced = await freshLists(ids, knownRevisions(inboxLists, ids));
     const { lists } = applySync(inboxLists, synced);
     const marks = loadMarks();
     const legacy = loadDone();

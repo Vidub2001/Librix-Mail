@@ -1,4 +1,5 @@
-//! Journal de diagnostic, écrit sur la sortie d'erreur.
+//! Journal de diagnostic, écrit sur la sortie d'erreur et dans le journal
+//! sur disque (`logfile`, lot RC2).
 //!
 //! Seul point d'écriture du journal (lot 10c) : les messages d'erreur viennent
 //! souvent des serveurs (IMAP, SMTP, HTTP), donc de l'extérieur. Avant
@@ -24,8 +25,18 @@ const MAX_CHARS: usize = 2_000;
 /// terminal) : elle est appelée depuis des destructeurs (lot E5).
 pub(crate) fn report(message: &(impl Display + ?Sized)) {
     use std::io::Write as _;
-    let line = format!("Librix Mail : {}", clean(&message.to_string()));
-    let _ignored = writeln!(std::io::stderr().lock(), "{line}");
+    let text = clean(&message.to_string());
+    let _ignored = writeln!(std::io::stderr().lock(), "Librix Mail : {text}");
+    crate::logfile::write(&text);
+}
+
+/// Événement écrit dans le journal sur disque seulement en mode détaillé
+/// (lot RC2) : opérations réussies, pour suivre un problème pas à pas.
+/// Rien sur la sortie d'erreur.
+pub(crate) fn detail(message: &(impl Display + ?Sized)) {
+    if crate::logfile::detailed() {
+        crate::logfile::write(&clean(&message.to_string()));
+    }
 }
 
 /// Mesure du démarrage et des commandes (lot E2) : début de la mesure, si la

@@ -105,6 +105,8 @@ pub(crate) fn sign_in_required(provider: &str, scope: &'static str, user: &str) 
         }
         map.insert(key, Instant::now());
     }
+    // Journal (lot RC2) : une fois par période de silence, comme le bandeau.
+    crate::diag::report(&format_args!("connexion à refaire : {provider} ({scope}) pour {user}"));
     if let Some(app) = APP.get() {
         let _ = app.emit("auth-required", AuthRequired { provider: provider.to_string(), user, scope: scope.to_string() });
     }
@@ -127,6 +129,7 @@ fn clear(provider: &str, scope: Option<&str>, user: &str) {
 
 /// Connexion refaite : plus rien à refaire pour ce service et cette adresse.
 pub(crate) fn signed_in(provider: &str, user: &str) {
+    crate::diag::detail(&format_args!("connexion refaite : {provider} pour {user}"));
     clear(provider, None, user);
 }
 

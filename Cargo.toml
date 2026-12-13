@@ -51,8 +51,9 @@ missing_assert_message = "warn"
 # Exceptions : #[expect] avec sa raison.
 allow_attributes = "warn"
 allow_attributes_without_reason = "warn"
-# unsafe : un seul endroit, l'appel au résolveur DNS de Windows (src-tauri/src/dns.rs,
-# module win, lot G3b) ; une opération par bloc, chacune avec son « SAFETY: ».
+# unsafe : deux endroits, sous Windows seulement : le résolveur DNS (src-tauri/src/dns.rs,
+# module win, lot G3b) et le registre de la version portable (src-tauri/src/portable.rs,
+# lot RC2) ; une opération par bloc, chacune avec son « SAFETY: ».
 undocumented_unsafe_blocks = "warn"
 multiple_unsafe_ops_per_block = "warn"
 # Forme des API.

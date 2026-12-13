@@ -1,6 +1,6 @@
 // Paramètres › À propos : version, recherche d'une mise à jour (lot AG),
 // crédits et licences des composants tiers.
-import { Button, SearchBox } from "@fluentui/react-components";
+import { Button, SearchBox, Switch } from "@fluentui/react-components";
 import { LibrixSpinner } from "./LibrixSpinner";
 import { Icon } from "../icons";
 import { getVersion } from "@tauri-apps/api/app";
@@ -46,8 +46,9 @@ type UpdateState =
 
 /**
  * « Rechercher une mise à jour » : GitHub est interrogé tout de suite, même si
- * le rappel quotidien est désactivé ou si cette version a été écartée.
- * Installation par Flatpak ou Snap : le gestionnaire de logiciels s'en charge.
+ * le rappel quotidien est désactivé ou si cette version a été écartée, et quel
+ * que soit le paquet (lot RC2 : un Flatpak installé depuis un fichier n'a pas
+ * d'autre moyen de l'apprendre ; le Snap Store installe de lui-même).
  */
 function UpdateCheck() {
   const [channel, setChannel] = useState<UpdateChannel | null>(null);
@@ -56,13 +57,10 @@ function UpdateCheck() {
     api.updateChannel().then(setChannel, () => setChannel("github"));
   }, []);
   if (channel === null) return null;
-  if (channel !== "github") {
-    return <div className="muted about-update">{t("Mises à jour installées par le gestionnaire de logiciels du système.")}</div>;
-  }
   const check = async () => {
     setState({ kind: "checking" });
     try {
-      const found = await api.checkUpdate();
+      const found = await api.checkUpdateNow();
       setState(found && found.version ? { kind: "found", found } : { kind: "current" });
     } catch (e) {
       setState({ kind: "error", error: String(e) });
@@ -82,6 +80,7 @@ function UpdateCheck() {
               ? t("Recherche impossible : {error}", { error: state.error })
               : ""}
       </span>
+      {channel === "snap" && <span className="muted">{t("Le Snap Store installe les mises à jour de lui-même.")}</span>}
       {state.kind === "found" && (
         <UpdateDialog
           found={state.found}
@@ -93,6 +92,63 @@ function UpdateCheck() {
         />
       )}
     </div>
+  );
+}
+
+/**
+ * Journal sur disque (lot RC2) : ouvrir son dossier, le copier pour l'envoyer,
+ * et le mode détaillé (24 heures) pour enquêter sur un problème.
+ */
+function LogPanel() {
+  const [status, setStatus] = useState<{ dir: string | null; detailed: boolean } | null>(null);
+  const [copied, setCopied] = useState<string | null>(null);
+
+  useEffect(() => {
+    api.logStatus().then(setStatus, () => setStatus(null));
+  }, []);
+
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(await api.logText());
+      setCopied(t("Journal copié dans le presse-papiers."));
+    } catch (e) {
+      setCopied(t("Copie impossible : {error}", { error: String(e) }));
+    }
+  };
+
+  const setDetailed = (on: boolean) => {
+    api.logSetDetailed(on).then(
+      () => setStatus((s) => (s ? { ...s, detailed: on } : s)),
+      () => {},
+    );
+  };
+
+  if (!status?.dir) return null;
+  return (
+    <fieldset className="account-fieldset about-log">
+      <legend>{t("Journal")}</legend>
+      <p className="muted settings-hint">
+        {t("Librix Mail note les erreurs et les événements importants, sans mot de passe ni contenu de message, pour comprendre un problème après coup.")}
+      </p>
+      <div className="about-log-actions">
+        <Button size="small" icon={<Icon name="open-window" size={16} />} onClick={() => void api.logOpenFolder().catch(() => {})}>
+          {t("Ouvrir le dossier du journal")}
+        </Button>
+        <Button size="small" onClick={() => void copy()}>
+          {t("Copier le journal")}
+        </Button>
+      </div>
+      {copied && (
+        <p className="muted" role="status">
+          {copied}
+        </p>
+      )}
+      <Switch
+        checked={status.detailed}
+        onChange={(_, d) => setDetailed(d.checked === true)}
+        label={t("Journal détaillé pendant 24 heures (opérations réussies et adresses en entier)")}
+      />
+    </fieldset>
   );
 }
 
@@ -188,6 +244,8 @@ export function AboutSection() {
             <UpdateCheck />
           </div>
         </div>
+
+        <LogPanel />
 
         <fieldset className="account-fieldset">
           <legend>{t("Construit avec")}</legend>

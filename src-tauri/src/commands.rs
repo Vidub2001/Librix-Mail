@@ -27,6 +27,16 @@ use crate::AppState;
 
 type CmdResult<T> = Result<T, String>;
 
+/// Note au journal le résultat d'une opération demandée par l'utilisateur
+/// (lot RC2) : l'échec toujours, la réussite en mode détaillé.
+fn logged<T>(what: &str, result: CmdResult<T>) -> CmdResult<T> {
+    match &result {
+        Ok(_) => crate::diag::detail(what),
+        Err(e) => crate::diag::report(&format_args!("{what} : échec : {e}")),
+    }
+    result
+}
+
 fn lock<T>(m: &Mutex<T>) -> CmdResult<MutexGuard<'_, T>> {
     m.lock().map_err(|_| tr!("état interne verrouillé après une erreur").to_string())
 }
@@ -147,23 +157,52 @@ pub(crate) async fn sync_messages_many(
     let (router, cache) = (router(&state), cache(&state));
     blocking(move || {
         let results = router.sync_many(&folder_ids);
-        let known = known.unwrap_or_default();
-        let c = &mut lock_cache(&cache);
-        folder_ids
-            .into_iter()
-            .zip(results)
-            .enumerate()
-            .map(|(i, (folder_id, r))| {
-                let (account, path) = split_folder(&folder_id)?;
-                let revision = c.revision(account, path);
-                let unchanged = known.get(i).copied().flatten() == Some(revision);
-                let messages = if unchanged { None } else { Some(c.list(account, path)?) };
-                let uid_validity = c.uid_validity(account, path)?;
-                Ok(FolderSync { messages, revision, uid_validity, error: r.err().map(|e| e.to_string()), folder_id })
-            })
-            .collect()
+        folder_lists(&cache, folder_ids, results, &known.unwrap_or_default())
     })
     .await
+}
+
+/// Comme [`sync_messages_many`], depuis le cache seul, sans interroger les
+/// serveurs (lot RC2) : pour des dossiers que l'interface vient de
+/// synchroniser. Les règles de la boîte de réception, lancées juste après la
+/// synchronisation de la liste affichée, synchronisaient une seconde fois les
+/// mêmes boîtes (deux connexions par compte à chaque cycle).
+#[tauri::command]
+pub(crate) async fn cached_lists(
+    state: State<'_, AppState>,
+    folder_ids: Vec<String>,
+    known: Option<Vec<Option<u64>>>,
+) -> CmdResult<Vec<FolderSync>> {
+    let cache = cache(&state);
+    blocking(move || {
+        let results = folder_ids.iter().map(|_| Ok(())).collect();
+        folder_lists(&cache, folder_ids, results, &known.unwrap_or_default())
+    })
+    .await
+}
+
+/// Listes des dossiers (`None` quand la version `known` est la même) et
+/// résultat de leur synchronisation.
+fn folder_lists(
+    cache: &Arc<Mutex<Cache>>,
+    folder_ids: Vec<String>,
+    results: Vec<Result<(), MailError>>,
+    known: &[Option<u64>],
+) -> CmdResult<Vec<FolderSync>> {
+    let c = &mut lock_cache(cache);
+    folder_ids
+        .into_iter()
+        .zip(results)
+        .enumerate()
+        .map(|(i, (folder_id, r))| {
+            let (account, path) = split_folder(&folder_id)?;
+            let revision = c.revision(account, path);
+            let unchanged = known.get(i).copied().flatten() == Some(revision);
+            let messages = if unchanged { None } else { Some(c.list(account, path)?) };
+            let uid_validity = c.uid_validity(account, path)?;
+            Ok(FolderSync { messages, revision, uid_validity, error: r.err().map(|e| e.to_string()), folder_id })
+        })
+        .collect()
 }
 
 /// Message complet : depuis le cache s'il a déjà été lu, sinon depuis le serveur.
@@ -390,7 +429,10 @@ pub(crate) async fn move_messages(state: State<'_, AppState>, ids: Vec<MessageId
     let (router, journal) = (router(&state), Arc::clone(&state.journal));
     blocking(move || {
         // Journal partagé : verrouillé un instant à chaque étape (audit P4).
-        router.move_or_queue(&journal, &ids, Some(&target_folder_id), None).map_err(|e| e.to_string())
+        router
+            .move_or_queue(&journal, &ids, Some(&target_folder_id), None)
+            .inspect_err(|e| crate::diag::report(&format_args!("déplacement vers {target_folder_id} impossible : {e}")))
+            .map_err(|e| e.to_string())
     })
     .await
 }
@@ -399,7 +441,13 @@ pub(crate) async fn move_messages(state: State<'_, AppState>, ids: Vec<MessageId
 #[tauri::command]
 pub(crate) async fn move_to_role(state: State<'_, AppState>, ids: Vec<MessageId>, role: FolderRole) -> CmdResult<MoveReport> {
     let (router, journal) = (router(&state), Arc::clone(&state.journal));
-    blocking(move || router.move_or_queue(&journal, &ids, None, Some(role)).map_err(|e| e.to_string())).await
+    blocking(move || {
+        router
+            .move_or_queue(&journal, &ids, None, Some(role))
+            .inspect_err(|e| crate::diag::report(&format_args!("déplacement vers le dossier {role:?} impossible : {e}")))
+            .map_err(|e| e.to_string())
+    })
+    .await
 }
 
 // ------------------------------------------------------------------ envoi
@@ -516,6 +564,11 @@ pub(crate) fn deliver(app: &tauri::AppHandle, router: &Router, cache: &Arc<Mutex
     let Some(pending) = job.message.as_ref() else { return };
     let result = router.send(&pending.account_id, &pending.draft, answered_id, &pending.attachments, draft_id);
     let Some(message) = job.take() else { return };
+    // Journal (lot RC2) : ni destinataires ni objet, seulement le compte et le résultat.
+    match &result {
+        Ok(_) => crate::diag::report(&format_args!("message envoyé depuis {}", message.account_id)),
+        Err(e) => crate::diag::report(&format_args!("envoi depuis {} échoué : {e}", message.account_id)),
+    }
     match result {
         Ok(report) => {
             // Message programmé (lot W2) : pas de fenêtre, donc pas de copie de secours.
@@ -723,7 +776,13 @@ fn account_configs(state: &State<'_, AppState>) -> CmdResult<Vec<AccountConfig>>
 #[tauri::command]
 pub(crate) async fn pim_sync(state: State<'_, AppState>) -> CmdResult<crate::pim::SyncReport> {
     let (configs, cache) = (account_configs(&state)?, cache(&state));
-    blocking(move || Ok(crate::pim::sync_all(&cache, &configs))).await
+    let report = blocking(move || Ok(crate::pim::sync_all(&cache, &configs))).await?;
+    // Journal (lot RC2) : erreurs des contacts et agendas, bilan en mode détaillé.
+    for e in &report.errors {
+        crate::diag::report(&format_args!("contacts et agendas de {} : {}", e.account_id, e.message));
+    }
+    crate::diag::detail(&format_args!("contacts et agendas synchronisés : {} contact(s), {} rendez-vous", report.contacts, report.events));
+    Ok(report)
 }
 
 #[tauri::command]
@@ -1232,6 +1291,7 @@ pub(crate) async fn portable_unlock(state: State<'_, AppState>, password: String
             lock(&watchers)?.start(config);
         }
         *lock(&configs)? = router.configs();
+        crate::logfile::accounts(&router.configs());
         Ok(())
     })
     .await
@@ -1335,6 +1395,15 @@ pub(crate) async fn check_update() -> CmdResult<Option<crate::update::NewVersion
     if crate::packaging::Packaging::current().is_sandboxed() {
         return Ok(None);
     }
+    blocking(|| crate::update::check(env!("CARGO_PKG_VERSION"))).await
+}
+
+/// « Rechercher une mise à jour » (Réglages › À propos) : GitHub est
+/// interrogé quel que soit le paquet, puisque l'utilisateur le demande (lot
+/// RC2). Un Flatpak installé depuis un fichier `.flatpak` n'a pas d'autre
+/// moyen d'apprendre qu'une version est sortie.
+#[tauri::command]
+pub(crate) async fn check_update_now() -> CmdResult<Option<crate::update::NewVersion>> {
     blocking(|| crate::update::check(env!("CARGO_PKG_VERSION"))).await
 }
 
@@ -1657,7 +1726,8 @@ fn new_account_id(taken: &[String]) -> String {
 pub(crate) async fn update_account(state: State<'_, AppState>, mut config: AccountConfig) -> CmdResult<Account> {
     let (router, file, watchers) = (router(&state), state.config_file.clone(), Arc::clone(&state.watchers));
     let (configs, background) = (Arc::clone(&state.configs), Arc::clone(&state.background));
-    blocking(move || {
+    let what = format!("modification du compte {}", config.id);
+    let result = blocking(move || {
         keep_passwords(&configs, &mut config)?;
         config.validate()?;
         let imap = check_imap(&config);
@@ -1677,7 +1747,8 @@ pub(crate) async fn update_account(state: State<'_, AppState>, mut config: Accou
         lock(&watchers)?.start(config.clone());
         Ok(Account { id: config.id, name: config.name, email: config.email, color: config.color })
     })
-    .await
+    .await;
+    logged(&what, result)
 }
 
 /// Réponse à « Agenda trouvé sur `site` : utiliser le mot de passe du compte ? »
@@ -1709,7 +1780,8 @@ pub(crate) async fn add_account(state: State<'_, AppState>, mut config: AccountC
     config.validate()?;
     let (router, file, watchers) = (router(&state), state.config_file.clone(), Arc::clone(&state.watchers));
     let (configs, background) = (Arc::clone(&state.configs), Arc::clone(&state.background));
-    blocking(move || {
+    let what = format!("ajout du compte {}", config.email);
+    let result = blocking(move || {
         // Identifiant toujours choisi ici, libre : celui d'un autre compte
         // écraserait son mot de passe dans le trousseau (audit S14).
         let taken: Vec<String> = router.configs().into_iter().map(|c| c.id).collect();
@@ -1729,7 +1801,8 @@ pub(crate) async fn add_account(state: State<'_, AppState>, mut config: AccountC
         lock(&watchers)?.start(config.clone());
         Ok(Account { id: config.id, name: config.name, email: config.email, color: config.color })
     })
-    .await
+    .await;
+    logged(&what, result)
 }
 
 // ------------------------------------------------------------------ hors connexion et images
@@ -1789,7 +1862,8 @@ pub(crate) async fn create_folder(
     name: String,
 ) -> CmdResult<FolderListing> {
     let (router, cache) = (router(&state), cache(&state));
-    blocking(move || {
+    let what = format!("création du dossier « {name} » ({account_id})");
+    let result = blocking(move || {
         let parent = match parent_id.as_deref() {
             Some(id) => Some(split_folder(id)?.1.to_string()),
             None => None,
@@ -1799,32 +1873,37 @@ pub(crate) async fn create_folder(
         let errors = r.refresh_folders();
         Ok(FolderListing { folders: lock_cache(&cache).all_folders()?, errors })
     })
-    .await
+    .await;
+    logged(&what, result)
 }
 
 #[tauri::command]
 pub(crate) async fn delete_folder(state: State<'_, AppState>, folder_id: String) -> CmdResult<FolderListing> {
     let (router, cache) = (router(&state), cache(&state));
-    blocking(move || {
+    let what = format!("suppression du dossier {folder_id}");
+    let result = blocking(move || {
         let r = &router;
         r.delete_folder(&folder_id).map_err(|e| e.to_string())?;
         let errors = r.refresh_folders();
         Ok(FolderListing { folders: lock_cache(&cache).all_folders()?, errors })
     })
-    .await
+    .await;
+    logged(&what, result)
 }
 
 /// Renomme un dossier personnel, puis renvoie l'arborescence à jour.
 #[tauri::command]
 pub(crate) async fn rename_folder(state: State<'_, AppState>, folder_id: String, name: String) -> CmdResult<FolderListing> {
     let (router, cache) = (router(&state), cache(&state));
-    blocking(move || {
+    let what = format!("renommage du dossier {folder_id} en « {name} »");
+    let result = blocking(move || {
         let r = &router;
         r.rename_folder(&folder_id, &name).map_err(|e| e.to_string())?;
         let errors = r.refresh_folders();
         Ok(FolderListing { folders: lock_cache(&cache).all_folders()?, errors })
     })
-    .await
+    .await;
+    logged(&what, result)
 }
 
 /// Déplace un dossier personnel dans un autre (`parent_id`) ou au premier niveau (`None`).
@@ -1854,7 +1933,9 @@ pub(crate) async fn move_folder(state: State<'_, AppState>, folder_id: String, p
 #[tauri::command]
 pub(crate) async fn empty_folder(state: State<'_, AppState>, folder_id: String) -> CmdResult<u32> {
     let router = router(&state);
-    blocking(move || router.empty_folder(&folder_id).map_err(|e| e.to_string())).await
+    let what = format!("vidage du dossier {folder_id}");
+    let result = blocking(move || router.empty_folder(&folder_id).map_err(|e| e.to_string())).await;
+    logged(&what, result)
 }
 
 /// Remet des messages d'« Éléments supprimés » dans leur dossier d'origine,
@@ -1964,6 +2045,93 @@ pub(crate) async fn o365_sign_out(state: State<'_, AppState>, account_id: String
     .await
 }
 
+/// Pastille sur l'icône de Librix Mail dans la barre des tâches de Windows
+/// quand des messages restent non lus dans les boîtes de réception (lot RC2,
+/// demande de Fabrice du 12 décembre 2026 avec les notifications de la
+/// version portable). Ailleurs, rien pour l'instant : le compteur du lanceur
+/// sous Linux reste prévu au lot BD.
+#[tauri::command]
+#[cfg_attr(windows, expect(clippy::needless_pass_by_value, reason = "Tauri ne passe AppHandle aux commandes que par valeur"))]
+pub(crate) fn set_unread_badge(app: tauri::AppHandle, count: u32) {
+    #[cfg(windows)]
+    {
+        use tauri::Manager as _;
+        let Some(window) = app.get_webview_window(crate::windows::MAIN) else { return };
+        if let Err(e) = window.set_overlay_icon((count > 0).then(badge_image)) {
+            crate::diag::report(&format_args!("pastille de la barre des tâches impossible : {e}"));
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (app, count);
+    }
+}
+
+/// Pastille rouge cerclée de blanc, 32 × 32 pixels.
+#[cfg(windows)]
+fn badge_image() -> tauri::image::Image<'static> {
+    const SIZE: u16 = 32;
+    let center = f32::from(SIZE - 1) / 2.0;
+    let radius = f32::from(SIZE) / 2.0;
+    let mut rgba = Vec::with_capacity(usize::from(SIZE) * usize::from(SIZE) * 4);
+    for y in 0..SIZE {
+        for x in 0..SIZE {
+            let distance = (f32::from(x) - center).hypot(f32::from(y) - center);
+            let pixel: [u8; 4] = if distance <= radius - 3.0 {
+                [196, 43, 28, 255]
+            } else if distance <= radius - 0.5 {
+                [255, 255, 255, 255]
+            } else {
+                [0, 0, 0, 0]
+            };
+            rgba.extend_from_slice(&pixel);
+        }
+    }
+    tauri::image::Image::new_owned(rgba, u32::from(SIZE), u32::from(SIZE))
+}
+
+/// Erreur montrée par l'interface (avis « Erreur ») : notée aussi au journal
+/// (lot RC2), pour qu'elle reste lisible après coup.
+#[tauri::command]
+#[expect(clippy::needless_pass_by_value, reason = "Tauri ne passe les arguments aux commandes que par valeur")]
+pub(crate) fn log_ui_error(text: String) {
+    crate::diag::report(&format_args!("interface : {text}"));
+}
+
+/// État du journal sur disque (lot RC2), pour Réglages › À propos.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct LogStatus {
+    /// Dossier du journal, s'il a pu être ouvert.
+    dir: Option<String>,
+    /// Mode détaillé actif (coupé de lui-même au bout de 24 heures).
+    detailed: bool,
+}
+
+#[tauri::command]
+pub(crate) fn log_status() -> LogStatus {
+    LogStatus { dir: crate::logfile::dir().map(|d| d.display().to_string()), detailed: crate::logfile::detailed() }
+}
+
+/// Ouvre le dossier du journal dans le gestionnaire de fichiers.
+#[tauri::command]
+pub(crate) fn log_open_folder() -> CmdResult<()> {
+    let dir = crate::logfile::dir().ok_or_else(|| tr!("Journal indisponible").to_string())?;
+    opener::open(dir).map_err(|e| tr!("impossible d'ouvrir le dossier : {e}", e = e))
+}
+
+/// Fin du journal, pour « Copier le journal ».
+#[tauri::command]
+pub(crate) async fn log_text() -> CmdResult<String> {
+    blocking(|| Ok(crate::logfile::tail())).await
+}
+
+/// Active (pour 24 heures) ou coupe le journal détaillé.
+#[tauri::command]
+pub(crate) fn log_set_detailed(on: bool) {
+    crate::logfile::set_detailed(on);
+}
+
 /// Nouvel ordre des comptes, choisi dans les réglages (lot RC1) : enregistré
 /// dans `accounts.json`, puis appliqué à la barre latérale et aux dossiers.
 #[tauri::command]
@@ -1986,7 +2154,8 @@ pub(crate) async fn reorder_accounts(state: State<'_, AppState>, ids: Vec<String
 pub(crate) async fn remove_account(state: State<'_, AppState>, id: String) -> CmdResult<()> {
     let (router, file, watchers) = (router(&state), state.config_file.clone(), Arc::clone(&state.watchers));
     let (configs, background) = (Arc::clone(&state.configs), Arc::clone(&state.background));
-    blocking(move || {
+    let what = format!("retrait du compte {id}");
+    let result = blocking(move || {
         let r = &router;
         if let Some(c) = r.config(&id).filter(|c| c.imap.auth == config::AuthMethod::OAuth2) {
             if let Err(e) = crate::oauth::forget(&c.imap.username) {
@@ -2016,7 +2185,8 @@ pub(crate) async fn remove_account(state: State<'_, AppState>, id: String) -> Cm
         }
         Ok(())
     })
-    .await
+    .await;
+    logged(&what, result)
 }
 
 // ------------------------------------------------------------------ certificats S/MIME (lot D2)
@@ -2108,12 +2278,14 @@ pub(crate) async fn smime_forget_correspondent(address: String) -> CmdResult<()>
 #[tauri::command]
 pub(crate) async fn export_backup(state: State<'_, AppState>, password: String, settings: String) -> CmdResult<ExportResult> {
     let (configs, cache, dir) = (Arc::clone(&state.configs), cache(&state), state.downloads_dir.clone());
-    blocking(move || {
+    let what = String::from("sauvegarde exportée");
+    let result = blocking(move || {
         let list = lock(&configs)?.clone();
         let (path, missing) = crate::backup::export(&list, &cache, crate::backup::parse_settings(&settings), &password, &dir)?;
         Ok(ExportResult { path: path.display().to_string(), missing })
     })
-    .await
+    .await;
+    logged(&what, result)
 }
 
 /// Sauvegarde écrite : son chemin, et les comptes dont le mot de passe manque.
@@ -2163,13 +2335,15 @@ pub(crate) async fn inspect_backup(content: String, password: String) -> CmdResu
 #[tauri::command]
 pub(crate) async fn import_backup(state: State<'_, AppState>, content: String, password: String) -> CmdResult<String> {
     let (configs, cache, file) = (Arc::clone(&state.configs), cache(&state), state.config_file.clone());
-    blocking(move || {
+    let what = String::from("sauvegarde importée");
+    let result = blocking(move || {
         let preview = crate::backup::read(&content, &password)?;
         let current = lock(&configs)?.clone();
         crate::backup::apply(&preview, &current, &file, &cache)?;
         Ok(crate::backup::settings_json(&preview.snapshot.settings))
     })
-    .await
+    .await;
+    logged(&what, result)
 }
 
 /// Redémarre l'application (après un import).

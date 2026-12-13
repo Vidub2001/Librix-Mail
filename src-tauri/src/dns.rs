@@ -378,7 +378,7 @@ mod udp {
 
 /// Résolveur de Windows : `DnsQuery_W` de `dnsapi.dll` (lot G3b), comme Thunderbird.
 ///
-/// Seul code `unsafe` de Librix Mail : un appel à l'API du système et la
+/// Code `unsafe` (avec le registre de la version portable, `portable.rs`) : un appel à l'API du système et la
 /// lecture de la liste qu'elle rend, libérée par `DnsFree` (garde `Records`).
 /// Chaque bloc ne fait qu'une opération et dit pourquoi elle est sûre.
 #[cfg(windows)]

@@ -22,7 +22,7 @@ import { LabelChips, LabelMenuList, LabelPanel, labelState } from "./components/
 import { conversationsIn, useGeneral } from "./general";
 import { mergeConversations, threadRows, withConversations } from "./conversations";
 import { useReminders } from "./reminders";
-import { announceArrivals, announcedSeen, exemptFromRules, newRule, runInboxRules, settleAnnounced, type Rule } from "./rules";
+import { announceArrivals, announcedSeen, exemptFromRules, newRule, noteSynced, runInboxRules, settleAnnounced, type Rule } from "./rules";
 import { returnDue, snooze, type LaterDeps } from "./later";
 import { MDN_SENT, RECEIPT_ASK, receiptAction } from "./receipts";
 import { ReceiptBar } from "./components/ReceiptBar";
@@ -273,7 +273,39 @@ function Shell({ theme }: { theme: ReturnType<typeof useThemeMode> }) {
     [dispatchToast],
   );
 
-  const fail = useCallback((e: unknown) => notify(t("Erreur"), String(e), "error"), [notify]);
+  const fail = useCallback(
+    (e: unknown) => {
+      api.logUiError(String(e)).catch(() => {});
+      notify(t("Erreur"), String(e), "error");
+    },
+    [notify],
+  );
+
+  /**
+   * Avis à place fixe (lot RC2) : le nouveau remplace le précédent de même
+   * `id` au lieu de s'empiler (déplacements et suppressions à la suite).
+   */
+  const replaceToast = useCallback(
+    (id: string, title: string, body: string, intent: "success" | "error" | "info") => {
+      dismissToast(id);
+      dispatchToast(
+        <Toast>
+          <ToastTitle>{title}</ToastTitle>
+          {body && <ToastBody>{body}</ToastBody>}
+        </Toast>,
+        { toastId: id, intent, timeout: intent === "error" ? 8000 : 6000 },
+      );
+    },
+    [dispatchToast, dismissToast],
+  );
+
+  /** Dernier déplacement réussi, cumulé par destination, montré dans la barre d'état (lot RC2). */
+  const [moveNote, setMoveNote] = useState<{ where: string; n: number; at: number } | null>(null);
+  useEffect(() => {
+    if (!moveNote) return;
+    const timer = window.setTimeout(() => setMoveNote(null), 8000);
+    return () => window.clearTimeout(timer);
+  }, [moveNote]);
 
   // Trousseau du système indisponible : le cache local est en clair sur le
   // disque. Dit une fois au démarrage, pas seulement dans le journal (audit 0.5.0).
@@ -430,7 +462,7 @@ function Shell({ theme }: { theme: ReturnType<typeof useThemeMode> }) {
    * Liste d'un dossier : d'abord le cache (immédiat), puis la synchronisation.
    * Un dossier unifié réunit les listes de ses dossiers membres, triées par date.
    */
-  const reloadMessages = useCallback(
+  const syncList = useCallback(
     async (id: string) => {
       const sources = isUnified(id) ? members(id, foldersRef.current).map((f) => f.id) : [id];
       const known = knownLists.current;
@@ -453,6 +485,8 @@ function Shell({ theme }: { theme: ReturnType<typeof useThemeMode> }) {
         let results: { messages: MessageSummary[] | null; error: string | null }[];
         try {
           const synced = await api.syncChangedLists(sources, knownRevisions(known, sources));
+          // Règles lancées juste après : ces dossiers ne sont pas resynchronisés (lot RC2).
+          noteSynced(synced.filter((r) => !r.error).map((r) => r.folderId));
           const { changed, lists } = applySync(known, synced);
           results = synced.map((r, i) => ({ messages: changed ? (lists[i] ?? []) : null, error: r.error }));
         } catch (e) {
@@ -487,6 +521,52 @@ function Shell({ theme }: { theme: ReturnType<typeof useThemeMode> }) {
       }
     },
     [fail, notify],
+  );
+
+  /**
+   * Synchronisation de la liste, une seule à la fois par dossier (lot RC2) :
+   * une demande pendant qu'elle tourne est notée et refaite une fois après.
+   * Dix suppressions à la suite empilaient dix synchronisations de la même
+   * boîte sur la même connexion (jusqu'à 17 secondes d'attente).
+   */
+  const listInFlight = useRef<{ id: string; again: boolean } | null>(null);
+  const reloadMessagesRef = useRef<(id: string) => Promise<void>>(async () => {});
+  const reloadMessages = useCallback(
+    async (id: string) => {
+      const running = listInFlight.current;
+      if (running?.id === id) {
+        running.again = true;
+        return;
+      }
+      listInFlight.current = { id, again: false };
+      try {
+        await syncList(id);
+      } finally {
+        const again = listInFlight.current?.id === id && listInFlight.current.again;
+        if (listInFlight.current?.id === id) listInFlight.current = null;
+        if (again) void reloadMessagesRef.current(id);
+      }
+    },
+    [syncList],
+  );
+  reloadMessagesRef.current = reloadMessages;
+
+  /**
+   * Liste d'un dossier relue dans le cache seul (lot RC2) : après un
+   * déplacement ou une suppression, le cache est déjà à jour, inutile
+   * d'interroger le serveur.
+   */
+  const reloadFromCache = useCallback(
+    async (id: string) => {
+      const sources = isUnified(id) ? members(id, foldersRef.current).map((f) => f.id) : [id];
+      try {
+        const cached = await Promise.all(sources.map((s) => api.listMessages(s)));
+        if (folderRef.current === id) setMessages((old) => sameList(old, mergeLists(cached)));
+      } catch (e) {
+        fail(e);
+      }
+    },
+    [fail],
   );
 
   /**
@@ -697,6 +777,28 @@ function Shell({ theme }: { theme: ReturnType<typeof useThemeMode> }) {
     };
   }, [flushPending, runPrefetch]);
 
+  // Pastille sur l'icône de la barre des tâches (Windows, lot RC2) : non lus
+  // des boîtes de réception de tous les comptes.
+  const inboxUnread = useMemo(() => folders.reduce((n, f) => (f.role === "inbox" ? n + f.unread : n), 0), [folders]);
+  useEffect(() => {
+    api.setUnreadBadge(inboxUnread).catch(() => {});
+  }, [inboxUnread]);
+
+  // Actions restées en attente du réseau : nouvel essai chaque minute, sans
+  // attendre la synchronisation suivante (lot RC2 : sinon elles attendaient
+  // jusqu'à quinze minutes, et les messages concernés semblaient revenus).
+  useEffect(() => {
+    if (pendingActions === 0) return;
+    const timer = window.setInterval(async () => {
+      const done = await flushPending();
+      if (done > 0) {
+        void reloadFolders();
+        if (folderRef.current) void reloadMessages(folderRef.current);
+      }
+    }, 60_000);
+    return () => window.clearInterval(timer);
+  }, [pendingActions, flushPending, reloadFolders, reloadMessages]);
+
   // Synchronisation automatique (fréquence réglée dans Paramètres › Courrier), puis contenu des nouveaux messages.
   const mailSettings = useMailSettings();
   const { syncMinutes } = mailSettings;
@@ -865,7 +967,8 @@ function Shell({ theme }: { theme: ReturnType<typeof useThemeMode> }) {
     try {
       await afterMove(await call(), where, ids);
     } catch (e) {
-      fail(e);
+      api.logUiError(String(e)).catch(() => {});
+      replaceToast("move-error", t("Erreur"), String(e), "error");
     } finally {
       hide(ids, false);
     }
@@ -875,7 +978,8 @@ function Shell({ theme }: { theme: ReturnType<typeof useThemeMode> }) {
     const n = report.moved.length;
     const queued = report.queued ?? 0;
     if (queued > 0) {
-      notify(
+      replaceToast(
+        "move-queued",
         queued > 1
           ? t("{n} déplacements en attente", { n: queued })
           : t("{n} déplacement en attente", { n: queued }),
@@ -890,22 +994,13 @@ function Shell({ theme }: { theme: ReturnType<typeof useThemeMode> }) {
     // marque « en cours » ne soit levée (pas de réapparition fugitive).
     setMessages((list) => (list.some((m) => gone.has(m.id)) ? list.filter((m) => !gone.has(m.id)) : list));
     setSearchResults((list) => (list ? list.filter((m) => !gone.has(m.id)) : list));
-    if (n > 0) {
-      const detail =
-        report.crossAccount > 0
-          ? report.crossAccount > 1
-            ? t("{n} copiés vers un autre compte puis supprimés de la source", { n: report.crossAccount })
-            : t("{n} copié vers un autre compte puis supprimé de la source", { n: report.crossAccount })
-          : t("Déplacement effectué sur le serveur");
-      notify(
-        n > 1 ? t("{n} éléments déplacés vers {where}", { n, where }) : t("{n} élément déplacé vers {where}", { n, where }),
-        detail,
-      );
-    }
+    // Réussite : dite dans la barre d'état, cumulée tant qu'elle s'affiche,
+    // plutôt qu'un avis par suppression qui s'empilait (lot RC2).
+    if (n > 0) setMoveNote((prev) => ({ where, n: prev && prev.where === where ? prev.n + n : n, at: Date.now() }));
     if (report.failed.length > 0) {
-      notify(t("{n} échec(s)", { n: report.failed.length }), report.failed.map((f) => f.reason).join("\n"), "error");
+      replaceToast("move-failed", t("{n} échec(s)", { n: report.failed.length }), report.failed.map((f) => f.reason).join("\n"), "error");
     }
-    if (folderId) await reloadMessages(folderId);
+    if (folderId) await reloadFromCache(folderId);
     void reloadFolders();
   };
 
@@ -1129,7 +1224,8 @@ function Shell({ theme }: { theme: ReturnType<typeof useThemeMode> }) {
     setCurrent((c) => (c && ids.includes(c.id) ? null : c));
     try {
       const removed = await api.deleteForever(ids);
-      notify(removed > 1 ? t("{n} éléments supprimés", { n: removed }) : t("{n} élément supprimé", { n: removed }));
+      // Dans la barre d'état, cumulé, comme les déplacements (lot RC2).
+      if (removed > 0) setMoveNote((prev) => ({ where: "", n: prev && prev.where === "" ? prev.n + removed : removed, at: Date.now() }));
       const gone = new Set(ids);
       setMessages((list) => list.filter((m) => !gone.has(m.id)));
       setSearchResults((list) => (list ? list.filter((m) => !gone.has(m.id)) : list));
@@ -1138,7 +1234,7 @@ function Shell({ theme }: { theme: ReturnType<typeof useThemeMode> }) {
     } finally {
       hide(ids, false);
     }
-    if (folderId) await reloadMessages(folderId);
+    if (folderId) await reloadFromCache(folderId);
     void reloadFolders();
   };
 
@@ -2793,6 +2889,17 @@ function Shell({ theme }: { theme: ReturnType<typeof useThemeMode> }) {
         syncing={foldersLoading || syncingList}
         offlinePending={offlinePending}
         pendingActions={pendingActions}
+        note={
+          !moveNote
+            ? undefined
+            : moveNote.where === ""
+              ? moveNote.n > 1
+                ? t("{n} éléments supprimés", { n: moveNote.n })
+                : t("{n} élément supprimé", { n: moveNote.n })
+              : moveNote.n > 1
+                ? t("{n} éléments déplacés vers {where}", { n: moveNote.n, where: moveNote.where })
+                : t("{n} élément déplacé vers {where}", { n: moveNote.n, where: moveNote.where })
+        }
         accountCount={accounts.length}
         accountName={(id) => accounts.find((a) => a.id === id)?.name}
       />

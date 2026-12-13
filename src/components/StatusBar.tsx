@@ -17,6 +17,8 @@ interface Props {
   offlinePending: number | null;
   /** Messages concernés par des actions faites hors connexion, pas encore sur le serveur. */
   pendingActions: number;
+  /** Résultat de la dernière action (déplacements réussis, lot RC2), effacé après quelques secondes. */
+  note?: string;
   accountCount: number;
   /** Nom d'un compte, pour « Absence active » (lot AB). */
   accountName?: (id: string) => string | undefined;
@@ -44,6 +46,13 @@ export function StatusBar(p: Props) {
     <footer className="statusbar">
       <span className={p.offline ? "status-dot off" : "status-dot on"} />
       <span>{p.offline ? t("Hors ligne — messages enregistrés") : t("Connecté")}</span>
+      <span className="status-item status-note" role="status" aria-live="polite">
+        {p.note && (
+          <>
+            <Icon name="done" size={16} /> {p.note}
+          </>
+        )}
+      </span>
       {!p.offline && p.syncing && slow ? (
         <span className="status-item">
           <LibrixSpinner size={14} label={t("Synchronisation…")} />

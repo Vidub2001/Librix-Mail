@@ -199,6 +199,69 @@ test("G1 : un expéditeur refusé par DMARC est signalé", async ({ page }) => {
   await expect(page.getByText("Expéditeur non vérifié")).toHaveCount(0);
 });
 
+test("RC2 : le survol d'un message ne change pas la hauteur des lignes", async ({ page }) => {
+  const row = page.locator(".list-scroll .msg").first();
+  await expect(row).toBeVisible();
+  const next = page.locator(".list-scroll .msg").nth(1);
+  const before = await next.boundingBox();
+  await row.hover();
+  await expect(row.locator(".msg-actions")).toBeVisible();
+  const after = await next.boundingBox();
+  expect(after?.y).toBe(before?.y);
+});
+
+test("RC2 : Contacts, la fiche et la barre des lettres à gauche de la grille", async ({ page }) => {
+  await page.getByRole("button", { name: "Contacts", exact: true }).click();
+  const cards = page.locator(".contacts-cards");
+  await cards.getByText("Marie Dupont").click();
+  const detail = page.locator(".contact-detail");
+  await expect(detail).toBeVisible();
+  const x = async (selector: string) => (await page.locator(selector).boundingBox())?.x ?? -1;
+  expect(await x(".contacts-list"), "carnets d'abord").toBeLessThan(await x(".contact-detail"));
+  expect(await x(".contact-detail"), "fiche avant la grille").toBeLessThan(await x(".contacts-cards"));
+  expect(await x(".contacts-letters"), "lettres avant les cartes").toBeLessThan(await x(".contacts-scroll"));
+  // Ordre de tabulation : la fiche passe avant la grille, comme à l'écran.
+  const order = await page.evaluate(() => {
+    const d = document.querySelector(".contact-detail");
+    const g = document.querySelector(".contacts-cards");
+    return d && g ? d.compareDocumentPosition(g) & Node.DOCUMENT_POSITION_FOLLOWING : 0;
+  });
+  expect(order, "fiche avant la grille dans le document").toBeTruthy();
+});
+
+test("DO : pendant un glisser, un dossier replié s'ouvre après un arrêt, pas au passage, puis se referme", async ({ page }) => {
+  const tree = page.getByRole("tree");
+  const row = (name: string) => tree.locator(".folder-row", { has: page.locator(".folder-name", { hasText: new RegExp(`^${name}$`) }) });
+  const clients = row("Clients");
+  const clientA = row("Client A");
+  // « Clients » replié : « Client A » caché.
+  await expect(clients).toHaveAttribute("aria-expanded", "true");
+  await clients.locator(".folder-chevron").click();
+  await expect(clientA).toHaveCount(0);
+
+  // Glisser joué par les événements HTML (dragstart, dragover, drop) : le
+  // glisser à la souris de Playwright ne les produit pas de façon fiable.
+  const list = page.getByRole("listbox", { name: "Messages" });
+  const message = list.locator('[draggable="true"]').filter({ hasText: "Pièces manquantes pour la clôture" });
+  const dataTransfer = await page.evaluateHandle(() => new DataTransfer());
+  await message.dispatchEvent("dragstart", { dataTransfer });
+  // Simple passage : rien ne s'ouvre.
+  await clients.dispatchEvent("dragover", { dataTransfer });
+  await page.waitForTimeout(200);
+  await row("Factures").dispatchEvent("dragover", { dataTransfer });
+  await page.waitForTimeout(800);
+  await expect(clientA).toHaveCount(0);
+  // Arrêt sur « Clients » : il s'ouvre, on dépose dans « Client A ».
+  await clients.dispatchEvent("dragover", { dataTransfer });
+  await expect(clientA).toBeVisible({ timeout: 3000 });
+  await clientA.dispatchEvent("dragover", { dataTransfer });
+  await clientA.dispatchEvent("drop", { dataTransfer });
+  await expect(page.locator(".statusbar").getByText("déplacé vers « Client A »")).toBeVisible();
+  // Fin du glisser : « Clients » se referme, son état enregistré n'a pas changé.
+  await expect(clientA).toHaveCount(0);
+  await expect(clients).toHaveAttribute("aria-expanded", "false");
+});
+
 test("E6 : recherche dans tous les dossiers, puis retour à la boîte", async ({ page }) => {
   await expect(page.getByText("Votre relevé d'octobre est disponible")).toBeVisible();
   const search = page.getByPlaceholder("Rechercher partout");
@@ -218,7 +281,7 @@ test("E6 : déplacer un message vers un dossier d'un autre nom", async ({ page }
   await page.getByTitle("Déplacer vers").click();
   await page.getByRole("menuitem", { name: "Clients", exact: true }).click();
   // Titre de la notification (le texte est aussi lu par la zone annoncée aux lecteurs d'écran).
-  await expect(page.locator(".fui-ToastTitle").getByText("1 élément déplacé vers « Clients » (OVH pro)", { exact: true })).toBeVisible();
+  await expect(page.locator(".statusbar").getByText("1 élément déplacé vers « Clients » (OVH pro)")).toBeVisible();
   // Plus dans la boîte de réception unifiée.
   await expect(list.getByText("Pièces manquantes pour la clôture")).toHaveCount(0);
 });
@@ -563,7 +626,7 @@ test("Q : clic droit › Déplacer, recherche parmi les dossiers puis dossier r�
   // « Client A » ne contient pas « lients » : un seul dossier reste.
   await expect(folders.getByRole("option")).toHaveCount(1);
   await page.keyboard.press("Enter");
-  await expect(page.locator(".fui-ToastTitle").getByText("1 élément déplacé vers « Clients » (OVH pro)", { exact: true })).toBeVisible();
+  await expect(page.locator(".statusbar").getByText("1 élément déplacé vers « Clients » (OVH pro)")).toBeVisible();
   await expect(list.getByText("Pièces manquantes pour la clôture")).toHaveCount(0);
   // Au clic droit suivant, « Clients » est dans les récents.
   await list.getByText("Repas de dimanche").click({ button: "right" });

@@ -62,7 +62,7 @@ Flatpak: `flatpak install --user ./Librix.Mail_x86_64.flatpak`. Snap: then conne
 Flatpak and Snap data are kept apart from the `.deb` installation: to switch, export a backup
 (Settings › Backup) and import it into the new installation.
 
-> **Status:** version 0.7.1, used every day by its author. Feedback and bug reports are welcome.
+> **Status:** version 0.7.2, used every day by its author. Feedback and bug reports are welcome.
 
 ## Features
 
@@ -162,7 +162,7 @@ Flatpak and Snap data are kept apart from the `.deb` installation: to switch, ex
 - **Calendar column** next to the messages: month with week numbers, the week's events and the
   open tasks; shown or hidden from the toolbar.
 - Contacts per account, with given and family names (display order configurable): address books
-  and groups on the left, all contacts in a grid sorted by letter, the open card on the right.
+  and groups on the left, the open card next to them, all contacts in a grid sorted by letter on the right.
 - **Contact groups**: picked in “To”, “Cc” or “Bcc”, they are replaced by their members' addresses;
   synchronised over CardDAV, or kept on this computer.
 

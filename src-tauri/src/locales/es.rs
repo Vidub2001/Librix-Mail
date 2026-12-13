@@ -177,6 +177,8 @@ pub(super) static ES: &[(&str, &str)] = &[
     ("imbrication trop profonde", "anidamiento demasiado profundo"),
     ("{e} (Snap : autorisez l'accès au trousseau avec « snap connect librixmail:password-manager-service »)", "{e} (Snap: permita el acceso al llavero con «snap connect librixmail:password-manager-service»)"),
     ("impossible d'ouvrir le fichier : {e}", "no se puede abrir el archivo: {e}"),
+    ("impossible d'ouvrir le dossier : {e}", "no se puede abrir la carpeta: {e}"),
+    ("Journal indisponible", "Registro no disponible"),
     ("impossible d'ouvrir le navigateur : {e}", "No se puede abrir el navegador: {e}"),
     ("l'agenda", "el calendario"),
     ("le courrier", "el correo"),

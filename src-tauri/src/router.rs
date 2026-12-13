@@ -193,7 +193,17 @@ impl ImapAccount {
         loop {
             attempt += 1;
             if session.is_none() {
-                *session = Some(open_session(&self.config.imap)?);
+                // Journal (lot RC2) : connexions ouvertes, refusées ou perdues.
+                match open_session(&self.config.imap) {
+                    Ok(s) => {
+                        crate::diag::detail(&format_args!("connexion IMAP ouverte : {} ({lane:?})", self.config.id));
+                        *session = Some(s);
+                    }
+                    Err(e) => {
+                        crate::diag::report(&format_args!("connexion IMAP impossible : {} ({lane:?}) : {e}", self.config.id));
+                        return Err(e);
+                    }
+                }
             }
             let result = op(session.as_mut().expect("session ouverte juste avant"));
             // Alertes du serveur reçues pendant l'opération (connexion comprise) :
@@ -207,6 +217,10 @@ impl ImapAccount {
                 Ok(value) => return Ok(value),
                 Err(e) if e.is_connection_lost() => {
                     *session = None;
+                    crate::diag::report(&format_args!(
+                        "connexion IMAP perdue : {} ({lane:?}), essai {attempt} sur {tries} : {e}",
+                        self.config.id
+                    ));
                     if attempt >= tries {
                         return Err(e.to_string());
                     }
@@ -216,6 +230,7 @@ impl ImapAccount {
                 // la sienne. On repart d'une connexion neuve (relecture Y7).
                 Err(e @ imap_lite::Error::Protocol(_)) => {
                     *session = None;
+                    crate::diag::report(&format_args!("réponse IMAP illisible : {} ({lane:?}) : {e}", self.config.id));
                     return Err(e.to_string());
                 }
                 Err(e) => return Err(e.to_string()),
@@ -293,7 +308,8 @@ fn append_once(
     s.append(mailbox, flags, date, raw)
 }
 
-/// Premier dépôt d'une copie, ou nouvel essai (la précédente a pu aboutir).
+/// Premier essai, ou nouvel essai d'une opération dont la précédente a pu
+/// aboutir : dépôt d'une copie, déplacement rejoué au retour du réseau (lot RC2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Attempt {
     First,
@@ -394,9 +410,14 @@ fn on_present(
         Err(e) => return Err(e),
     };
     ensure_selected(s, mailbox, known)?;
-    let present = present_uids(s, uids)?;
+    let present = present_uids(s, uids).inspect_err(|e| {
+        // Journal (lot RC2) : la vérification elle-même refusée.
+        crate::diag::report(&format_args!("{mailbox} : refus « {refusal} », puis recherche des messages présents refusée : {e}"));
+    })?;
     let (rest, gone): (Vec<u32>, Vec<u32>) = uids.iter().copied().partition(|u| present.contains(u));
     if gone.is_empty() {
+        // Journal (lot RC2) : refus alors que tous les messages sont encore là.
+        crate::diag::report(&format_args!("{mailbox} : refus « {refusal} » ; {} message(s) pourtant présents sur le serveur", rest.len()));
         return Err(imap_lite::Error::No(refusal));
     }
     if !rest.is_empty() {
@@ -582,6 +603,8 @@ fn refresh_known(s: &mut Session, min: u32, plan: FlagPlan, first_since_launch: 
 
 /// Synchronise un dossier : nouveaux messages, états lu/suivi, suppressions.
 fn sync_mailbox(account: &ImapAccount, cache: &Mutex<Cache>, mailbox: &str) -> Result<(), MailError> {
+    // Durée notée au journal détaillé (lot RC2) : repère des synchronisations lentes.
+    let started = std::time::Instant::now();
     let account_id = account.config.id.clone();
     let mailbox = mailbox.to_string();
     if account.is_gmail_all(&mailbox) {
@@ -681,6 +704,11 @@ fn sync_mailbox(account: &ImapAccount, cache: &Mutex<Cache>, mailbox: &str) -> R
             c.set_modseq_state(&account_id, &mailbox, modseq, info.exists)
         })
         .map_err(backend)?;
+    crate::diag::detail(&format_args!(
+        "synchronisation de {account_id}:{mailbox} : {} nouveau(x) message(s) en {} ms",
+        headers.len(),
+        started.elapsed().as_millis()
+    ));
     backfill_thread_headers(account, cache, &account_id, &mailbox);
     guard(&account.verified).insert(mailbox);
     Ok(())
@@ -2883,6 +2911,9 @@ impl Router {
                     arg: destination,
                     value: true,
                 };
+                // Trace de la cause (lot RC2) : sans elle, une action restée en
+                // attente ne laissait rien pour comprendre pourquoi.
+                crate::diag::report(&format_args!("déplacement mis en attente (compte {}) : {}", r.account, f.reason));
                 self.cache().pending_push(&action).map_err(backend)?;
             }
             if !journaled {
@@ -2891,6 +2922,20 @@ impl Router {
             }
             report.queued += 1;
         }
+        // Journal (lot RC2) : chaque refus, et le bilan en mode détaillé.
+        for f in &report.failed {
+            let place =
+                self.imap_ref(f.id).map_or_else(|_| format!("message #{}", f.id), |r| format!("{}:{} UID {}", r.account, r.mailbox, r.uid));
+            crate::diag::report(&format_args!("déplacement refusé ({place}) : {}", f.reason));
+        }
+        crate::diag::detail(&format_args!(
+            "déplacement vers {} : {} fait(s) dont {} vers un autre compte, {} en attente, {} refusé(s)",
+            target.map_or_else(|| format!("{role:?}"), str::to_string),
+            report.moved.len(),
+            report.cross_account,
+            report.queued,
+            report.failed.len()
+        ));
         Ok(report)
     }
 
@@ -3026,11 +3071,14 @@ impl Router {
     }
 
     /// Au retour du réseau : reprend les déplacements interrompus, puis rejoue
-    /// les actions faites hors connexion, dans l'ordre. S'arrête à la première
-    /// erreur réseau (tout le reste attend la prochaine fois).
+    /// les actions faites hors connexion, dans l'ordre. Une erreur réseau ne met
+    /// en attente que le compte concerné : ses actions suivantes attendent la
+    /// prochaine fois (l'ordre est gardé), celles des autres comptes passent
+    /// (lot RC2 : un compte injoignable bloquait tous les autres).
     pub fn flush_pending(&self, journal: &Mutex<Journal>) -> FlushReport {
         let mut report = FlushReport::default();
         let mut shared = SharedJournal(journal);
+        let mut offline: HashSet<String> = HashSet::new();
         if shared.unfinished_count() > 0 {
             let resumed = mail_core::resume_moves(&mut self.backend(), &mut shared);
             report.done = report.done.saturating_add(u32::try_from(resumed.moved.len()).unwrap_or(u32::MAX));
@@ -3038,11 +3086,15 @@ impl Router {
         // Copies de messages envoyés : le premier essai cherche déjà la copie par
         // son `Message-ID` (le dépôt interrompu a pu aboutir), pour ne pas la doubler.
         for copy in self.cache().sent_pending().unwrap_or_default() {
+            if offline.contains(&copy.account) {
+                continue;
+            }
             let outcome = self.deposit_sent(&copy.account, &copy.mailbox, copy.date, &copy.raw, Attempt::Again);
             match outcome {
                 Err(e) if is_network_error(&e) => {
-                    report.remaining = self.pending_count().saturating_add(u32::try_from(shared.unfinished_count()).unwrap_or(u32::MAX));
-                    return report;
+                    crate::diag::report(&format_args!("copie d'un message envoyé toujours en attente (compte {}) : {e}", copy.account));
+                    offline.insert(copy.account);
+                    continue;
                 }
                 Err(e) => crate::diag::report(&format_args!("copie d'un message envoyé abandonnée : {e}")),
                 Ok(()) => report.done += 1,
@@ -3051,6 +3103,9 @@ impl Router {
         }
         let actions = self.cache().pending_actions().unwrap_or_default();
         for action in actions {
+            if offline.contains(&action.account) {
+                continue;
+            }
             let outcome: Result<(), String> = match action.kind.as_str() {
                 "flag" => {
                     let op = format!("{}FLAGS.SILENT ({})", if action.value { "+" } else { "-" }, action.arg);
@@ -3077,8 +3132,13 @@ impl Router {
                     // Verrou du cache rendu avant celui du journal (qui prend ensuite
                     // celui du cache pour s'enregistrer : jamais dans l'autre ordre).
                     let ids: Vec<MessageId> = ids.into_iter().filter(|id| !shared.is_moving(*id)).collect();
+                    let same_account = Self::split_folder(&action.arg).is_ok_and(|(account, _)| account == action.account);
                     if ids.is_empty() {
                         Ok(())
+                    } else if same_account {
+                        // Rejeu : la copie a pu être faite avant la panne ; un message
+                        // déjà dans la cible n'est que retiré de la source (lot RC2).
+                        self.move_within_account(&ids, &action.arg, Attempt::Again).map(|_| ()).map_err(|e| e.to_string())
                     } else {
                         match mail_core::move_messages(&mut self.backend(), &mut shared, &ids, &action.arg) {
                             // Panne réseau : l'action attend le retour du réseau. Refus du
@@ -3096,15 +3156,26 @@ impl Router {
                 _ => Ok(()),
             };
             match outcome {
-                Err(e) if is_network_error(&e) => break,
+                Err(e) if is_network_error(&e) => {
+                    crate::diag::report(&format_args!("action « {} » toujours en attente (compte {}) : {e}", action.kind, action.account));
+                    offline.insert(action.account);
+                }
                 // Réussi, ou refusé pour de bon (message disparu…) : l'action est retirée.
                 other => {
+                    if other.is_ok() {
+                        crate::diag::detail(&format_args!("action « {} » rejouée (compte {})", action.kind, action.account));
+                    }
+                    // Retirée d'abord : tant qu'elle est en attente, le cache
+                    // écarte le message (lot RC2) et le relire serait sans effet.
+                    let _ = self.cache().pending_remove(action.id);
                     // Déplacement refusé : le message, retiré d'avance de son
                     // dossier, y est toujours sur le serveur ; il réapparaît (Y4).
-                    if other.is_err() && action.kind == "move" {
-                        self.restore_headers(&action.account, &action.mailbox, &action.uids);
+                    if let Err(e) = &other {
+                        crate::diag::report(&format_args!("action « {} » abandonnée (compte {}) : {e}", action.kind, action.account));
+                        if action.kind == "move" {
+                            self.restore_headers(&action.account, &action.mailbox, &action.uids);
+                        }
                     }
-                    let _ = self.cache().pending_remove(action.id);
                     report.done += 1;
                 }
             }
@@ -3166,6 +3237,7 @@ impl Router {
                 }
                 // Hors connexion : appliqué ici tout de suite, sur le serveur au retour du réseau.
                 Err(e) if is_network_error(&e) => {
+                    crate::diag::report(&format_args!("marque « {flag} » mise en attente (compte {account}) : {e}"));
                     let action = PendingAction {
                         id: 0,
                         kind: "flag".into(),
@@ -3180,6 +3252,11 @@ impl Router {
                 Err(e) => return Err(backend(e)),
             }
 
+            crate::diag::detail(&format_args!(
+                "marque « {flag} » {} sur {} message(s) de {account}:{mailbox}",
+                if on { "posée" } else { "retirée" },
+                uids.len()
+            ));
             let mut c = self.cache();
             let mut delta = 0i64;
             for uid in &uids {
@@ -3302,13 +3379,21 @@ impl Router {
     }
 
     pub fn native_move(&self, ids: &[MessageId], target: &str) -> mail_core::Result<Vec<MessageId>> {
+        self.move_within_account(ids, target, Attempt::First)
+    }
+
+    /// Déplacement dans un même compte. `Attempt::Again` : la copie a pu
+    /// être faite par un essai précédent (action rejouée) ; les messages déjà
+    /// dans la cible (même `Message-ID`) ne sont alors que retirés de la source.
+    fn move_within_account(&self, ids: &[MessageId], target: &str, attempt: Attempt) -> mail_core::Result<Vec<MessageId>> {
         let (_, target_mailbox) = Self::split_folder(target)?;
         for (account, mailbox, uids) in self.by_folder(ids)? {
             let known = self.known_validity(&account, &mailbox);
             // Vers « Éléments supprimés » : dossier d'origine noté pour « Restaurer ».
             let to_trash = mailbox != target_mailbox && self.folder_by_role(&account, FolderRole::Trash).as_deref() == Some(target);
             let mut origins: Vec<(u32, String)> = Vec::new();
-            let mut attempts = 0;
+            // Un rejeu commence comme un deuxième essai (voir `move_once`).
+            let mut attempts = u32::from(attempt == Attempt::Again);
             self.imap_account(&account)?
                 .run(Lane::User, |s| {
                     ensure_selected(s, &mailbox, known)?;
@@ -3322,6 +3407,11 @@ impl Router {
                     on_present(s, &mailbox, known, &uids, |s, uids| move_once(s, &mut attempts, &mailbox, known, uids, &target_mailbox))
                 })
                 .map_err(backend)?;
+            crate::diag::detail(&format_args!(
+                "déplacement : {} message(s) de {account}:{mailbox} vers {target}{}",
+                uids.len(),
+                if attempt == Attempt::Again { " (rejoué)" } else { "" }
+            ));
             // Les messages ont quitté ce dossier (déplacés, ou déjà disparus du
             // serveur) ; la cible les recevra à sa synchronisation.
             // Une seule transaction pour tout le dossier (audit P4).
@@ -3667,6 +3757,11 @@ mod tests {
         /// Serveur sans l'extension `MOVE` : déplacement par copie, puis suppression.
         fn without_move(found: Option<u32>, fetch: String) -> (Session, Arc<Mutex<Vec<String>>>) {
             let received = Arc::new(Mutex::new(Vec::new()));
+            (Self::without_move_logged(found, fetch, &received), received)
+        }
+
+        /// Comme [`Scripted::without_move`], avec un journal partagé entre connexions.
+        fn without_move_logged(found: Option<u32>, fetch: String, received: &Arc<Mutex<Vec<String>>>) -> Session {
             let server = Scripted {
                 to_client: b"* OK [CAPABILITY IMAP4rev1 UIDPLUS] pret\r\n".iter().copied().collect(),
                 line: Vec::new(),
@@ -3679,10 +3774,10 @@ mod tests {
                 slow_select: None,
                 tick: None,
                 stalled_until: None,
-                received: Arc::clone(&received),
+                received: Arc::clone(received),
             };
             let stream: Box<dyn crate::transport::Stream> = Box::new(server);
-            (imap_lite::Client::connect(stream).expect("accueil du serveur joué"), received)
+            imap_lite::Client::connect(stream).expect("accueil du serveur joué")
         }
 
         /// Serveur dont la sélection du dossier `folder` prend `delay` (lot J14).
@@ -4251,6 +4346,39 @@ mod tests {
         let (mut s, _) = Scripted::refusing(&["RENAME"]);
         let mut attempts = 1;
         assert!(rename_once(&mut s, &mut attempts, "Clients", "Archives").is_err(), "« Clients » existe encore");
+    }
+
+    #[test]
+    fn rc2_deplacement_rejoue_sans_doublon() {
+        // Serveur sans MOVE (Mailo) : la copie vers « Archive » avait abouti,
+        // le retrait de l'original non. Rejoué au retour du réseau, le
+        // déplacement ne recopie pas le message déjà dans la cible (lot RC2).
+        let cache = Arc::new(Mutex::new(Cache::in_memory().unwrap()));
+        let tree = build_folders("mailo", vec![entry("INBOX", &[]), entry("Archive", &[])]);
+        lock_cache(&cache).save_folders("mailo", &tree).unwrap();
+        let router = Router::new(vec![config("mailo")], Arc::clone(&cache));
+        lock_cache(&cache)
+            .pending_push(&crate::cache::PendingAction {
+                id: 0,
+                kind: "move".into(),
+                account: "mailo".into(),
+                mailbox: "INBOX".into(),
+                uids: vec![5],
+                arg: "mailo:Archive".into(),
+                value: true,
+            })
+            .unwrap();
+        let received = Arc::new(Mutex::new(Vec::new()));
+        let log = Arc::clone(&received);
+        TEST_SERVER.with(|s| *s.borrow_mut() = Some(Box::new(move || Scripted::without_move_logged(Some(9), message_id_of_5(), &log))));
+        let report = router.flush_pending(&Mutex::new(Journal::default()));
+        TEST_SERVER.with(|s| *s.borrow_mut() = None);
+
+        assert_eq!(report.done, 1, "action retirée de la file");
+        assert_eq!(report.remaining, 0);
+        assert_eq!(count(&received, "UID COPY"), 0, "pas de seconde copie : {:?}", received.lock().unwrap());
+        assert_eq!(count(&received, "UID STORE"), 1, "original marqué supprimé");
+        assert_eq!(count(&received, "UID EXPUNGE"), 1, "original retiré");
     }
 
     #[test]

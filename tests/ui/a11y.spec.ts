@@ -20,6 +20,9 @@ async function check(page: Page, screen: string, found: string[]) {
 for (const theme of THEMES) {
   for (const mode of MODES) {
     test(`IF5 : contrastes et noms accessibles, thème ${theme} ${mode}`, async ({ page }) => {
+      // Une dizaine d'écrans mesurés à la suite : 20 à 30 s sur un agent chargé,
+      // contre 30 s de délai par défaut (Jenkins, 13 décembre 2026). Délai triplé.
+      test.slow();
       await page.addInitScript(
         ([name, m]) => {
           localStorage.setItem("librix.themeName", name);

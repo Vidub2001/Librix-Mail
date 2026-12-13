@@ -62,7 +62,7 @@ Flatpak: `flatpak install --user ./Librix.Mail_x86_64.flatpak`. Snap: después c
 Los datos del Flatpak y del Snap están separados de los del `.deb`: para cambiar, exporta una copia de seguridad
 (Ajustes › Copia de seguridad) e impórtala en la nueva instalación.
 
-> **Estado:** versión 0.7.1, usada a diario por su autor. Se agradecen los comentarios y los avisos de errores.
+> **Estado:** versión 0.7.2, usada a diario por su autor. Se agradecen los comentarios y los avisos de errores.
 
 ## Funciones
 
@@ -170,8 +170,8 @@ Los datos del Flatpak y del Snap están separados de los del `.deb`: para cambia
   semana, las citas de la semana y las tareas pendientes; se muestra u oculta desde la barra de
   acciones.
 - Contactos por cuenta, con nombre y apellidos (orden de visualización configurable): libretas y
-  grupos a la izquierda, todos los contactos en una cuadrícula ordenada por letra, la ficha abierta
-  a la derecha.
+  grupos a la izquierda, la ficha abierta a su lado, todos los contactos en una cuadrícula ordenada
+  por letra a la derecha.
 - **Grupos de contactos**: elegidos en «Para», «CC» o «CCO», se sustituyen por las direcciones de
   sus miembros; sincronizados por CardDAV, o guardados en este equipo.
 

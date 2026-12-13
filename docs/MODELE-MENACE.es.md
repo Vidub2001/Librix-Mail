@@ -120,6 +120,8 @@ Una copia de seguridad, un cofre portátil, una invitación o una tarjeta de con
 - Archivos temporales de los adjuntos borrados al cerrar; en modo portátil, carpeta con nombre impredecible, sin seguir enlaces simbólicos (véase más arriba).
 - Caché local cifrada con `SQLCipher`, clave en el llavero; si el llavero no responde, la caché se abre sin cifrar y la interfaz lo indica al iniciar (auditoría 0.5.0). Archivos S/MIME (`correspondants.json`, fichas de las cuentas) en `0600`.
 - Una desconexión es definitiva: una renovación de token que termina después no escribe nada (`auth.rs`).
+- Registro en disco (`logfile.rs`, lote RC2): carpeta `logs` de los datos de la aplicación (en modo portátil, `data/logs`), archivos en `0600` en Linux, cinco archivos de 1 MB como máximo. Solo recibe textos de diagnóstico ya limpiados: nunca una contraseña, un token, un comando de autenticación ni el contenido de un mensaje. Las direcciones se reducen a su primera letra y a su dominio; solo el modo detallado, activado por el usuario, las conserva completas, y se desactiva solo al cabo de 24 horas.
+- Versión portátil en Windows: el único rastro en el PC es la declaración de las notificaciones en el registro del usuario (`HKCU\Software\Classes\AppUserModelId\fr.librixmail.portable`, nombre e icono), retirada al cerrar (lote RC2). Estas dos llamadas al registro son código `unsafe`, una llamada por bloque, cada una justificada (`portable.rs`).
 
 ### Una dependencia comprometida o vulnerable
 

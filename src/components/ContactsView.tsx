@@ -400,94 +400,6 @@ export function ContactsView({ accounts, onWrite, notify, version }: Props) {
         </div>
       </section>
 
-      <section className="pane contacts-cards" aria-label={heading}>
-        <div className="contacts-cards-head">
-          <h2>{heading}</h2>
-          <span className="muted">{cardCount > 1 ? t("{n} contacts", { n: cardCount }) : t("{n} contact", { n: cardCount })}</span>
-        </div>
-        <div className="contacts-cards-body">
-          <div
-            className="contacts-scroll"
-            onScroll={(e) => {
-              // Section dont le titre a passé le haut de la grille : la lettre courante.
-              const top = e.currentTarget.getBoundingClientRect().top + 4;
-              let at: string | null = null;
-              for (const section of e.currentTarget.querySelectorAll<HTMLElement>("[data-letter]")) {
-                if (section.getBoundingClientRect().top <= top) at = section.dataset.letter ?? null;
-                else break;
-              }
-              if (at !== atLetter) setAtLetter(at);
-            }}
-          >
-            {list === null && <LibrixSpinner size={28} className="list-loading" aria-label={t("Chargement")} />}
-            {list !== null && cardCount === 0 && <div className="list-empty">{query ? t("Aucun résultat.") : t("Aucun contact.")}</div>}
-            {cards.map(([letter, items]) => (
-              <div key={letter} id={`contacts-letter-${letter}`} data-letter={letter}>
-                <div className="group-label">{letter}</div>
-                <div className="contacts-grid">
-                  {items.map((c) => (
-                    <button
-                      key={c.id}
-                      type="button"
-                      className={c.id === selected ? "contact-row selected" : "contact-row"}
-                      // Clavier (lot IF2) : la liste est un seul arrêt de tabulation ; ↑ ↓ Début Fin
-                      // passent d'une carte à l'autre, Entrée ouvre la fiche.
-                      tabIndex={c.id === tabStop ? 0 : -1}
-                      onKeyDown={(e) => {
-                        if (e.ctrlKey || e.altKey || e.metaKey) return;
-                        // Touche Menu ou Maj+F10 : menu contextuel de la carte (lot IF3).
-                        if (isMenuKey(e)) {
-                          e.preventDefault();
-                          const box = e.currentTarget.getBoundingClientRect();
-                          setMenu({ c, x: box.left + 24, y: box.bottom });
-                          return;
-                        }
-                        const list = e.currentTarget.closest<HTMLElement>(".contacts-scroll");
-                        const key = e.key === "ArrowRight" ? "ArrowDown" : e.key === "ArrowLeft" ? "ArrowUp" : e.key;
-                        if (list && moveFocus(list, ".contact-row", key)) e.preventDefault();
-                      }}
-                      onContextMenu={(e) => {
-                        e.preventDefault();
-                        setMenu({ c, x: e.clientX, y: e.clientY });
-                      }}
-                      onClick={() => open(c)}
-                    >
-                      <Avatar name={display(c)} size={36} color="colorful" />
-                      <span className="contact-text">
-                        <span className="contact-name">{display(c)}</span>
-                        <span className="muted contact-sub">
-                          {current === "all" && sources.length > 1 && (
-                            <span className="account-dot" style={{ background: colorOf(c.source) }} title={accountName(c.source)} />
-                          )}
-                          <span>{c.emails[0] || c.phones[0] || c.organization || accountName(c.source)}</span>
-                        </span>
-                      </span>
-                    </button>
-                  ))}
-                </div>
-              </div>
-            ))}
-          </div>
-          <nav className="contacts-letters" aria-label={t("Aller à la lettre")}>
-            {["#", ..."ABCDEFGHIJKLMNOPQRSTUVWXYZ"].map((letter) => (
-              <button
-                key={letter}
-                type="button"
-                tabIndex={-1}
-                disabled={!present.has(letter)}
-                aria-current={(atLetter ?? cards[0]?.[0]) === letter ? "true" : undefined}
-                onClick={() => {
-                  setAtLetter(letter);
-                  document.getElementById(`contacts-letter-${letter}`)?.scrollIntoView({ block: "start" });
-                }}
-              >
-                {letter}
-              </button>
-            ))}
-          </nav>
-        </div>
-      </section>
-
       {draft && (
       <section className="pane contact-detail">
         <Button
@@ -586,6 +498,94 @@ export function ContactsView({ accounts, onWrite, notify, version }: Props) {
         </div>
       </section>
       )}
+
+      <section className="pane contacts-cards" aria-label={heading}>
+        <div className="contacts-cards-head">
+          <h2>{heading}</h2>
+          <span className="muted">{cardCount > 1 ? t("{n} contacts", { n: cardCount }) : t("{n} contact", { n: cardCount })}</span>
+        </div>
+        <div className="contacts-cards-body">
+          <nav className="contacts-letters" aria-label={t("Aller à la lettre")}>
+            {["#", ..."ABCDEFGHIJKLMNOPQRSTUVWXYZ"].map((letter) => (
+              <button
+                key={letter}
+                type="button"
+                tabIndex={-1}
+                disabled={!present.has(letter)}
+                aria-current={(atLetter ?? cards[0]?.[0]) === letter ? "true" : undefined}
+                onClick={() => {
+                  setAtLetter(letter);
+                  document.getElementById(`contacts-letter-${letter}`)?.scrollIntoView({ block: "start" });
+                }}
+              >
+                {letter}
+              </button>
+            ))}
+          </nav>
+          <div
+            className="contacts-scroll"
+            onScroll={(e) => {
+              // Section dont le titre a passé le haut de la grille : la lettre courante.
+              const top = e.currentTarget.getBoundingClientRect().top + 4;
+              let at: string | null = null;
+              for (const section of e.currentTarget.querySelectorAll<HTMLElement>("[data-letter]")) {
+                if (section.getBoundingClientRect().top <= top) at = section.dataset.letter ?? null;
+                else break;
+              }
+              if (at !== atLetter) setAtLetter(at);
+            }}
+          >
+            {list === null && <LibrixSpinner size={28} className="list-loading" aria-label={t("Chargement")} />}
+            {list !== null && cardCount === 0 && <div className="list-empty">{query ? t("Aucun résultat.") : t("Aucun contact.")}</div>}
+            {cards.map(([letter, items]) => (
+              <div key={letter} id={`contacts-letter-${letter}`} data-letter={letter}>
+                <div className="group-label">{letter}</div>
+                <div className="contacts-grid">
+                  {items.map((c) => (
+                    <button
+                      key={c.id}
+                      type="button"
+                      className={c.id === selected ? "contact-row selected" : "contact-row"}
+                      // Clavier (lot IF2) : la liste est un seul arrêt de tabulation ; ↑ ↓ Début Fin
+                      // passent d'une carte à l'autre, Entrée ouvre la fiche.
+                      tabIndex={c.id === tabStop ? 0 : -1}
+                      onKeyDown={(e) => {
+                        if (e.ctrlKey || e.altKey || e.metaKey) return;
+                        // Touche Menu ou Maj+F10 : menu contextuel de la carte (lot IF3).
+                        if (isMenuKey(e)) {
+                          e.preventDefault();
+                          const box = e.currentTarget.getBoundingClientRect();
+                          setMenu({ c, x: box.left + 24, y: box.bottom });
+                          return;
+                        }
+                        const list = e.currentTarget.closest<HTMLElement>(".contacts-scroll");
+                        const key = e.key === "ArrowRight" ? "ArrowDown" : e.key === "ArrowLeft" ? "ArrowUp" : e.key;
+                        if (list && moveFocus(list, ".contact-row", key)) e.preventDefault();
+                      }}
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        setMenu({ c, x: e.clientX, y: e.clientY });
+                      }}
+                      onClick={() => open(c)}
+                    >
+                      <Avatar name={display(c)} size={36} color="colorful" />
+                      <span className="contact-text">
+                        <span className="contact-name">{display(c)}</span>
+                        <span className="muted contact-sub">
+                          {current === "all" && sources.length > 1 && (
+                            <span className="account-dot" style={{ background: colorOf(c.source) }} title={accountName(c.source)} />
+                          )}
+                          <span>{c.emails[0] || c.phones[0] || c.organization || accountName(c.source)}</span>
+                        </span>
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      </section>
       {menu && <ContextMenu x={menu.x} y={menu.y} items={menuItems(menu.c)} onClose={() => setMenu(null)} />}
       {confirmDelete && draft && (
         <ConfirmDialog

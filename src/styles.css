@@ -1799,6 +1799,9 @@ body.resizing .splitter::after {
 
 .msg-line {
   min-width: 0;
+  /* Hauteur des boutons du survol (22 px) : sans elle, la première ligne
+     grandissait de 2 px au survol et toute la liste bougeait. */
+  min-height: 22px;
 }
 
 .msg-from {
@@ -2797,16 +2800,16 @@ body.resizing .splitter::after {
   border-radius: 10px;
 }
 
-/* Contacts (lot RC1) : carnets et groupes à gauche, tous les contacts au
-   milieu en grille, fiche à droite quand un contact est ouvert, à sa
-   largeur d'avant (560 px). Fenêtre étroite : la fiche prend la place de la grille. */
+/* Contacts (lots RC1 et RC2) : carnets et groupes à gauche, puis la fiche
+   quand un contact est ouvert (560 px), puis la barre des lettres et la grille
+   de tous les contacts à droite. Fenêtre étroite : la fiche prend la place de la grille. */
 .contacts-view {
   display: grid;
   grid-template-columns: 264px minmax(0, 1fr);
 }
 
 .contacts-view.has-detail {
-  grid-template-columns: 264px minmax(0, 1fr) 560px;
+  grid-template-columns: 264px 560px minmax(0, 1fr);
 }
 
 @media (max-width: 80em) {
@@ -2936,7 +2939,7 @@ body.resizing .splitter::after {
 
 .contact-detail {
   position: relative;
-  border-left: 1px solid var(--colorNeutralStroke2);
+  border-right: 1px solid var(--colorNeutralStroke2);
 }
 
 .contact-close {
@@ -6221,7 +6224,7 @@ body.resizing-rows {
   gap: var(--lx-space-m);
 }
 
-/* Fiche à droite (lot RC1) : la place du bouton « Fermer la fiche » en haut. */
+/* Fiche (lot RC1) : la place du bouton « Fermer la fiche » en haut. */
 .contact-detail .contact-form {
   padding-top: calc(var(--lx-space-xl) + var(--lx-space-l));
 }
@@ -6406,4 +6409,20 @@ body.resizing-rows {
   .cal-hours-corner {
     display: inline-flex;
   }
+}
+
+/* À propos › Journal (lot RC2) : boutons sur une ligne, au-dessus du réglage. */
+.about-log-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--lx-space-s);
+  margin: var(--lx-space-s) 0;
+}
+
+/* Barre d'état : résultat de la dernière action (lot RC2). Vide, la zone
+   reste dans la page (annonce aux lecteurs d'écran) sans prendre de place. */
+.status-note:empty {
+  margin: 0;
+  padding: 0;
+  gap: 0;
 }

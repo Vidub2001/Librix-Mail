@@ -122,6 +122,13 @@
 
   <!-- Une entrée par version, la plus récente en tête (à compléter à chaque étiquette). -->
   <releases>
+    <release version="0.7.2" date="2026-12-13">
+      <description>
+        <p>Fixes for 0.7.1: messages moved, deleted or read while the server could not be reached no longer come back after a restart, the message list no longer moves on hover, and the Windows portable version shows its notifications. A new plain blue icon, folders that open while you drag messages, the contact card on the left, a red badge on the Windows taskbar for unread messages, a log file in Settings › About, and “Check for updates” in the Flatpak and the Snap.</p>
+        <p xml:lang="fr">Corrections de la 0.7.1 : les messages déplacés, supprimés ou lus quand le serveur était injoignable ne reviennent plus après un redémarrage, la liste des messages ne bouge plus au survol, et la version portable pour Windows affiche ses notifications. Une nouvelle icône en bleu uni, des dossiers qui s'ouvrent pendant que vous glissez des messages, la fiche des contacts à gauche, une pastille rouge sur la barre des tâches de Windows pour les non-lus, un journal dans Paramètres › À propos, et « Rechercher une mise à jour » dans le Flatpak et le Snap.</p>
+        <p xml:lang="es">Correcciones de la 0.7.1: los mensajes movidos, eliminados o leídos cuando no se podía acceder al servidor ya no vuelven después de reiniciar, la lista de mensajes ya no se mueve al pasar el ratón, y la versión portátil para Windows muestra sus notificaciones. Un icono nuevo en azul liso, carpetas que se abren mientras arrastra mensajes, la ficha de contactos a la izquierda, un indicador rojo en la barra de tareas de Windows para los no leídos, un registro en Ajustes › Acerca de, y «Buscar actualizaciones» en el Flatpak y el Snap.</p>
+      </description>
+    </release>
     <release version="0.7.1" date="2026-12-12">
       <description>
         <p>Fixes for 0.7.0: drag and drop of messages is back on Linux, a missing Sent or Drafts folder is created when needed, and the scroll bar no longer hides the delete button. Accounts can be put in any order, contacts get a new layout with all contacts in a grid, and calendar events can be moved with the mouse; the week view shows a working day or the whole day, and the year view fills the window.</p>

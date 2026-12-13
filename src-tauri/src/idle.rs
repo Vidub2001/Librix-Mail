@@ -526,6 +526,8 @@ fn plugin_notify(app: &AppHandle, summary: &str, body: &str) {
 ///
 /// `target` : ce qu'ouvre un clic sur la notification (Linux et Windows, lot IF7).
 pub(crate) fn desktop_notify(app: &AppHandle, summary: &str, body: &str, icon: &str, category: &str, target: &Target) {
+    // Journal (lot RC2), mode détaillé : le titre seul, jamais le texte.
+    crate::diag::detail(&format_args!("notification : {summary}"));
     #[cfg(target_os = "linux")]
     {
         let note = freedesktop::Note { summary, body, icon, category, target };
@@ -536,7 +538,7 @@ pub(crate) fn desktop_notify(app: &AppHandle, summary: &str, body: &str, icon: &
     #[cfg(windows)]
     {
         let _ = (icon, category);
-        let aumid = app.config().identifier.clone();
+        let aumid = notification_id(app);
         // Même texte, même étiquette : une notification répétée remplace la précédente.
         let tag = windows_toast::tag_of(&format!("{summary}\n{body}"));
         let group = windows_toast::OTHER_GROUP;
@@ -560,6 +562,8 @@ pub(crate) fn desktop_notify(app: &AppHandle, summary: &str, body: &str, icon: &
 /// oublié à la fermeture ; Windows : notification à étiquette, retrouvée
 /// dans le centre de notifications ; ailleurs, une notification par annonce.
 pub(crate) fn notify_arrivals(app: &AppHandle, a: &Arrivals<'_>) {
+    // Journal (lot RC2), mode détaillé : ni expéditeur ni objet.
+    crate::diag::detail(&format_args!("annonce de {} nouveau(x) message(s) pour {}", a.added, a.account));
     #[cfg(target_os = "linux")]
     {
         let open = OPEN.lock().ok().and_then(|o| o.get(a.account).copied());
@@ -578,7 +582,7 @@ pub(crate) fn notify_arrivals(app: &AppHandle, a: &Arrivals<'_>) {
     }
     #[cfg(windows)]
     {
-        let aumid = app.config().identifier.clone();
+        let aumid = notification_id(app);
         let tag = windows_toast::tag_of(a.account);
         // Notification effacée du centre : le compte repart de zéro.
         let shown = windows_toast::is_shown(&aumid, &tag);
@@ -624,7 +628,7 @@ pub(crate) fn dismiss_arrivals(app: &AppHandle, account: &str) {
         if OPEN.lock().ok().and_then(|mut o| o.remove(account)).is_none() {
             return;
         }
-        let aumid = app.config().identifier.clone();
+        let aumid = notification_id(app);
         if let Err(e) = windows_toast::remove(&aumid, &windows_toast::tag_of(account)) {
             crate::diag::report(&format_args!("notification non retirée : {e}"));
         }
@@ -638,6 +642,17 @@ pub(crate) fn dismiss_arrivals(app: &AppHandle, account: &str) {
 /// Notifications Windows à étiquette (lot P) : une notification de même
 /// étiquette et de même groupe remplace la précédente dans le centre de
 /// notifications, au lieu de s'y ajouter.
+/// Identifiant des notifications auprès de Windows : celui de l'application
+/// installée, ou celui que la version portable déclare au lancement (lot RC2).
+#[cfg(windows)]
+fn notification_id(app: &AppHandle) -> String {
+    if crate::portable::is_portable() {
+        crate::portable::notifications::APP_ID.to_string()
+    } else {
+        app.config().identifier.clone()
+    }
+}
+
 #[cfg(windows)]
 mod windows_toast {
     use std::fmt::Write as _;

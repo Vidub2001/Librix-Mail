@@ -62,7 +62,7 @@ Flatpak : `flatpak install --user ./Librix.Mail_x86_64.flatpak`. Snap : connecte
 Les données du Flatpak et du Snap sont séparées de celles du `.deb` : pour passer de l'un à l'autre,
 exportez une sauvegarde (Paramètres › Sauvegarde) puis importez-la dans la nouvelle installation.
 
-> **État :** version 0.7.1, utilisée tous les jours par son auteur. Les retours et signalements sont les bienvenus.
+> **État :** version 0.7.2, utilisée tous les jours par son auteur. Les retours et signalements sont les bienvenus.
 
 ## Fonctionnalités
 
@@ -170,7 +170,7 @@ exportez une sauvegarde (Paramètres › Sauvegarde) puis importez-la dans la no
 - **Colonne Agenda** à côté des messages : le mois avec les numéros de semaine, les rendez-vous
   de la semaine et les tâches en cours ; affichée ou masquée depuis la barre d'actions.
 - Contacts par compte, avec prénom et nom (ordre d'affichage réglable) : carnets et groupes à
-  gauche, tous les contacts en grille classée par lettre, fiche ouverte à droite.
+  gauche, fiche ouverte à côté, tous les contacts en grille classée par lettre à droite.
 - **Groupes de contacts** : choisis dans « À », « Cc » ou « Cci », ils sont remplacés par les
   adresses de leurs membres ; synchronisés en CardDAV, ou gardés sur cet ordinateur.
 

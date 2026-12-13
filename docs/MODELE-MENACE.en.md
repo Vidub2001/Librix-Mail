@@ -121,6 +121,8 @@ A backup, a portable vault, an invitation or a contact card saved on disk.
 - Temporary attachment files deleted on close; in portable mode, a folder with an unpredictable name, without following symbolic links (see above).
 - Local cache encrypted with `SQLCipher`, key in the keyring; if the keyring does not respond, the cache is opened unencrypted and the interface says so at startup (0.5.0 audit). S/MIME files (`correspondants.json`, account files) are `0600`.
 - Signing out is final: a token refresh that finishes afterwards writes nothing (`auth.rs`).
+- On-disk log (`logfile.rs`, RC2 batch): `logs` folder in the application data (in portable mode, `data/logs`), files are `0600` on Linux, at most five files of 1 MB. It only receives diagnostic texts that are already cleaned: never a password, a token, an authentication command or message content. Addresses are reduced to their first letter and their domain; only the detailed mode, turned on by the user, keeps them in full, and it turns itself off after 24 hours.
+- Portable version on Windows: the only trace on the PC is the notification registration in the user's registry (`HKCU\Software\Classes\AppUserModelId\fr.librixmail.portable`, name and icon), removed on close (RC2 batch). These two registry calls are `unsafe` code, one call per block, each justified (`portable.rs`).
 
 ### A compromised or vulnerable dependency
 

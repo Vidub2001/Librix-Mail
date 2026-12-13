@@ -7,7 +7,7 @@ import {
   MenuTrigger,
 } from "@fluentui/react-components";
 import { Icon } from "../icons";
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from "react";
 import type { Account, Folder } from "../types";
 import { UNIFIED_ROLES, members, unifiedFolder, unifiedId } from "../unified";
 import { ContextMenu, type ContextMenuItem } from "./ContextMenu";
@@ -65,6 +65,11 @@ export const SCHEDULED_ID = "scheduled";
 
 const STORAGE_KEY = "librix.folderPane";
 
+/** Arrêt sur un dossier replié, pendant un glisser, avant qu'il s'ouvre (lot DO). */
+export const DRAG_OPEN_DELAY_MS = 600;
+/** Bande du haut et du bas du volet où il défile seul pendant un glisser (lot DO). */
+const DRAG_SCROLL_EDGE = 32;
+
 /** Sections et dossiers repliés, retrouvés au prochain lancement. */
 function loadCollapsed(): Set<string> {
   try {
@@ -87,6 +92,57 @@ function count(f: Folder): number | null {
 export function FolderPane(p: Props) {
   const [collapsed, setCollapsed] = useState<Set<string>>(loadCollapsed);
   const [dropTarget, setDropTarget] = useState<string | null>(null);
+  // Lot DO : dossiers, comptes et sections ouverts le temps d'un glisser de
+  // messages, refermés à la fin (décision de Fabrice, 13 décembre 2026) ;
+  // l'état replié enregistré n'est pas touché.
+  const [dragOpened, setDragOpened] = useState<Set<string>>(() => new Set());
+  const dragTimer = useRef<{ key: string; timer: number } | null>(null);
+  const dragging = p.draggingIds.length > 0;
+  // Un seul arrêt de tabulation dans l'arborescence, recalculé après chaque
+  // rendu : le dossier sélectionné s'il est affiché, sinon le premier dossier
+  // visible (dossier sélectionné dans un compte replié, ou aucun dossier
+  // sélectionné). Les treeitem sont rendus avec tabIndex={-1}.
+  const treeRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const rows = Array.from(treeRef.current?.querySelectorAll<HTMLElement>('[role="treeitem"]') ?? []);
+    if (rows.length === 0) return;
+    const stop = rows.find((r) => r.getAttribute("aria-selected") === "true") ?? rows[0];
+    for (const r of rows) r.tabIndex = r === stop ? 0 : -1;
+  });
+  useEffect(() => {
+    if (dragging) return;
+    if (dragTimer.current) window.clearTimeout(dragTimer.current.timer);
+    dragTimer.current = null;
+    setDragOpened((set) => (set.size === 0 ? set : new Set()));
+  }, [dragging]);
+  useEffect(() => () => {
+    if (dragTimer.current) window.clearTimeout(dragTimer.current.timer);
+  }, []);
+
+  /**
+   * Ouvre `key` après un arrêt de `DRAG_OPEN_DELAY_MS` dessus. Passer sur une
+   * autre entrée (`null` : une entrée qui ne s'ouvre pas) annule l'attente.
+   */
+  const armDragOpen = (key: string | null) => {
+    if ((dragTimer.current?.key ?? null) === key) return;
+    if (dragTimer.current) window.clearTimeout(dragTimer.current.timer);
+    dragTimer.current = null;
+    if (key === null) return;
+    const timer = window.setTimeout(() => {
+      dragTimer.current = null;
+      setDragOpened((set) => new Set(set).add(key));
+    }, DRAG_OPEN_DELAY_MS);
+    dragTimer.current = { key, timer };
+  };
+  /** Le pointeur quitte vraiment l'entrée (pas pour l'un de ses enfants) : ouverture annulée. */
+  const leaveDragOpen = (e: DragEvent<HTMLElement>, key: string) => {
+    if (e.relatedTarget instanceof Node && e.currentTarget.contains(e.relatedTarget)) return;
+    if (dragTimer.current?.key !== key) return;
+    window.clearTimeout(dragTimer.current.timer);
+    dragTimer.current = null;
+  };
+  /** Replié, et pas ouvert le temps du glisser. */
+  const folded = (key: string) => collapsed.has(key) && !dragOpened.has(key);
   const [menu, setMenu] = useState<{ x: number; y: number; items: ContextMenuItem[] } | null>(null);
 
   useEffect(() => {
@@ -106,7 +162,7 @@ export function FolderPane(p: Props) {
     });
 
   // Les dossiers unifiés sont repliés tant qu'on ne les a pas ouverts.
-  const isOpen = (key: string, defaultOpen = true) => (collapsed.has(key) ? !defaultOpen : defaultOpen);
+  const isOpen = (key: string, defaultOpen = true) => dragOpened.has(key) || (collapsed.has(key) ? !defaultOpen : defaultOpen);
 
   /** Vue unifiée active (plusieurs comptes) : les dossiers non abonnés y sont masqués. */
   const unifiedActive = p.unifiedView && p.accounts.length > 1;
@@ -123,7 +179,7 @@ export function FolderPane(p: Props) {
   const isVisible = (f: Folder): boolean => {
     let parent = f.parentId;
     while (parent) {
-      if (collapsed.has(parent)) return false;
+      if (folded(parent)) return false;
       parent = folderById.get(parent)?.parentId ?? null;
     }
     return true;
@@ -228,6 +284,8 @@ export function FolderPane(p: Props) {
     expandable?: boolean;
     open?: boolean;
     onToggle?: () => void;
+    /** Clé ouverte par un arrêt pendant un glisser (lot DO). */
+    openKey?: string;
     icon: ReactNode;
     title?: string;
     menu?: ContextMenuItem[];
@@ -254,10 +312,11 @@ export function FolderPane(p: Props) {
         role="treeitem"
         aria-selected={selected}
         aria-expanded={opts.expandable ? opts.open : undefined}
-        // Un seul arrêt de tabulation pour l'arborescence (le dossier
-        // ouvert) ; les flèches passent d'un dossier à l'autre (relecture
-        // complète n° 35, modèle « Tree View » des pratiques WAI-ARIA).
-        tabIndex={selected || !p.selectedFolderId ? 0 : -1}
+        // Un seul arrêt de tabulation pour l'arborescence, choisi par
+        // l'effet de treeRef (dossier ouvert, sinon premier dossier visible) ;
+        // les flèches passent d'un dossier à l'autre (relecture complète
+        // n° 35, modèle « Tree View » des pratiques WAI-ARIA).
+        tabIndex={-1}
         className={classes}
         style={{ paddingLeft: 12 + opts.indent * 16 }}
         title={hint}
@@ -312,12 +371,17 @@ export function FolderPane(p: Props) {
           }
         }}
         onDragOver={(e) => {
+          // Dossier replié : s'ouvre après un arrêt, même si l'on ne peut pas y déposer.
+          if (dragging) armDragOpen(opts.expandable && !opts.open && opts.openKey ? opts.openKey : null);
           if (!canDrop) return;
           e.preventDefault(); // autorise le dépôt
           e.dataTransfer.dropEffect = "move";
           if (dropTarget !== opts.key) setDropTarget(opts.key);
         }}
-        onDragLeave={() => dropTarget === opts.key && setDropTarget(null)}
+        onDragLeave={(e) => {
+          if (opts.openKey) leaveDragOpen(e, opts.openKey);
+          if (dropTarget === opts.key) setDropTarget(null);
+        }}
         onDrop={(e) => {
           e.preventDefault();
           setDropTarget(null);
@@ -403,7 +467,21 @@ export function FolderPane(p: Props) {
         </span>
       </div>
 
-      <div className="folder-scroll" role="tree">
+      <div
+        ref={treeRef}
+        className="folder-scroll"
+        role="tree"
+        aria-label={t("Dossiers")}
+        // Focalisable par programme seulement : Tab passe par le dossier sélectionné (tabIndex roulant des treeitem).
+        tabIndex={-1}
+        onDragOver={(e) => {
+          // Lot DO : près du haut ou du bas, le volet défile seul pendant un glisser.
+          if (!dragging) return;
+          const box = e.currentTarget.getBoundingClientRect();
+          if (e.clientY < box.top + DRAG_SCROLL_EDGE) e.currentTarget.scrollTop -= 12;
+          else if (e.clientY > box.bottom - DRAG_SCROLL_EDGE) e.currentTarget.scrollTop += 12;
+        }}
+      >
         {!p.loading && p.accounts.length === 0 && (
           <div className="no-account">
             <p>{t("Aucun compte configuré.")}</p>
@@ -418,6 +496,8 @@ export function FolderPane(p: Props) {
             <button
               className="account-header"
               onClick={() => toggle("section:unified")}
+              onDragOver={() => dragging && armDragOpen(unifiedOpen ? null : "section:unified")}
+              onDragLeave={(e) => leaveDragOpen(e, "section:unified")}
               aria-expanded={unifiedOpen}
               title={t("Les dossiers de même type de tous les comptes, réunis")}
             >
@@ -445,13 +525,14 @@ export function FolderPane(p: Props) {
                     expandable: true,
                     open,
                     onToggle: () => toggle(`open:${key}`),
+                    openKey: `open:${key}`,
                     icon: <FolderIcon role={uf.role} />,
                     menu: unifiedMenu(uf),
                   }),
                   ...(open
                     ? parts.flatMap((f) => {
                         const a = accountById.get(f.accountId);
-                        const memberOpen = !collapsed.has(f.id);
+                        const memberOpen = !folded(f.id);
                         // Sous-dossiers du dossier de ce compte (ex. dossiers rangés dans la réception).
                         const children = memberOpen
                           ? p.folders.filter((x) => isUnder(x, f) && isVisible(x) && shown(x))
@@ -466,6 +547,7 @@ export function FolderPane(p: Props) {
                             expandable: hasChildren(f),
                             open: memberOpen,
                             onToggle: () => toggle(f.id),
+                            openKey: f.id,
                             icon: <span className="account-dot unified-member-dot" style={{ background: a?.color }} />,
                             title: `${f.name} — ${a?.email ?? f.accountId}`,
                             // Vue unifiée : seulement « Vider » ; créer et supprimer se font sous le compte.
@@ -479,8 +561,9 @@ export function FolderPane(p: Props) {
                               indent: 1 + x.depth - f.depth,
                               dropId: x.id,
                               expandable: hasChildren(x),
-                              open: !collapsed.has(x.id),
+                              open: !folded(x.id),
                               onToggle: () => toggle(x.id),
+                              openKey: x.id,
                               icon: <FolderIcon role={x.role} />,
                             }),
                           ),
@@ -586,6 +669,8 @@ export function FolderPane(p: Props) {
               <button
                 className="account-header"
                 onClick={() => toggle(account.id)}
+                onDragOver={() => dragging && armDragOpen(open ? null : account.id)}
+                onDragLeave={(e) => leaveDragOpen(e, account.id)}
                 onContextMenu={(e) =>
                   openMenu(e, [
                     {
@@ -626,8 +711,9 @@ export function FolderPane(p: Props) {
                     indent: f.depth,
                     dropId: f.id,
                     expandable: hasChildren(f),
-                    open: !collapsed.has(f.id),
+                    open: !folded(f.id),
                     onToggle: () => toggle(f.id),
+                    openKey: f.id,
                     icon: <FolderIcon role={f.role} />,
                     menu: folderMenu(f),
                   }),

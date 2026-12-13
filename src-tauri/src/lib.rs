@@ -28,6 +28,7 @@ mod images;
 mod imip;
 mod journal;
 mod json;
+mod logfile;
 mod mdn;
 mod migrate;
 mod mimeparse;
@@ -366,6 +367,12 @@ fn on_event(app: &tauri::AppHandle, event: &tauri::RunEvent) {
         if let Some(state) = app.try_state::<AppState>() {
             attachments::clean_temp(&state.files_dir);
         }
+        logfile::write("arrêt de Librix Mail");
+        // Version portable : rien ne reste dans le registre (lot RC2).
+        #[cfg(windows)]
+        if portable::is_portable() {
+            portable::notifications::unregister();
+        }
     }
 }
 
@@ -380,6 +387,13 @@ fn on_event(app: &tauri::AppHandle, event: &tauri::RunEvent) {
 pub fn run() {
     // Mesure du démarrage (lot E2) : `LIBRIX_MESURE=1` écrit chaque étape sur la sortie d'erreur.
     diag::start_measure();
+    // Panique : notée au journal (lot RC2), avec l'endroit du code, puis
+    // traitée comme avant (message sur la sortie d'erreur).
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        logfile::write_from_panic(&format!("panique : {info}"));
+        previous(info);
+    }));
     // Avant tout accès aux dossiers de l'application : reprise des données des versions précédentes
     // (sans objet en mode portable : tout est dans le dossier `data`).
     if !portable::is_portable() {
@@ -407,6 +421,22 @@ pub fn run() {
                 Some(dir) => (dir.join("config"), dir.clone()),
                 None => (app.path().app_config_dir()?, app.path().app_data_dir()?),
             };
+            // Journal sur disque (lot RC2), avant tout ce qui peut s'y écrire.
+            logfile::init(
+                &data_dir.join("logs"),
+                &format!(
+                    "démarrage de Librix Mail {} ({}, {:?}{})",
+                    env!("CARGO_PKG_VERSION"),
+                    std::env::consts::OS,
+                    packaging::Packaging::current(),
+                    if portable_dir.is_some() { ", portable" } else { "" }
+                ),
+            );
+            // Version portable sous Windows : notifications déclarées (lot RC2).
+            #[cfg(windows)]
+            if let Some(dir) = &portable_dir {
+                portable::notifications::register(dir);
+            }
             let config_file = config_dir.join("accounts.json");
             // S/MIME : autorités ajoutées par l'utilisateur (lot D1, dossier créé
             // d'avance pour qu'il le trouve) et certificats des comptes (lot D2).
@@ -470,6 +500,7 @@ pub fn run() {
             diag::step("journal des déplacements lu");
             // Connexions OAuth2 à refaire : signalées à l'interface (« Reconnecter »).
             auth::set_app(app.handle().clone());
+            logfile::accounts(&accounts);
             let mut watchers = Watchers::new(app.handle().clone());
             for config in &accounts {
                 watchers.start(config.clone());
@@ -555,6 +586,14 @@ pub fn run() {
             commands::answer_dav_site,
             commands::remove_account,
             commands::reorder_accounts,
+            commands::check_update_now,
+            commands::set_unread_badge,
+            commands::log_status,
+            commands::cached_lists,
+            commands::log_ui_error,
+            commands::log_open_folder,
+            commands::log_text,
+            commands::log_set_detailed,
             commands::list_account_configs,
             commands::oauth_sign_in,
             commands::prefetch_step,

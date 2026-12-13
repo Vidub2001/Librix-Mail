@@ -121,6 +121,8 @@ Une sauvegarde, un coffre portable, une invitation ou une carte de visite enregi
 - Fichiers temporaires des pièces jointes effacés à la fermeture ; en mode portable, dossier au nom imprévisible, sans suivre de lien symbolique (voir plus haut).
 - Cache local chiffré par `SQLCipher`, clé dans le trousseau ; si le trousseau ne répond pas, le cache est ouvert en clair et l'interface le dit au démarrage (audit 0.5.0). Fichiers S/MIME (`correspondants.json`, fiches des comptes) en `0600`.
 - Une déconnexion est définitive : un renouvellement de jeton qui se termine après ne réécrit rien (`auth.rs`).
+- Journal sur disque (`logfile.rs`, lot RC2) : dossier `logs` des données de l'application (en mode portable, `data/logs`), fichiers en `0600` sous Linux, cinq fichiers de 1 Mo au plus. Il ne reçoit que des textes de diagnostic déjà nettoyés : jamais de mot de passe, de jeton, de commande d'authentification ni de contenu de message. Les adresses y sont réduites à leur première lettre et à leur domaine ; seul le mode détaillé, activé par l'utilisateur, les garde en entier, et il se coupe au bout de 24 heures.
+- Version portable sous Windows : seule trace sur le PC, la déclaration des notifications dans le registre de l'utilisateur (`HKCU\Software\Classes\AppUserModelId\fr.librixmail.portable`, nom et icône), retirée à la fermeture (lot RC2). Ces deux appels au registre sont du code `unsafe`, un appel par bloc, justifié (`portable.rs`).
 
 ### Une dépendance compromise ou vulnérable
 

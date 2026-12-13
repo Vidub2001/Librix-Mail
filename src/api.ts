@@ -101,6 +101,14 @@ export const api = {
           folderIds.map(async (folderId) => ({ folderId, messages: await mock.listMessages(folderId), revision: 0, uidValidity: 1, error: null })),
         ),
 
+  /** Comme `syncChangedLists`, depuis le cache seul : dossiers tout juste synchronisés (lot RC2). */
+  cachedChangedLists: (folderIds: string[], known: (number | null)[]): Promise<ListSync[]> =>
+    inTauri
+      ? invoke("cached_lists", { folderIds, known })
+      : Promise.all(
+          folderIds.map(async (folderId) => ({ folderId, messages: await mock.listMessages(folderId), revision: 0, uidValidity: 1, error: null })),
+        ),
+
   getMessage: (id: number): Promise<Message> =>
     inTauri ? invoke("get_message", { id }) : mock.getMessage(id),
 
@@ -509,6 +517,8 @@ export const api = {
   prefsSet: (key: string, value: string | null): Promise<void> => (inTauri ? invoke("prefs_set", { key, value }) : Promise.resolve()),
   /** Nouvelle version publiée sur GitHub (lot K1) ; null : à jour. */
   checkUpdate: (): Promise<NewVersion | null> => (inTauri ? invoke("check_update") : mock.checkUpdate()),
+  /** « Rechercher une mise à jour » : GitHub interrogé quel que soit le paquet (lot RC2). */
+  checkUpdateNow: (): Promise<NewVersion | null> => (inTauri ? invoke("check_update_now") : mock.checkUpdate()),
   /** Provenance des mises à jour (lot PK1) : signalées par Librix Mail, ou installées par Flatpak ou Snap. */
   updateChannel: (): Promise<UpdateChannel> => (inTauri ? invoke("update_channel") : Promise.resolve("github")),
   openUrl: (url: string): Promise<void> =>
@@ -540,6 +550,17 @@ export const api = {
   /** Nouvel ordre des comptes (lot RC1), repris partout où ils sont listés. */
   reorderAccounts: (ids: string[]): Promise<void> =>
     inTauri ? invoke("reorder_accounts", { ids }) : desktopOnly(),
+  /** Pastille des non lus sur l'icône de la barre des tâches (Windows, lot RC2). */
+  setUnreadBadge: (count: number): Promise<void> => (inTauri ? invoke("set_unread_badge", { count }) : Promise.resolve()),
+  /** Journal sur disque (lot RC2) : dossier et mode détaillé. */
+  logStatus: (): Promise<{ dir: string | null; detailed: boolean }> =>
+    inTauri ? invoke("log_status") : Promise.resolve({ dir: null, detailed: false }),
+  /** Erreur montrée par l'interface, notée aussi au journal (lot RC2). */
+  logUiError: (text: string): Promise<void> => (inTauri ? invoke("log_ui_error", { text }) : Promise.resolve()),
+  logOpenFolder: (): Promise<void> => (inTauri ? invoke("log_open_folder") : desktopOnly()),
+  /** Fin du journal, pour « Copier le journal ». */
+  logText: (): Promise<string> => (inTauri ? invoke("log_text") : Promise.resolve("")),
+  logSetDetailed: (on: boolean): Promise<void> => (inTauri ? invoke("log_set_detailed", { on }) : Promise.resolve()),
 };
 
 export const runningInTauri = inTauri;
