@@ -21,7 +21,12 @@ export type WindowEvent =
   /** La liste des messages programmés a changé (lot W2) : émis par le backend seul. */
   | { type: "scheduled"; sendAt?: number | null }
   /** Message confié au backend, envoyé en arrière-plan (lot E1). */
-  | { type: "sending"; accountId: string; held?: { sendKey: string; delay: number } }
+  | {
+      type: "sending";
+      accountId: string;
+      /** Envoi retenu (lot W1) ; `until` : heure d'envoi réelle (ms Unix), à laquelle le décompte se cale (essai de BE1). */
+      held?: { sendKey: string; delay: number; until?: number };
+    }
   /** Envoi en arrière-plan échoué : émis par le backend seul, avec le message à rouvrir. */
   | {
       type: "sendFailed";
@@ -34,6 +39,10 @@ export type WindowEvent =
       /** Fenêtre de rédaction d'où vient le message (sa copie de secours). */
       window: string;
     }
+  /** Envoi différé après un échec passager (lot BE2) : émis par le backend seul. */
+  | { type: "sendDeferred"; accountId: string; /** Heure du nouvel essai, en secondes Unix. */ retryAt: number; error: string }
+  /** Envoi en échec définitif gardé par la boîte d'envoi (lot BE2) : à reprendre par `takeFailedSends`. */
+  | { type: "outboxFailed" }
   /** Envoi annulé pendant son délai (lot W1) : émis par le backend seul, message rouvert sans erreur. */
   | {
       type: "sendCancelled";
@@ -44,6 +53,9 @@ export type WindowEvent =
       draftId: number | null;
       window: string;
     };
+
+/** Envoi échoué rendu à la rédaction (`sendFailed`, ou repris de la boîte d'envoi, lot BE2). */
+export type FailedSend = Extract<WindowEvent, { type: "sendFailed" }>;
 
 const EVENT = "librix://changed";
 const channel = !runningInTauri && "BroadcastChannel" in window ? new BroadcastChannel("librix") : null;

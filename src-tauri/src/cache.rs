@@ -50,6 +50,7 @@ CREATE TABLE IF NOT EXISTS folder_state (
     uidvalidity   INTEGER NOT NULL,
     highestmodseq INTEGER,
     exists_count  INTEGER,
+    status_mark   TEXT,
     PRIMARY KEY (account, path)
 );
 
@@ -250,16 +251,130 @@ CREATE TABLE IF NOT EXISTS accounts (
     position INTEGER NOT NULL
 );
 
--- Messages programmés (lot W2), envoyés par Librix Mail à l'heure choisie :
--- `send_at` en secondes Unix ; `data`, le message en JSON (brouillon et
--- pièces jointes), dans le cache chiffré, jamais ailleurs.
-CREATE TABLE IF NOT EXISTS scheduled_sends (
-    id      INTEGER PRIMARY KEY AUTOINCREMENT,
+-- Boîte d'envoi (lot BE1) : envois retenus par leur délai d'annulation et
+-- messages programmés (lot W2, auparavant dans `scheduled_sends`), dans le
+-- cache chiffré, jamais ailleurs. `state` : held, scheduled, sending ou
+-- failed ; `due_at`, en secondes Unix ; `send_key`, clé d'envoi d'un envoi
+-- retenu (vide sinon) ; `origin`, fenêtre de rédaction d'où vient le message
+-- (clé de sa copie de secours) ; `data`, le message en JSON (`outbox::Queued`).
+CREATE TABLE IF NOT EXISTS outbox (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    account    TEXT    NOT NULL,
+    send_key   TEXT    NOT NULL DEFAULT '',
+    state      TEXT    NOT NULL,
+    due_at     INTEGER NOT NULL,
+    origin     TEXT    NOT NULL DEFAULT '',
+    attempts   INTEGER NOT NULL DEFAULT 0,
+    last_error TEXT    NOT NULL DEFAULT '',
+    data       TEXT    NOT NULL
+);
+CREATE INDEX IF NOT EXISTS outbox_by_due ON outbox (state, due_at);
+";
+
+/// Index plein texte (lot VT2) : objet, expéditeur, destinataires et corps des
+/// messages en cache, dans le cache chiffré. Créé après les migrations de
+/// colonnes (`recipients`, `cc_list`…), auxquelles ses déclencheurs renvoient.
+///
+/// - `search_docs` relie chaque document de l'index à son message ;
+/// - `search_text` ne garde que l'index (`content=''`), pas une seconde copie
+///   des textes, déjà dans `messages` et `bodies` ;
+/// - les déclencheurs retirent le document d'un message supprimé, ou dont
+///   l'objet, l'expéditeur, les destinataires ou le corps changent : le fil
+///   d'indexation (`search_index.rs`) le refait ensuite avec les nouveaux textes.
+const SEARCH_SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS search_docs (
+    docid   INTEGER PRIMARY KEY,
     account TEXT    NOT NULL,
-    send_at INTEGER NOT NULL,
-    data    TEXT    NOT NULL
+    path    TEXT    NOT NULL,
+    uid     INTEGER NOT NULL,
+    UNIQUE (account, path, uid)
+);
+CREATE VIRTUAL TABLE IF NOT EXISTS search_text USING fts5(
+    subject, sender, recipients, body,
+    content = '', contentless_delete = 1,
+    tokenize = 'unicode61 remove_diacritics 2'
+);
+CREATE TRIGGER IF NOT EXISTS search_message_deleted AFTER DELETE ON messages BEGIN
+    DELETE FROM search_text WHERE rowid IN
+        (SELECT docid FROM search_docs WHERE account = old.account AND path = old.path AND uid = old.uid);
+    DELETE FROM search_docs WHERE account = old.account AND path = old.path AND uid = old.uid;
+END;
+CREATE TRIGGER IF NOT EXISTS search_message_changed AFTER UPDATE OF subject, from_name, from_email, recipients ON messages
+WHEN old.subject IS NOT new.subject OR old.from_name IS NOT new.from_name
+  OR old.from_email IS NOT new.from_email OR old.recipients IS NOT new.recipients
+BEGIN
+    DELETE FROM search_text WHERE rowid IN
+        (SELECT docid FROM search_docs WHERE account = new.account AND path = new.path AND uid = new.uid);
+    DELETE FROM search_docs WHERE account = new.account AND path = new.path AND uid = new.uid;
+END;
+CREATE TRIGGER IF NOT EXISTS search_body_saved AFTER INSERT ON bodies BEGIN
+    DELETE FROM search_text WHERE rowid IN
+        (SELECT docid FROM search_docs WHERE account = new.account AND path = new.path AND uid = new.uid);
+    DELETE FROM search_docs WHERE account = new.account AND path = new.path AND uid = new.uid;
+END;
+CREATE TRIGGER IF NOT EXISTS search_body_changed AFTER UPDATE OF html ON bodies BEGIN
+    DELETE FROM search_text WHERE rowid IN
+        (SELECT docid FROM search_docs WHERE account = new.account AND path = new.path AND uid = new.uid);
+    DELETE FROM search_docs WHERE account = new.account AND path = new.path AND uid = new.uid;
+END;
+CREATE TRIGGER IF NOT EXISTS search_body_deleted AFTER DELETE ON bodies BEGIN
+    DELETE FROM search_text WHERE rowid IN
+        (SELECT docid FROM search_docs WHERE account = old.account AND path = old.path AND uid = old.uid);
+    DELETE FROM search_docs WHERE account = old.account AND path = old.path AND uid = old.uid;
+END;
+";
+
+/// Filtre des indésirables (lot SP2, `spam.rs`) : nombre de messages
+/// signalés indésirables (`spam`) et légitimes (`ham`) où paraît chaque
+/// jeton, et les signalements eux-mêmes avec leurs jetons, pour qu'un message
+/// signalé dans l'autre sens soit retiré exactement de ce qu'il avait appris.
+/// Un seul modèle pour tous les comptes (décision de Fabrice, 17 décembre 2026).
+const SPAM_SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS spam_tokens (
+    token TEXT    PRIMARY KEY,
+    spam  INTEGER NOT NULL DEFAULT 0,
+    ham   INTEGER NOT NULL DEFAULT 0
+) WITHOUT ROWID;
+CREATE TABLE IF NOT EXISTS spam_trained (
+    account     TEXT    NOT NULL,
+    message_key TEXT    NOT NULL,
+    spam        INTEGER NOT NULL,
+    tokens      TEXT    NOT NULL,
+    PRIMARY KEY (account, message_key)
 );
 ";
+
+/// Jetons gardés au plus dans le modèle : au-delà, ceux vus une seule fois
+/// sont oubliés (lot SP2).
+const SPAM_MAX_TOKENS: i64 = 200_000;
+
+/// Un signalement appris par le filtre des indésirables, tel que gardé dans
+/// le cache et dans la sauvegarde (lot SP2).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpamTrained {
+    pub account: String,
+    pub key: String,
+    pub spam: bool,
+    pub tokens: Vec<String>,
+}
+
+/// Ce que le filtre des indésirables lit d'un message en cache (lot SP2).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpamSource {
+    /// Clé du message pour le modèle : son `Message-ID`, sinon sa place.
+    pub key: String,
+    /// Son `Message-ID`, s'il en a un : pour le retrouver après un
+    /// déplacement (« Annuler » un signalement, lot SP1).
+    pub message_id: Option<String>,
+    pub subject: String,
+    pub from_email: String,
+    /// Corps HTML s'il est en cache (et pas chiffré), sinon `None`.
+    pub html: Option<String>,
+    pub preview: String,
+    pub sender_check: String,
+    /// Signature S/MIME vérifiée (lot SP3 : jamais classé indésirable).
+    pub verified_signature: bool,
+}
 
 /// Relance d'un message envoyé (lot RL), telle que gardée dans le cache.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -294,15 +409,95 @@ pub struct JournalRow {
     pub copied: bool,
 }
 
-/// Message programmé (lot W2), tel que gardé dans le cache.
+/// État d'un message de la boîte d'envoi (lot BE1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutboxState {
+    /// Retenu par son délai d'annulation : part à `due_at`, annulable d'ici là.
+    Held,
+    /// Programmé : part à `due_at` ; peut être modifié ou supprimé d'ici là.
+    Scheduled,
+    /// Confié à un fil d'envoi : ni annulable, ni repris par un autre fil.
+    Sending,
+    /// Nouvel essai à `due_at` (lot BE2), après un échec passager ou un envoi
+    /// interrompu par l'arrêt de Librix Mail : vérifié par son `Message-ID`
+    /// avant d'être refait. Modifiable ou supprimable d'ici là.
+    Retry,
+    /// Échec définitif (lot BE2) : rendu à la rédaction par la fenêtre
+    /// principale ([`Cache::outbox_take_failed`]), jamais renvoyé tout seul.
+    Failed,
+}
+
+impl OutboxState {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Held => "held",
+            Self::Scheduled => "scheduled",
+            Self::Sending => "sending",
+            Self::Retry => "retry",
+            Self::Failed => "failed",
+        }
+    }
+
+    /// État lu dans le cache ; un état inconnu (version plus récente) vaut
+    /// [`OutboxState::Failed`] : le message n'est jamais envoyé à l'aveugle.
+    fn parse(text: &str) -> Self {
+        match text {
+            "held" => Self::Held,
+            "scheduled" => Self::Scheduled,
+            "sending" => Self::Sending,
+            "retry" => Self::Retry,
+            _ => Self::Failed,
+        }
+    }
+}
+
+/// Message de la boîte d'envoi (lot BE1), tel que gardé dans le cache.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ScheduledRow {
+pub struct OutboxRow {
     pub id: i64,
     pub account: String,
+    pub state: OutboxState,
     /// Heure d'envoi, en secondes Unix.
-    pub send_at: i64,
-    /// Le message en JSON (`windows::Returned`).
+    pub due_at: i64,
+    /// Nouveaux essais déjà faits après un échec passager (lot BE2).
+    pub attempts: u32,
+    /// Raison du dernier échec (lot BE2) ; vide s'il n'y en a pas eu.
+    pub last_error: String,
+    /// Le message en JSON (`outbox::Queued`).
     pub data: String,
+}
+
+/// Message à déposer dans la boîte d'envoi (lot BE1).
+#[derive(Debug, Clone, Copy)]
+pub struct OutboxEntry<'a> {
+    pub account: &'a str,
+    /// Clé d'envoi d'un envoi retenu : deux messages de même clé ne sont jamais
+    /// en attente ensemble. Vide : aucun contrôle.
+    pub send_key: &'a str,
+    pub state: OutboxState,
+    /// Heure d'envoi, en secondes Unix.
+    pub due_at: i64,
+    /// Fenêtre de rédaction d'où vient le message (clé de sa copie de secours) ; vide s'il n'en a plus.
+    pub origin: &'a str,
+    /// Le message en JSON (`outbox::Queued`).
+    pub data: &'a str,
+}
+
+/// Colonnes lues par [`outbox_row`].
+const OUTBOX_COLUMNS: &str = "id, account, state, due_at, attempts, last_error, data";
+
+fn outbox_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<OutboxRow> {
+    let state: String = r.get(2)?;
+    let attempts: i64 = r.get(4)?;
+    Ok(OutboxRow {
+        id: r.get(0)?,
+        account: r.get(1)?,
+        state: OutboxState::parse(&state),
+        due_at: r.get(3)?,
+        attempts: u32::try_from(attempts).unwrap_or(u32::MAX),
+        last_error: r.get(5)?,
+        data: r.get(6)?,
+    })
 }
 
 /// Copie d'un message envoyé, à déposer dans « Éléments envoyés » au retour du
@@ -394,6 +589,176 @@ pub(crate) const NOT_EXAMINED: &str = "?";
 /// n'est pas gardé en clair, seulement le message chiffré (colonne
 /// `ciphertext`), déchiffré en mémoire à chaque ouverture.
 pub(crate) const ENCRYPTED: &str = "encrypted";
+
+/// Message à indexer (lot VT2), tel que lu dans le cache.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct IndexSource {
+    /// Rang du message dans le cache : le passage suivant reprend après lui.
+    pub row: i64,
+    pub account: String,
+    pub path: String,
+    pub uid: u32,
+    pub subject: String,
+    /// Nom et adresse de l'expéditeur.
+    pub sender: String,
+    /// Destinataires connus : en-têtes de discussion, puis listes du corps.
+    pub recipients: String,
+    /// Corps en HTML ; `None` s'il n'est pas en cache, ou s'il est chiffré
+    /// (jamais indexé en clair).
+    pub html: Option<String>,
+}
+
+/// Page de résultats d'une recherche dans le cache (lot VT3).
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalSearch {
+    pub results: Vec<MessageSummary>,
+    /// Suite de la recherche, plus ancienne ; `None` : tout est rendu.
+    pub next: Option<SearchCursor>,
+    /// Messages en cache sans leur corps (première page seulement, si la
+    /// recherche contient des mots) : leur contenu n'est pas parcouru.
+    pub without_body: u64,
+}
+
+/// Place d'un message dans les résultats d'une recherche (lot VT3) : la
+/// page suivante commence après lui.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SearchCursor {
+    /// Date du message, en secondes Unix.
+    pub date: i64,
+    /// Rang du message dans le cache, pour départager une même date.
+    pub row: i64,
+}
+
+/// Mot de la recherche en requête FTS5 (lot VT3) : une phrase entre
+/// guillemets, dont le dernier mot peut être le début d'un mot plus long
+/// (`devi` trouve « devis »), limitée à une colonne de l'index si `column`
+/// est donnée. `None` : rien que l'index puisse chercher (ponctuation seule).
+fn fts_phrase(column: Option<&str>, word: &str) -> Option<String> {
+    let word = word.trim();
+    if !word.chars().any(char::is_alphanumeric) {
+        return None;
+    }
+    let phrase = format!("\"{}\"*", word.replace('"', "\"\""));
+    Some(match column {
+        Some(column) => format!("{column} : {phrase}"),
+        None => phrase,
+    })
+}
+
+/// Condition « le message est trouvé par l'index plein texte » pour la
+/// requête FTS5 placée en `param` (lot VT3).
+fn indexed(param: &str) -> String {
+    format!(
+        "(m.account, m.path, m.uid) IN (SELECT d.account, d.path, d.uid FROM search_text t
+             JOIN search_docs d ON d.docid = t.rowid WHERE search_text MATCH {param})"
+    )
+}
+
+/// Valeur ajoutée aux paramètres d'une requête : rend sa place (`?N`).
+fn bind(value: rusqlite::types::Value, values: &mut Vec<rusqlite::types::Value>) -> String {
+    values.push(value);
+    format!("?{}", values.len())
+}
+
+/// Motif `LIKE` qui trouve `text` n'importe où, caractères spéciaux de
+/// `LIKE` cherchés tels quels (avec `ESCAPE '\'`).
+fn like(text: &str) -> String {
+    format!("%{}%", text.trim().replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"))
+}
+
+/// Un mot de la recherche (lot VT3) : dans l'objet, le nom ou l'adresse de
+/// l'expéditeur ou l'aperçu, n'importe où dans le texte (comme avant) ; ou
+/// dans l'index plein texte, qui couvre aussi destinataires et corps.
+fn word_condition(word: &str, values: &mut Vec<rusqlite::types::Value>) -> String {
+    let p = bind(like(word).into(), values);
+    let plain = format!(
+        "m.subject LIKE {p} ESCAPE '\\' OR m.from_name LIKE {p} ESCAPE '\\'
+         OR m.from_email LIKE {p} ESCAPE '\\' OR m.preview LIKE {p} ESCAPE '\\'"
+    );
+    match fts_phrase(None, word) {
+        Some(phrase) => format!("({plain} OR {})", indexed(&bind(phrase.into(), values))),
+        None => format!("({plain})"),
+    }
+}
+
+/// Conditions SQL d'une recherche (lots E7, ET, VT3) sur les messages `m`,
+/// leurs valeurs ajoutées à `values`. Les dates sont des jours à l'heure
+/// locale.
+fn search_conditions(query: &SearchQuery, values: &mut Vec<rusqlite::types::Value>) -> Vec<String> {
+    let local_midnight = |day: mail_core::search::Date| {
+        let utc = day.utc_midnight();
+        utc - i64::from(crate::tz::local_offset(utc))
+    };
+    let mut conditions: Vec<String> = Vec::new();
+    for word in &query.words {
+        conditions.push(word_condition(word, values));
+    }
+    for word in &query.excluded {
+        conditions.push(format!("NOT {}", word_condition(word, values)));
+    }
+    for who in &query.from {
+        let p = bind(like(who).into(), values);
+        conditions.push(format!("(m.from_name LIKE {p} ESCAPE '\\' OR m.from_email LIKE {p} ESCAPE '\\')"));
+    }
+    for who in &query.to {
+        // Destinataires des messages ouverts, ou de l'index (lot VT3 : aussi
+        // les messages jamais ouverts dont les destinataires sont connus).
+        let p = bind(like(who).into(), values);
+        let opened = format!(
+            "EXISTS (SELECT 1 FROM bodies b WHERE b.account = m.account AND b.path = m.path AND b.uid = m.uid
+                     AND (b.to_addr LIKE {p} ESCAPE '\\' OR b.cc_list LIKE {p} ESCAPE '\\'))"
+        );
+        conditions.push(match fts_phrase(Some("recipients"), who) {
+            Some(phrase) => format!("({opened} OR {})", indexed(&bind(phrase.into(), values))),
+            None => opened,
+        });
+    }
+    for part in &query.subject {
+        let p = bind(like(part).into(), values);
+        conditions.push(format!("m.subject LIKE {p} ESCAPE '\\'"));
+    }
+    if let Some(day) = query.before {
+        let p = bind(local_midnight(day).into(), values);
+        conditions.push(format!("m.date < {p}"));
+    }
+    if let Some(day) = query.after {
+        let p = bind(local_midnight(day).into(), values);
+        conditions.push(format!("m.date >= {p}"));
+    }
+    if let Some(unread) = query.unread {
+        let p = bind(i64::from(!unread).into(), values);
+        conditions.push(format!("m.seen = {p}"));
+    }
+    if query.flagged {
+        conditions.push("m.flagged = 1".into());
+    }
+    if query.attachment {
+        conditions.push("m.attachments = 1".into());
+    }
+    // Étiquettes (lot ET) : mot-clé entier, entre espaces.
+    for label in &query.labels {
+        let p = bind(format!(" {} ", label.to_ascii_lowercase()).into(), values);
+        conditions.push(format!("instr(lower(' ' || m.keywords || ' '), {p}) > 0"));
+    }
+    conditions
+}
+
+/// Textes d'un message pour l'index (lot VT2), corps déjà en texte.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct IndexEntry {
+    pub account: String,
+    pub path: String,
+    pub uid: u32,
+    pub subject: String,
+    pub sender: String,
+    pub recipients: String,
+    pub body: String,
+    /// Corps en cache au moment de la lecture : si ce n'est plus vrai à
+    /// l'écriture (corps arrivé entre-temps), le message est laissé pour le
+    /// passage suivant.
+    pub had_body: bool,
+}
 
 /// Informations du corps utiles pour répondre (listes séparées par des virgules).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -508,6 +873,27 @@ fn sqlcipher_ready() {
 #[expect(clippy::needless_pass_by_value, reason = "utilisée avec map_err, qui passe l'erreur par valeur")]
 fn sql(e: rusqlite::Error) -> String {
     tr!("cache local : {e}", e = e)
+}
+
+/// Lot BE1 : les messages programmés d'une version précédente (table
+/// `scheduled_sends`, lot W2) passent dans la boîte d'envoi, puis l'ancienne
+/// table disparaît. Tout ou rien : interrompue, la reprise recommence au
+/// lancement suivant sans rien doubler.
+fn take_over_scheduled(conn: &Connection) -> Res<()> {
+    let old: bool = conn
+        .query_row("SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'scheduled_sends')", params![], |r| r.get(0))
+        .map_err(sql)?;
+    if !old {
+        return Ok(());
+    }
+    let tx = conn.unchecked_transaction().map_err(sql)?;
+    tx.execute_batch(
+        "INSERT INTO outbox (account, state, due_at, data)
+             SELECT account, 'scheduled', send_at, data FROM scheduled_sends ORDER BY id;
+         DROP TABLE scheduled_sends;",
+    )
+    .map_err(sql)?;
+    tx.commit().map_err(sql)
 }
 
 // ------------------------------------------------------------------ chiffrement (lot G4)
@@ -1036,6 +1422,7 @@ impl Cache {
 
     fn init(conn: Connection) -> Res<Self> {
         conn.execute_batch(SCHEMA).map_err(sql)?;
+        take_over_scheduled(&conn)?;
         take_over_old_prefs(&conn)?;
         // Requêtes préparées gardées (audit P7) : de quoi tenir les plus fréquentes.
         conn.set_prepared_statement_cache_capacity(64);
@@ -1106,9 +1493,11 @@ impl Cache {
             let rows = stmt.query_map(params![], |r| r.get::<_, String>(1)).map_err(sql)?;
             rows.collect::<Result<Vec<_>, _>>().map_err(sql)?
         };
-        for column in ["highestmodseq", "exists_count"] {
+        // Lot VS1 : empreinte `STATUS` de la dernière relecture complète par le
+        // passage de fond ; NULL : dossier à relire.
+        for (column, kind) in [("highestmodseq", "INTEGER"), ("exists_count", "INTEGER"), ("status_mark", "TEXT")] {
             if !state_columns.iter().any(|c| c == column) {
-                conn.execute_batch(&format!("ALTER TABLE folder_state ADD COLUMN {column} INTEGER")).map_err(sql)?;
+                conn.execute_batch(&format!("ALTER TABLE folder_state ADD COLUMN {column} {kind}")).map_err(sql)?;
             }
         }
         // Version 1 : l'objet vide n'est plus enregistré en toutes lettres
@@ -1138,6 +1527,10 @@ impl Cache {
             repair_mime_previews(&conn)?;
             conn.execute_batch("PRAGMA user_version = 5;").map_err(sql)?;
         }
+        // Lot VT2 : index plein texte, rempli ensuite en arrière-plan.
+        conn.execute_batch(SEARCH_SCHEMA).map_err(sql)?;
+        // Lot SP2 : filtre des indésirables.
+        conn.execute_batch(SPAM_SCHEMA).map_err(sql)?;
         Ok(Self {
             conn,
             ids: HashMap::new(),
@@ -1224,7 +1617,7 @@ impl Cache {
             "pending_sent",
             "trash_origins",
             "collected_addresses",
-            "scheduled_sends",
+            "outbox",
             "receipts_done",
             "follow_ups",
             "app_absences",
@@ -1359,6 +1752,7 @@ impl Cache {
                  ON CONFLICT (account, path) DO UPDATE SET
                      highestmodseq = CASE WHEN uidvalidity = excluded.uidvalidity THEN highestmodseq END,
                      exists_count  = CASE WHEN uidvalidity = excluded.uidvalidity THEN exists_count END,
+                     status_mark   = CASE WHEN uidvalidity = excluded.uidvalidity THEN status_mark END,
                      uidvalidity   = excluded.uidvalidity",
                 params![account, path, value],
             )
@@ -1394,6 +1788,29 @@ impl Cache {
         Ok(())
     }
 
+    /// Empreinte `STATUS` enregistrée après la dernière relecture complète du
+    /// dossier par le passage de fond (lot VS1). `None` : jamais relu ainsi,
+    /// ou à relire.
+    pub fn status_mark(&self, account: &str, path: &str) -> Res<Option<String>> {
+        let row = self
+            .conn
+            .query_row("SELECT status_mark FROM folder_state WHERE account = ?1 AND path = ?2", params![account, path], |r| {
+                r.get::<_, Option<String>>(0)
+            })
+            .optional()
+            .map_err(sql)?;
+        Ok(row.flatten())
+    }
+
+    /// Mémorise l'empreinte `STATUS` d'une relecture complète réussie (lot VS1).
+    /// Sans effet si l'UIDVALIDITY du dossier n'est pas encore enregistré.
+    pub fn set_status_mark(&mut self, account: &str, path: &str, mark: &str) -> Res<()> {
+        self.conn
+            .execute("UPDATE folder_state SET status_mark = ?3 WHERE account = ?1 AND path = ?2", params![account, path, mark])
+            .map_err(sql)?;
+        Ok(())
+    }
+
     /// Vide le contenu d'un dossier (UIDVALIDITY changé : les UID ne valent plus rien).
     pub fn reset_folder(&mut self, account: &str, path: &str) -> Res<()> {
         self.revisions.touch(account, path);
@@ -1410,7 +1827,7 @@ impl Cache {
         }
         // Cache vidé : la prochaine synchronisation repart de zéro.
         tx.execute(
-            "UPDATE folder_state SET highestmodseq = NULL, exists_count = NULL WHERE account = ?1 AND path = ?2",
+            "UPDATE folder_state SET highestmodseq = NULL, exists_count = NULL, status_mark = NULL WHERE account = ?1 AND path = ?2",
             params![account, path],
         )
         .map_err(sql)?;
@@ -1754,6 +2171,350 @@ impl Cache {
             .map_err(sql)
     }
 
+    /// Jusqu'à `limit` messages en cache, de rang supérieur à `after`, pas
+    /// encore dans l'index plein texte (lot VT2) ou dont le document a été
+    /// retiré par un déclencheur ; dans l'ordre des rangs, pour qu'un
+    /// rattrapage ne relise pas à chaque tranche ce qu'il a déjà vu.
+    pub fn index_pending(&self, after: i64, limit: usize) -> Res<Vec<IndexSource>> {
+        let mut stmt = self
+            .conn
+            .prepare_cached(
+                "SELECT m.account, m.path, m.uid, m.subject, m.from_name, m.from_email,
+                        COALESCE(m.recipients, ''), COALESCE(b.to_list, ''), COALESCE(b.cc_list, ''),
+                        b.html, b.ciphertext IS NOT NULL, m.rowid
+                 FROM messages m
+                 LEFT JOIN bodies b ON b.account = m.account AND b.path = m.path AND b.uid = m.uid
+                 WHERE m.rowid > ?2
+                   AND NOT EXISTS (SELECT 1 FROM search_docs d WHERE d.account = m.account AND d.path = m.path AND d.uid = m.uid)
+                 ORDER BY m.rowid
+                 LIMIT ?1",
+            )
+            .map_err(sql)?;
+        let rows = stmt
+            .query_map(params![i64::try_from(limit).unwrap_or(i64::MAX), after], |r| {
+                let (name, email): (String, String) = (r.get(4)?, r.get(5)?);
+                let lists: [String; 3] = [r.get(6)?, r.get(7)?, r.get(8)?];
+                let html: Option<String> = r.get(9)?;
+                let encrypted: Option<bool> = r.get(10)?;
+                Ok(IndexSource {
+                    row: r.get(11)?,
+                    account: r.get(0)?,
+                    path: r.get(1)?,
+                    uid: r.get(2)?,
+                    subject: r.get(3)?,
+                    sender: format!("{name} {email}"),
+                    recipients: lists.iter().filter(|l| !l.is_empty()).map(String::as_str).collect::<Vec<_>>().join(" "),
+                    html: html.filter(|_| encrypted != Some(true)),
+                })
+            })
+            .map_err(sql)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(sql)
+    }
+
+    /// Ajoute des messages à l'index plein texte (lot VT2), en une
+    /// transaction. Un message supprimé depuis sa lecture, ou dont le corps
+    /// est arrivé entre-temps, est laissé de côté (repris au passage
+    /// suivant). Rend le nombre de messages indexés.
+    pub fn index_put(&mut self, entries: &[IndexEntry]) -> Res<usize> {
+        let tx = self.conn.savepoint().map_err(sql)?;
+        let mut done = 0;
+        {
+            let mut doc = tx
+                .prepare_cached(
+                    "INSERT INTO search_docs (account, path, uid)
+                     SELECT ?1, ?2, ?3
+                     WHERE EXISTS (SELECT 1 FROM messages WHERE account = ?1 AND path = ?2 AND uid = ?3)
+                       AND EXISTS (SELECT 1 FROM bodies WHERE account = ?1 AND path = ?2 AND uid = ?3) = ?4
+                     ON CONFLICT (account, path, uid) DO NOTHING",
+                )
+                .map_err(sql)?;
+            let mut text = tx
+                .prepare_cached("INSERT INTO search_text (rowid, subject, sender, recipients, body) VALUES (?1, ?2, ?3, ?4, ?5)")
+                .map_err(sql)?;
+            for e in entries {
+                if doc.execute(params![e.account, e.path, e.uid, e.had_body]).map_err(sql)? == 0 {
+                    continue;
+                }
+                let docid = tx.last_insert_rowid();
+                text.execute(params![docid, e.subject, e.sender, e.recipients, e.body]).map_err(sql)?;
+                done += 1;
+            }
+        }
+        tx.commit().map_err(sql)?;
+        Ok(done)
+    }
+
+    /// Messages indexés, et place de l'index plein texte en octets (`None`
+    /// si `SQLite` ne sait pas la mesurer), pour le journal (lot VT2).
+    pub fn index_stats(&self) -> Res<(i64, Option<i64>)> {
+        let docs: i64 = self.conn.query_row("SELECT COUNT(*) FROM search_docs", params![], |r| r.get(0)).map_err(sql)?;
+        let size = self
+            .conn
+            .query_row("SELECT SUM(pgsize) FROM dbstat WHERE name LIKE 'search_%'", params![], |r| r.get::<_, Option<i64>>(0))
+            .ok()
+            .flatten();
+        Ok((docs, size))
+    }
+
+    /// Messages dont l'index contient `query` (syntaxe FTS5), pour les tests
+    /// du lot VT2 ; la recherche elle-même est [`Cache::search_page`].
+    #[cfg(test)]
+    fn index_match(&self, query: &str) -> Res<Vec<(String, String, u32)>> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT d.account, d.path, d.uid FROM search_text t JOIN search_docs d ON d.docid = t.rowid
+                 WHERE search_text MATCH ?1 ORDER BY d.uid",
+            )
+            .map_err(sql)?;
+        let rows = stmt.query_map(params![query], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).map_err(sql)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(sql)
+    }
+
+    /// Ce que le filtre des indésirables lit d'un message (lot SP2) ; `None`
+    /// s'il n'est pas en cache.
+    pub fn spam_source(&self, account: &str, path: &str, uid: u32) -> Res<Option<SpamSource>> {
+        self.conn
+            .prepare_cached(
+                "SELECT m.subject, m.from_email, m.preview, m.message_id,
+                        b.html, b.ciphertext IS NOT NULL, COALESCE(b.sender_check, ''), COALESCE(b.signature, '')
+                 FROM messages m
+                 LEFT JOIN bodies b ON b.account = m.account AND b.path = m.path AND b.uid = m.uid
+                 WHERE m.account = ?1 AND m.path = ?2 AND m.uid = ?3",
+            )
+            .map_err(sql)?
+            .query_row(params![account, path, uid], |r| {
+                let message_id: Option<String> = r.get(3)?;
+                let message_id = message_id.filter(|id| !id.is_empty() && id != "-");
+                let html: Option<String> = r.get(4)?;
+                let encrypted: Option<bool> = r.get(5)?;
+                let signature: String = r.get(7)?;
+                Ok(SpamSource {
+                    key: message_id.clone().unwrap_or_else(|| format!("{path}/{uid}")),
+                    message_id,
+                    subject: r.get(0)?,
+                    from_email: r.get(1)?,
+                    html: html.filter(|_| encrypted != Some(true)),
+                    preview: r.get(2)?,
+                    sender_check: r.get(6)?,
+                    verified_signature: signature.contains("\"verdict\":\"verified\""),
+                })
+            })
+            .optional()
+            .map_err(sql)
+    }
+
+    /// Apprend un signalement (lot SP2) : `spam` vrai pour un indésirable. Un
+    /// message déjà appris dans l'autre sens est d'abord retiré de ce qu'il
+    /// avait appris ; dans le même sens, rien ne change. Rend vrai si le
+    /// modèle a changé.
+    pub fn spam_learn(&mut self, account: &str, key: &str, spam: bool, tokens: &[String]) -> Res<bool> {
+        let tx = self.conn.savepoint().map_err(sql)?;
+        let previous: Option<(bool, String)> = tx
+            .query_row("SELECT spam, tokens FROM spam_trained WHERE account = ?1 AND message_key = ?2", params![account, key], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .optional()
+            .map_err(sql)?;
+        if previous.as_ref().is_some_and(|(was, _)| *was == spam) {
+            return Ok(false);
+        }
+        {
+            let mut forget = tx
+                .prepare_cached("UPDATE spam_tokens SET spam = MAX(spam - ?2, 0), ham = MAX(ham - (1 - ?2), 0) WHERE token = ?1")
+                .map_err(sql)?;
+            if let Some((was, old)) = &previous {
+                for token in old.lines() {
+                    forget.execute(params![token, i64::from(*was)]).map_err(sql)?;
+                }
+            }
+            let mut learn = tx
+                .prepare_cached(
+                    "INSERT INTO spam_tokens (token, spam, ham) VALUES (?1, ?2, 1 - ?2)
+                     ON CONFLICT (token) DO UPDATE SET spam = spam + ?2, ham = ham + (1 - ?2)",
+                )
+                .map_err(sql)?;
+            for token in tokens {
+                learn.execute(params![token, i64::from(spam)]).map_err(sql)?;
+            }
+        }
+        tx.execute(
+            "INSERT INTO spam_trained (account, message_key, spam, tokens) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT (account, message_key) DO UPDATE SET spam = excluded.spam, tokens = excluded.tokens",
+            params![account, key, spam, tokens.join("\n")],
+        )
+        .map_err(sql)?;
+        // Modèle borné : au-delà, les jetons vus une seule fois sont oubliés.
+        let count: i64 = tx.query_row("SELECT COUNT(*) FROM spam_tokens", params![], |r| r.get(0)).map_err(sql)?;
+        if count > SPAM_MAX_TOKENS {
+            tx.execute("DELETE FROM spam_tokens WHERE spam + ham <= 1", params![]).map_err(sql)?;
+        }
+        tx.execute("DELETE FROM spam_tokens WHERE spam = 0 AND ham = 0", params![]).map_err(sql)?;
+        tx.commit().map_err(sql)?;
+        Ok(true)
+    }
+
+    /// Oublie le signalement d'un message (« Annuler », lot SP1) : retiré
+    /// exactement de ce qu'il avait appris. Rend vrai s'il était appris.
+    pub fn spam_unlearn(&mut self, account: &str, key: &str) -> Res<bool> {
+        let tx = self.conn.savepoint().map_err(sql)?;
+        let previous: Option<(bool, String)> = tx
+            .query_row("SELECT spam, tokens FROM spam_trained WHERE account = ?1 AND message_key = ?2", params![account, key], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .optional()
+            .map_err(sql)?;
+        let Some((was, old)) = previous else { return Ok(false) };
+        {
+            let mut forget = tx
+                .prepare_cached("UPDATE spam_tokens SET spam = MAX(spam - ?2, 0), ham = MAX(ham - (1 - ?2), 0) WHERE token = ?1")
+                .map_err(sql)?;
+            for token in old.lines() {
+                forget.execute(params![token, i64::from(was)]).map_err(sql)?;
+            }
+        }
+        tx.execute("DELETE FROM spam_trained WHERE account = ?1 AND message_key = ?2", params![account, key]).map_err(sql)?;
+        tx.execute("DELETE FROM spam_tokens WHERE spam = 0 AND ham = 0", params![]).map_err(sql)?;
+        tx.commit().map_err(sql)?;
+        Ok(true)
+    }
+
+    /// Message déjà appris, dans un sens ou dans l'autre (lot SP2 : le
+    /// démarrage à partir des dossiers ne revient jamais sur un signalement).
+    pub fn spam_known(&self, account: &str, key: &str) -> Res<bool> {
+        self.conn
+            .prepare_cached("SELECT 1 FROM spam_trained WHERE account = ?1 AND message_key = ?2")
+            .map_err(sql)?
+            .exists(params![account, key])
+            .map_err(sql)
+    }
+
+    /// Tous les signalements appris (sauvegarde, lot SP2).
+    pub fn spam_trained(&self) -> Res<Vec<SpamTrained>> {
+        let mut stmt = self.conn.prepare("SELECT account, message_key, spam, tokens FROM spam_trained ORDER BY rowid").map_err(sql)?;
+        let rows = stmt
+            .query_map(params![], |r| {
+                let tokens: String = r.get(3)?;
+                Ok(SpamTrained {
+                    account: r.get(0)?,
+                    key: r.get(1)?,
+                    spam: r.get(2)?,
+                    tokens: tokens.lines().map(str::to_string).collect(),
+                })
+            })
+            .map_err(sql)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(sql)
+    }
+
+    /// Remplace l'apprentissage par celui d'une sauvegarde (lot SP2), d'un
+    /// seul bloc : les comptes des jetons sont recalculés à partir des
+    /// signalements, et le modèle reste borné à `SPAM_MAX_TOKENS` jetons
+    /// pendant l'import, même pour une sauvegarde modifiée.
+    pub fn spam_replace(&mut self, rows: &[SpamTrained]) -> Res<()> {
+        self.spam_replace_within(rows, SPAM_MAX_TOKENS)
+    }
+
+    /// Signalements importés entre deux vérifications de la borne du modèle.
+    const SPAM_PRUNE_EVERY: usize = 1000;
+
+    fn spam_replace_within(&mut self, rows: &[SpamTrained], max_tokens: i64) -> Res<()> {
+        let tx = self.conn.savepoint().map_err(sql)?;
+        let prune = |tx: &rusqlite::Savepoint<'_>| -> Res<()> {
+            let count: i64 = tx.query_row("SELECT COUNT(*) FROM spam_tokens", params![], |r| r.get(0)).map_err(sql)?;
+            if count > max_tokens {
+                tx.execute("DELETE FROM spam_tokens WHERE spam + ham <= 1", params![]).map_err(sql)?;
+            }
+            Ok(())
+        };
+        tx.execute_batch("DELETE FROM spam_tokens; DELETE FROM spam_trained;").map_err(sql)?;
+        {
+            let mut learn = tx
+                .prepare_cached(
+                    "INSERT INTO spam_tokens (token, spam, ham) VALUES (?1, ?2, 1 - ?2)
+                     ON CONFLICT (token) DO UPDATE SET spam = spam + ?2, ham = ham + (1 - ?2)",
+                )
+                .map_err(sql)?;
+            let mut trained = tx
+                .prepare_cached(
+                    "INSERT INTO spam_trained (account, message_key, spam, tokens) VALUES (?1, ?2, ?3, ?4)
+                     ON CONFLICT (account, message_key) DO NOTHING",
+                )
+                .map_err(sql)?;
+            for (n, row) in rows.iter().enumerate() {
+                if n > 0 && n % Self::SPAM_PRUNE_EVERY == 0 {
+                    prune(&tx)?;
+                }
+                if trained.execute(params![row.account, row.key, row.spam, row.tokens.join("\n")]).map_err(sql)? == 0 {
+                    continue;
+                }
+                for token in &row.tokens {
+                    learn.execute(params![token, i64::from(row.spam)]).map_err(sql)?;
+                }
+            }
+        }
+        prune(&tx)?;
+        tx.commit().map_err(sql)
+    }
+
+    /// Les `limit` messages les plus récents d'un dossier, lus seulement si
+    /// `seen_only` (lot SP2 : démarrage à partir des dossiers existants).
+    pub fn recent_uids(&self, account: &str, path: &str, seen_only: bool, limit: usize) -> Res<Vec<u32>> {
+        let mut stmt = self
+            .conn
+            .prepare_cached(
+                "SELECT uid FROM messages WHERE account = ?1 AND path = ?2 AND (?3 = 0 OR seen = 1)
+                 ORDER BY date DESC LIMIT ?4",
+            )
+            .map_err(sql)?;
+        let rows =
+            stmt.query_map(params![account, path, seen_only, i64::try_from(limit).unwrap_or(i64::MAX)], |r| r.get(0)).map_err(sql)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(sql)
+    }
+
+    /// Messages appris comme indésirables, et comme légitimes (lot SP2).
+    pub fn spam_totals(&self) -> Res<(u32, u32)> {
+        self.conn
+            .query_row("SELECT COALESCE(SUM(spam), 0), COALESCE(SUM(1 - spam), 0) FROM spam_trained", params![], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
+            })
+            .map(|(s, h)| (u32::try_from(s).unwrap_or(u32::MAX), u32::try_from(h).unwrap_or(u32::MAX)))
+            .map_err(sql)
+    }
+
+    /// Compte de chacun des jetons dans le modèle (lot SP3), dans l'ordre donné.
+    pub fn spam_counts(&self, tokens: &[String]) -> Res<Vec<crate::spam::TokenCount>> {
+        let mut stmt = self.conn.prepare_cached("SELECT spam, ham FROM spam_tokens WHERE token = ?1").map_err(sql)?;
+        tokens
+            .iter()
+            .map(|token| {
+                stmt.query_row(params![token], |r| {
+                    Ok(crate::spam::TokenCount {
+                        spam: u32::try_from(r.get::<_, i64>(0)?).unwrap_or(0),
+                        ham: u32::try_from(r.get::<_, i64>(1)?).unwrap_or(0),
+                    })
+                })
+                .optional()
+                .map(Option::unwrap_or_default)
+                .map_err(sql)
+            })
+            .collect()
+    }
+
+    /// Oublie tout l'apprentissage du filtre des indésirables (lot SP2).
+    pub fn spam_forget(&mut self) -> Res<()> {
+        self.conn.execute_batch("DELETE FROM spam_tokens; DELETE FROM spam_trained;").map_err(sql)
+    }
+
+    /// Adresse à qui l'utilisateur a déjà écrit, depuis n'importe quel compte
+    /// (lot SP3 : jamais classée indésirable).
+    pub fn written_to(&self, email: &str) -> Res<bool> {
+        self.conn
+            .prepare_cached("SELECT 1 FROM collected_addresses WHERE key = ?1 AND sent > 0")
+            .map_err(sql)?
+            .exists(params![email.trim().to_lowercase()])
+            .map_err(sql)
+    }
+
     /// Plusieurs suppressions en une seule transaction.
     pub fn delete_messages(&mut self, account: &str, path: &str, uids: &[u32]) -> Res<()> {
         if uids.is_empty() {
@@ -1952,76 +2713,44 @@ impl Cache {
         }))
     }
 
-    /// Recherche locale (hors connexion), plus récents d'abord (lot E7 : critères
-    /// de [`SearchQuery`]). Les mots sont cherchés dans l'objet, l'expéditeur et
-    /// l'aperçu ; `à:` dans les destinataires des messages déjà ouverts, seuls
-    /// connus du cache. Les dates sont des jours à l'heure locale.
-    pub fn search(&mut self, query: &SearchQuery, limit: usize) -> Res<Vec<MessageSummary>> {
-        // Un mot : dans l'objet, le nom ou l'adresse de l'expéditeur, ou l'aperçu
-        // (chaque `?` reçoit la même valeur).
-        const TEXT: &str = "(m.subject LIKE ? ESCAPE '\\' OR m.from_name LIKE ? ESCAPE '\\' OR m.from_email LIKE ? ESCAPE '\\' OR m.preview LIKE ? ESCAPE '\\')";
-        let like = |text: &str| format!("%{}%", text.trim().replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"));
-        let local_midnight = |day: mail_core::search::Date| {
-            let utc = day.utc_midnight();
-            utc - i64::from(crate::tz::local_offset(utc))
-        };
-        let mut conditions: Vec<String> = Vec::new();
+    /// Recherche locale (hors connexion), plus récents d'abord : la première
+    /// page de [`Cache::search_page`], sans la suite (tests).
+    #[cfg(test)]
+    fn search(&mut self, query: &SearchQuery, limit: usize) -> Res<Vec<MessageSummary>> {
+        self.search_page(query, None, limit).map(|page| page.results)
+    }
+
+    /// Recherche locale (hors connexion), plus récents d'abord, par pages de
+    /// `limit` messages au plus, après `after` (lot VT3 ; critères de
+    /// [`SearchQuery`], lot E7). Un mot est cherché dans l'objet,
+    /// l'expéditeur et l'aperçu (n'importe où dans le texte, comme avant), et
+    /// dans l'index plein texte (lot VT2), qui couvre aussi les destinataires
+    /// et le corps des messages en cache (début de mot, accents ignorés) ;
+    /// `à:` dans les destinataires. Les dates sont des jours à l'heure locale.
+    pub fn search_page(&mut self, query: &SearchQuery, after: Option<SearchCursor>, limit: usize) -> Res<LocalSearch> {
         let mut values: Vec<rusqlite::types::Value> = Vec::new();
-        let mut add = |condition: &str, value: rusqlite::types::Value, values: &mut Vec<rusqlite::types::Value>| {
-            values.push(value);
-            conditions.push(condition.replace('?', &format!("?{}", values.len())));
-        };
-        for word in &query.words {
-            add(TEXT, like(word).into(), &mut values);
-        }
-        for word in &query.excluded {
-            add(&format!("NOT {TEXT}"), like(word).into(), &mut values);
-        }
-        for who in &query.from {
-            add("(m.from_name LIKE ? ESCAPE '\\' OR m.from_email LIKE ? ESCAPE '\\')", like(who).into(), &mut values);
-        }
-        for who in &query.to {
-            add(
-                "EXISTS (SELECT 1 FROM bodies b WHERE b.account = m.account AND b.path = m.path AND b.uid = m.uid
-                         AND (b.to_addr LIKE ? ESCAPE '\\' OR b.cc_list LIKE ? ESCAPE '\\'))",
-                like(who).into(),
-                &mut values,
-            );
-        }
-        for text in &query.subject {
-            add("m.subject LIKE ? ESCAPE '\\'", like(text).into(), &mut values);
-        }
-        if let Some(day) = query.before {
-            add("m.date < ?", local_midnight(day).into(), &mut values);
-        }
-        if let Some(day) = query.after {
-            add("m.date >= ?", local_midnight(day).into(), &mut values);
-        }
-        if let Some(unread) = query.unread {
-            add("m.seen = ?", i64::from(!unread).into(), &mut values);
-        }
-        if query.flagged {
-            add("m.flagged = ?", 1_i64.into(), &mut values);
-        }
-        if query.attachment {
-            add("m.attachments = ?", 1_i64.into(), &mut values);
-        }
-        // Étiquettes (lot ET) : mot-clé entier, entre espaces.
-        for label in &query.labels {
-            add("instr(lower(' ' || m.keywords || ' '), ?) > 0", format!(" {} ", label.to_ascii_lowercase()).into(), &mut values);
-        }
+        let mut conditions = search_conditions(query, &mut values);
         if conditions.is_empty() {
-            return Ok(Vec::new());
+            return Ok(LocalSearch::default());
         }
-        values.push(i64::try_from(limit).unwrap_or(i64::MAX).into());
+        // Les mots ne sont cherchés dans le corps que s'il est en cache : le
+        // nombre de messages sans corps est dit à la première page.
+        let without_body =
+            if after.is_none() && !(query.words.is_empty() && query.excluded.is_empty()) { self.count_all_without_body()? } else { 0 };
+        // Suite d'une page : après le dernier message rendu (date, puis rang).
+        if let Some(cursor) = after {
+            let (d, r) = (bind(cursor.date.into(), &mut values), bind(cursor.row.into(), &mut values));
+            conditions.push(format!("(m.date < {d} OR (m.date = {d} AND m.rowid < {r}))"));
+        }
+        // Un de plus que la page : dit s'il y a une suite.
+        let limit_param = bind(i64::try_from(limit.saturating_add(1)).unwrap_or(i64::MAX).into(), &mut values);
         let sql_text = format!(
             "SELECT m.account, m.path, m.uid, m.from_name, m.from_email, m.subject, m.preview, m.date, m.seen, m.flagged,
-                    m.answered, m.attachments, m.keywords
-             FROM messages m WHERE {} ORDER BY m.date DESC LIMIT ?{}",
+                    m.answered, m.attachments, m.keywords, m.rowid
+             FROM messages m WHERE {} ORDER BY m.date DESC, m.rowid DESC LIMIT {limit_param}",
             conditions.join(" AND "),
-            values.len()
         );
-        let rows: Vec<(String, String, Header)> = {
+        let mut rows: Vec<(String, String, Header, i64)> = {
             let mut stmt = self.conn.prepare(&sql_text).map_err(sql)?;
             let mapped = stmt
                 .query_map(rusqlite::params_from_iter(values.iter()), |r| {
@@ -2044,12 +2773,35 @@ impl Cache {
                             has_attachments: r.get(11)?,
                             thread: None,
                         },
+                        r.get::<_, i64>(13)?,
                     ))
                 })
                 .map_err(sql)?;
             mapped.collect::<Result<Vec<_>, _>>().map_err(sql)?
         };
-        Ok(rows.into_iter().map(|(account, path, h)| self.summary(&account, &path, h)).collect())
+        let next = if rows.len() > limit {
+            rows.truncate(limit);
+            rows.last().map(|(_, _, h, row)| SearchCursor { date: h.date, row: *row })
+        } else {
+            None
+        };
+        let results = rows.into_iter().map(|(account, path, h, _)| self.summary(&account, &path, h)).collect();
+        Ok(LocalSearch { results, next, without_body })
+    }
+
+    /// Messages en cache dont le corps ne l'est pas (lot VT3) : la recherche
+    /// n'y trouve un mot que dans l'objet, l'expéditeur ou les destinataires.
+    fn count_all_without_body(&self) -> Res<u64> {
+        let n: i64 = self
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM messages m
+                 WHERE NOT EXISTS (SELECT 1 FROM bodies b WHERE b.account = m.account AND b.path = m.path AND b.uid = m.uid)",
+                params![],
+                |r| r.get(0),
+            )
+            .map_err(sql)?;
+        Ok(u64::try_from(n).unwrap_or(0))
     }
 
     /// Ligne de liste pour un en-tête, avec son identifiant.
@@ -2206,48 +2958,173 @@ impl Cache {
         Ok(())
     }
 
-    /// Programme un message (lot W2) ; rend son numéro.
-    pub fn scheduled_put(&mut self, account: &str, send_at: i64, data: &str) -> Res<i64> {
+    /// Dépose un message dans la boîte d'envoi (lot BE1) ; rend son numéro,
+    /// ou `None` si un message de même clé d'envoi y attend déjà (le même
+    /// message envoyé deux fois).
+    pub fn outbox_put(&mut self, entry: &OutboxEntry<'_>) -> Res<Option<i64>> {
+        if !entry.send_key.is_empty() {
+            let queued: bool = self
+                .conn
+                .query_row("SELECT EXISTS (SELECT 1 FROM outbox WHERE send_key = ?1)", params![entry.send_key], |r| r.get(0))
+                .map_err(sql)?;
+            if queued {
+                return Ok(None);
+            }
+        }
         self.conn
-            .execute("INSERT INTO scheduled_sends (account, send_at, data) VALUES (?1, ?2, ?3)", params![account, send_at, data])
+            .execute(
+                "INSERT INTO outbox (account, send_key, state, due_at, origin, data) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![entry.account, entry.send_key, entry.state.as_str(), entry.due_at, entry.origin, entry.data],
+            )
             .map_err(sql)?;
-        Ok(self.conn.last_insert_rowid())
+        Ok(Some(self.conn.last_insert_rowid()))
     }
 
-    /// Messages programmés, du plus proche au plus lointain.
-    pub fn scheduled_all(&self) -> Res<Vec<ScheduledRow>> {
-        let mut stmt = self.conn.prepare("SELECT id, account, send_at, data FROM scheduled_sends ORDER BY send_at, id").map_err(sql)?;
-        let rows = stmt
-            .query_map(params![], |r| Ok(ScheduledRow { id: r.get(0)?, account: r.get(1)?, send_at: r.get(2)?, data: r.get(3)? }))
+    /// Liste « À envoyer » : messages programmés, ceux qui attendent un nouvel
+    /// essai (lot BE2) et ceux en cours d'envoi (lot BE3), du plus proche au
+    /// plus lointain.
+    pub fn outbox_scheduled(&self) -> Res<Vec<OutboxRow>> {
+        let mut stmt = self
+            .conn
+            .prepare(&format!("SELECT {OUTBOX_COLUMNS} FROM outbox WHERE state IN ('scheduled', 'retry', 'sending') ORDER BY due_at, id"))
             .map_err(sql)?;
+        let rows = stmt.query_map(params![], outbox_row).map_err(sql)?;
         rows.collect::<Result<Vec<_>, _>>().map_err(sql)
     }
 
-    /// Numéros des messages programmés à `now` ou avant.
-    pub fn scheduled_due(&self, now: i64) -> Res<Vec<i64>> {
-        let mut stmt = self.conn.prepare_cached("SELECT id FROM scheduled_sends WHERE send_at <= ?1 ORDER BY send_at, id").map_err(sql)?;
-        let rows = stmt.query_map(params![now], |r| r.get(0)).map_err(sql)?;
-        rows.collect::<Result<Vec<_>, _>>().map_err(sql)
-    }
-
-    /// Retire un message programmé et le rend (pour l'envoyer, le modifier ou
-    /// le supprimer) ; `None` s'il n'y est plus : jamais rendu deux fois.
-    pub fn scheduled_take(&mut self, id: i64) -> Res<Option<ScheduledRow>> {
+    /// Confie à l'appelant le prochain message à envoyer à `now` (retenu ou
+    /// programmé, le plus en retard d'abord) : il passe à l'état « en cours »,
+    /// et n'est donc ni annulable ni rendu une seconde fois. Rendu avec l'état
+    /// qu'il avait. `None` s'il n'y en a pas.
+    pub fn outbox_claim(&mut self, now: i64) -> Res<Option<OutboxRow>> {
         let tx = self.conn.savepoint().map_err(sql)?;
         let row = tx
-            .query_row("SELECT id, account, send_at, data FROM scheduled_sends WHERE id = ?1", params![id], |r| {
-                Ok(ScheduledRow { id: r.get(0)?, account: r.get(1)?, send_at: r.get(2)?, data: r.get(3)? })
-            })
+            .query_row(
+                &format!(
+                    "SELECT {OUTBOX_COLUMNS} FROM outbox
+                     WHERE state IN ('held', 'scheduled', 'retry') AND due_at <= ?1 ORDER BY due_at, id LIMIT 1"
+                ),
+                params![now],
+                outbox_row,
+            )
             .optional()
             .map_err(sql)?;
-        tx.execute("DELETE FROM scheduled_sends WHERE id = ?1", params![id]).map_err(sql)?;
+        if let Some(row) = &row {
+            tx.execute("UPDATE outbox SET state = 'sending' WHERE id = ?1", params![row.id]).map_err(sql)?;
+        }
         tx.commit().map_err(sql)?;
         Ok(row)
     }
 
-    /// Change l'heure d'envoi d'un message programmé ; `false` s'il n'y est plus.
-    pub fn scheduled_reschedule(&mut self, id: i64, send_at: i64) -> Res<bool> {
-        Ok(self.conn.execute("UPDATE scheduled_sends SET send_at = ?2 WHERE id = ?1", params![id, send_at]).map_err(sql)? > 0)
+    /// Contenu de la boîte d'envoi pour le journal (lot BE1, mesure) : par
+    /// état, le nombre de messages et la plus proche heure d'envoi.
+    pub fn outbox_summary(&self) -> Res<Vec<(String, i64, i64)>> {
+        let mut stmt = self.conn.prepare("SELECT state, COUNT(*), MIN(due_at) FROM outbox GROUP BY state ORDER BY state").map_err(sql)?;
+        let rows = stmt.query_map(params![], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?))).map_err(sql)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(sql)
+    }
+
+    /// Heure du prochain message à envoyer (retenu ou programmé), en secondes Unix.
+    pub fn outbox_next_due(&self) -> Res<Option<i64>> {
+        self.conn
+            .query_row("SELECT MIN(due_at) FROM outbox WHERE state IN ('held', 'scheduled', 'retry')", params![], |r| r.get(0))
+            .map_err(sql)
+    }
+
+    /// Retire un message programmé et le rend (pour le modifier ou le
+    /// supprimer) ; `None` s'il n'y est plus, ou s'il est déjà confié à un fil
+    /// d'envoi : jamais rendu deux fois.
+    pub fn outbox_take(&mut self, id: i64) -> Res<Option<OutboxRow>> {
+        self.outbox_remove("id = ?1 AND state IN ('scheduled', 'retry')", &id)
+    }
+
+    /// Annule l'envoi retenu de clé `send_key` et le rend ; `None` s'il est
+    /// déjà confié à un fil d'envoi, ou inconnu. La décision est prise sous le
+    /// même verrou que [`Cache::outbox_claim`] : un envoi n'est jamais à la
+    /// fois annulé et envoyé.
+    pub fn outbox_cancel(&mut self, send_key: &str) -> Res<Option<OutboxRow>> {
+        if send_key.is_empty() {
+            return Ok(None);
+        }
+        self.outbox_remove("send_key = ?1 AND state = 'held'", &send_key)
+    }
+
+    /// Retire et rend le message désigné par `filter` (une condition SQL
+    /// écrite ici, jamais reçue de l'extérieur) et son paramètre.
+    fn outbox_remove(&mut self, filter: &'static str, param: &dyn rusqlite::ToSql) -> Res<Option<OutboxRow>> {
+        let tx = self.conn.savepoint().map_err(sql)?;
+        let row = tx
+            .query_row(&format!("SELECT {OUTBOX_COLUMNS} FROM outbox WHERE {filter} LIMIT 1"), params![param], outbox_row)
+            .optional()
+            .map_err(sql)?;
+        if let Some(row) = &row {
+            tx.execute("DELETE FROM outbox WHERE id = ?1", params![row.id]).map_err(sql)?;
+        }
+        tx.commit().map_err(sql)?;
+        Ok(row)
+    }
+
+    /// Change l'heure d'envoi d'un message programmé, ou d'un nouvel essai
+    /// (lot BE2) ; `false` s'il n'y est plus.
+    pub fn outbox_reschedule(&mut self, id: i64, due_at: i64) -> Res<bool> {
+        let changed =
+            self.conn.execute("UPDATE outbox SET due_at = ?2 WHERE id = ?1 AND state IN ('scheduled', 'retry')", params![id, due_at]);
+        Ok(changed.map_err(sql)? > 0)
+    }
+
+    /// Après un échec passager (lot BE2) : nouvel essai à `due_at`, un essai
+    /// de plus compté, avec la raison de l'échec.
+    pub fn outbox_retry(&mut self, id: i64, due_at: i64, error: &str) -> Res<()> {
+        self.conn
+            .execute(
+                "UPDATE outbox SET state = 'retry', due_at = ?2, attempts = attempts + 1, last_error = ?3 WHERE id = ?1",
+                params![id, due_at, error],
+            )
+            .map_err(sql)?;
+        Ok(())
+    }
+
+    /// Échec définitif (lot BE2) : le message attend que la fenêtre principale
+    /// le rende à la rédaction ([`Cache::outbox_take_failed`]).
+    pub fn outbox_fail(&mut self, id: i64, error: &str) -> Res<()> {
+        self.conn.execute("UPDATE outbox SET state = 'failed', last_error = ?2 WHERE id = ?1", params![id, error]).map_err(sql)?;
+        Ok(())
+    }
+
+    /// Retire et rend les messages en échec définitif (lot BE2), pour les
+    /// rendre à la rédaction : chacun une seule fois.
+    pub fn outbox_take_failed(&mut self) -> Res<Vec<OutboxRow>> {
+        let tx = self.conn.savepoint().map_err(sql)?;
+        let rows = {
+            let mut stmt = tx.prepare(&format!("SELECT {OUTBOX_COLUMNS} FROM outbox WHERE state = 'failed' ORDER BY id")).map_err(sql)?;
+            let rows = stmt.query_map(params![], outbox_row).map_err(sql)?;
+            rows.collect::<Result<Vec<_>, _>>().map_err(sql)?
+        };
+        tx.execute("DELETE FROM outbox WHERE state = 'failed'", params![]).map_err(sql)?;
+        tx.commit().map_err(sql)?;
+        Ok(rows)
+    }
+
+    /// Réseau revenu (lot BE2) : les nouveaux essais partent sans attendre leur heure.
+    pub fn outbox_retry_now(&mut self, now: i64) -> Res<bool> {
+        let changed = self.conn.execute("UPDATE outbox SET due_at = ?1 WHERE state = 'retry' AND due_at > ?1", params![now]);
+        Ok(changed.map_err(sql)? > 0)
+    }
+
+    /// Retire un message dont l'envoi est terminé (parti, ou rendu à la rédaction).
+    pub fn outbox_done(&mut self, id: i64) -> Res<()> {
+        self.conn.execute("DELETE FROM outbox WHERE id = ?1", params![id]).map_err(sql)?;
+        Ok(())
+    }
+
+    /// Au démarrage : les messages restés « en cours » quand Librix Mail
+    /// s'est arrêté pendant leur envoi attendent un nouvel essai (lot BE2),
+    /// tout de suite, avec la raison `error`. Partis ou non, on ne le sait
+    /// pas : la boîte d'envoi les cherche par leur `Message-ID` avant de les
+    /// renvoyer.
+    pub fn outbox_recover(&mut self, error: &str) -> Res<()> {
+        self.conn.execute("UPDATE outbox SET state = 'retry', last_error = ?1 WHERE state = 'sending'", params![error]).map_err(sql)?;
+        Ok(())
     }
 
     /// Enregistre (ou remplace) la copie de secours d'un brouillon (lot G4).
@@ -2525,9 +3402,17 @@ impl Cache {
             .map_err(sql)
     }
 
-    /// Copies de secours restantes : (clé, copie).
+    /// Copies de secours restantes : (clé, copie). Sans celles des messages qui
+    /// attendent dans la boîte d'envoi ou sont en train de partir (lot BE1) :
+    /// les reproposer ferait envoyer le message deux fois.
     pub fn backups(&self) -> Res<Vec<(String, String)>> {
-        let mut stmt = self.conn.prepare("SELECT key, data FROM draft_backups ORDER BY key").map_err(sql)?;
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT key, data FROM draft_backups
+                 WHERE key NOT IN (SELECT origin FROM outbox WHERE state IN ('held', 'sending', 'retry', 'failed')) ORDER BY key",
+            )
+            .map_err(sql)?;
         let rows = stmt.query_map(params![], |r| Ok((r.get(0)?, r.get(1)?))).map_err(sql)?;
         rows.collect::<Result<Vec<_>, _>>().map_err(sql)
     }
@@ -3701,6 +4586,27 @@ mod tests {
     }
 
     #[test]
+    fn vs1_status_mark_follows_uidvalidity() {
+        let mut c = Cache::in_memory().unwrap();
+        // Sans UIDVALIDITY enregistré : rien n'est mémorisé.
+        c.set_status_mark("a", "INBOX", "12/2/40/7/-").unwrap();
+        assert_eq!(c.status_mark("a", "INBOX").unwrap(), None);
+
+        c.set_uid_validity("a", "INBOX", 7).unwrap();
+        c.set_status_mark("a", "INBOX", "12/2/40/7/-").unwrap();
+        assert_eq!(c.status_mark("a", "INBOX").unwrap().as_deref(), Some("12/2/40/7/-"));
+        // Même UIDVALIDITY : gardée ; autre UIDVALIDITY : oubliée.
+        c.set_uid_validity("a", "INBOX", 7).unwrap();
+        assert!(c.status_mark("a", "INBOX").unwrap().is_some());
+        c.set_uid_validity("a", "INBOX", 8).unwrap();
+        assert_eq!(c.status_mark("a", "INBOX").unwrap(), None);
+        // Dossier vidé : oubliée aussi.
+        c.set_status_mark("a", "INBOX", "1/0/2/8/-").unwrap();
+        c.reset_folder("a", "INBOX").unwrap();
+        assert_eq!(c.status_mark("a", "INBOX").unwrap(), None);
+    }
+
+    #[test]
     fn modseq_state_follows_uidvalidity() {
         let mut c = Cache::in_memory().unwrap();
         // Sans UIDVALIDITY enregistré : rien n'est mémorisé.
@@ -3855,22 +4761,377 @@ mod tests {
         assert_eq!(again.to_vec(), [("INBOX".to_string(), 1, 0), ("Sent".to_string(), 7, 1), ("INBOX".to_string(), 2, 2)]);
     }
 
-    #[test]
-    fn w2_messages_programmes() {
-        let mut c = Cache::in_memory().unwrap();
-        let tard = c.scheduled_put("a1", 2_000, "{\"b\":1}").unwrap();
-        let tot = c.scheduled_put("a1", 1_000, "{\"a\":1}").unwrap();
-        let all = c.scheduled_all().unwrap();
-        assert_eq!(all.iter().map(|r| r.id).collect::<Vec<_>>(), vec![tot, tard], "du plus proche au plus lointain");
-        assert_eq!(c.scheduled_due(1_500).unwrap(), vec![tot], "seulement ceux dont l'heure est passée");
-        assert!(c.scheduled_reschedule(tard, 1_200).unwrap());
-        assert_eq!(c.scheduled_due(1_500).unwrap(), vec![tot, tard]);
-        let pris = c.scheduled_take(tot).unwrap().expect("présent");
-        assert_eq!((pris.account.as_str(), pris.data.as_str()), ("a1", "{\"a\":1}"));
-        assert!(c.scheduled_take(tot).unwrap().is_none(), "jamais rendu deux fois");
-        c.delete_account("a1").unwrap();
-        assert!(c.scheduled_all().unwrap().is_empty(), "compte retiré : ses messages programmés aussi");
+    fn entry(state: OutboxState, due_at: i64, data: &str) -> OutboxEntry<'_> {
+        OutboxEntry { account: "a1", send_key: "", state, due_at, origin: "", data }
     }
+
+    #[test]
+    fn be1_messages_programmes() {
+        let mut c = Cache::in_memory().unwrap();
+        let tard = c.outbox_put(&entry(OutboxState::Scheduled, 2_000, "{\"b\":1}")).unwrap().expect("déposé");
+        let tot = c.outbox_put(&entry(OutboxState::Scheduled, 1_000, "{\"a\":1}")).unwrap().expect("déposé");
+        let all = c.outbox_scheduled().unwrap();
+        assert_eq!(all.iter().map(|r| r.id).collect::<Vec<_>>(), vec![tot, tard], "du plus proche au plus lointain");
+        assert_eq!(c.outbox_next_due().unwrap(), Some(1_000));
+        assert!(c.outbox_claim(999).unwrap().is_none(), "aucun dont l'heure est passée");
+        assert!(c.outbox_reschedule(tard, 500).unwrap());
+        let pris = c.outbox_claim(1_500).unwrap().expect("à envoyer");
+        assert_eq!((pris.id, pris.state, pris.data.as_str()), (tard, OutboxState::Scheduled, "{\"b\":1}"), "le plus en retard d'abord");
+        // Confié à un fil d'envoi : listé « en cours » (lot BE3), ni modifiable, ni rendu une seconde fois.
+        let listed = c.outbox_scheduled().unwrap();
+        assert_eq!(
+            listed.iter().map(|r| (r.id, r.state)).collect::<Vec<_>>(),
+            [(tard, OutboxState::Sending), (tot, OutboxState::Scheduled)]
+        );
+        assert!(c.outbox_take(tard).unwrap().is_none());
+        assert!(!c.outbox_reschedule(tard, 0).unwrap());
+        assert_eq!(c.outbox_claim(1_500).unwrap().map(|r| r.id), Some(tot));
+        assert!(c.outbox_claim(1_500).unwrap().is_none(), "jamais confié deux fois");
+        c.outbox_done(tard).unwrap();
+        let autre = c.outbox_put(&entry(OutboxState::Scheduled, 3_000, "{}")).unwrap().expect("déposé");
+        assert_eq!(c.outbox_take(autre).unwrap().map(|r| r.id), Some(autre));
+        assert!(c.outbox_take(autre).unwrap().is_none(), "jamais rendu deux fois");
+        c.outbox_put(&entry(OutboxState::Scheduled, 4_000, "{}")).unwrap();
+        c.delete_account("a1").unwrap();
+        assert!(c.outbox_scheduled().unwrap().is_empty(), "compte retiré : ses messages programmés aussi");
+        assert_eq!(c.outbox_next_due().unwrap(), None);
+    }
+
+    #[test]
+    fn be1_envoi_retenu_annule_ou_parti_jamais_les_deux() {
+        let mut c = Cache::in_memory().unwrap();
+        let held = OutboxEntry { account: "a1", send_key: "k1", state: OutboxState::Held, due_at: 100, origin: "compose-1", data: "{}" };
+        assert!(c.outbox_put(&held).unwrap().is_some());
+        assert!(c.outbox_put(&held).unwrap().is_none(), "même clé d'envoi : le même message envoyé deux fois, refusé");
+        assert!(c.outbox_cancel("autre").unwrap().is_none(), "clé inconnue");
+        assert!(c.outbox_cancel("").unwrap().is_none(), "clé vide : rien à annuler");
+        assert!(c.outbox_scheduled().unwrap().is_empty(), "un envoi retenu n'est pas un message programmé");
+        assert_eq!(c.outbox_cancel("k1").unwrap().map(|r| r.state), Some(OutboxState::Held));
+        assert!(c.outbox_claim(1_000).unwrap().is_none(), "annulé : ne part pas");
+        // Clé libérée par l'annulation ; une fois confié à un fil d'envoi, plus annulable.
+        assert!(c.outbox_put(&held).unwrap().is_some());
+        assert!(c.outbox_claim(1_000).unwrap().is_some());
+        assert!(c.outbox_cancel("k1").unwrap().is_none(), "déjà parti");
+    }
+
+    #[test]
+    fn be1_copie_de_secours_cachee_tant_que_le_message_attend() {
+        let mut c = Cache::in_memory().unwrap();
+        c.backup_put("compose-1", "un").unwrap();
+        c.backup_put("compose-2", "deux").unwrap();
+        let held = OutboxEntry { account: "a1", send_key: "k1", state: OutboxState::Held, due_at: 100, origin: "compose-1", data: "{}" };
+        let id = c.outbox_put(&held).unwrap().expect("déposé");
+        let keys = |c: &Cache| c.backups().unwrap().into_iter().map(|(key, _)| key).collect::<Vec<_>>();
+        assert_eq!(keys(&c), ["compose-2"], "message en attente : sa copie n'est pas reproposée");
+        c.outbox_claim(1_000).unwrap().expect("à envoyer");
+        assert_eq!(keys(&c), ["compose-2"], "en cours d'envoi : pas davantage");
+        c.outbox_done(id).unwrap();
+        assert_eq!(keys(&c), ["compose-1", "compose-2"], "envoi échoué : la copie est de nouveau proposée");
+    }
+
+    #[test]
+    fn be2_envois_interrompus_repris_pour_verification() {
+        let mut c = Cache::in_memory().unwrap();
+        c.backup_put("compose-1", "copie").unwrap();
+        let avec = OutboxEntry { account: "a1", send_key: "k1", state: OutboxState::Held, due_at: 100, origin: "compose-1", data: "{}" };
+        c.outbox_put(&avec).unwrap();
+        c.outbox_put(&entry(OutboxState::Scheduled, 100, "{}")).unwrap();
+        let attend = c.outbox_put(&entry(OutboxState::Scheduled, 9_000, "{}")).unwrap().expect("déposé");
+        assert!(c.outbox_claim(1_000).unwrap().is_some());
+        assert!(c.outbox_claim(1_000).unwrap().is_some());
+        // Arrêt pendant les deux envois, puis redémarrage : repris tout de suite,
+        // avec la raison (la boîte d'envoi les vérifie avant de les renvoyer).
+        c.outbox_recover("interrompu").unwrap();
+        assert!(c.backups().unwrap().is_empty(), "repris par la boîte d'envoi : sa copie n'est pas reproposée");
+        let repris: Vec<(OutboxState, String)> =
+            std::iter::from_fn(|| c.outbox_claim(1_000).unwrap()).map(|r| (r.state, r.last_error)).collect();
+        assert_eq!(repris, [(OutboxState::Retry, "interrompu".to_string()), (OutboxState::Retry, "interrompu".to_string())]);
+        let waiting = c.outbox_scheduled().unwrap().into_iter().filter(|r| r.state == OutboxState::Scheduled).map(|r| r.id);
+        assert_eq!(waiting.collect::<Vec<_>>(), vec![attend], "celui qui attendait attend");
+    }
+
+    #[test]
+    fn be2_nouvel_essai_puis_echec_rendu_une_fois() {
+        let mut c = Cache::in_memory().unwrap();
+        let id = c.outbox_put(&entry(OutboxState::Held, 100, "{}")).unwrap().expect("déposé");
+        let pris = c.outbox_claim(100).unwrap().expect("à envoyer");
+        assert_eq!((pris.attempts, pris.last_error.as_str()), (0, ""));
+        // Échec passager : nouvel essai plus tard, listé, modifiable.
+        c.outbox_retry(id, 160, "réseau coupé").unwrap();
+        assert!(c.outbox_claim(150).unwrap().is_none(), "pas avant son heure");
+        assert_eq!(c.outbox_next_due().unwrap(), Some(160));
+        let listed = c.outbox_scheduled().unwrap();
+        assert_eq!(listed.iter().map(|r| (r.state, r.attempts)).collect::<Vec<_>>(), [(OutboxState::Retry, 1)]);
+        // Réseau revenu : part sans attendre son heure.
+        assert!(c.outbox_retry_now(120).unwrap());
+        assert!(!c.outbox_retry_now(120).unwrap(), "déjà à l'heure");
+        let repris = c.outbox_claim(120).unwrap().expect("repris");
+        assert_eq!((repris.state, repris.attempts, repris.last_error.as_str()), (OutboxState::Retry, 1, "réseau coupé"));
+        // Échec définitif : ni repris, ni listé ; rendu une seule fois.
+        c.outbox_fail(id, "refusé").unwrap();
+        assert!(c.outbox_claim(10_000).unwrap().is_none());
+        assert_eq!(c.outbox_scheduled().unwrap(), Vec::<OutboxRow>::new());
+        let rendus = c.outbox_take_failed().unwrap();
+        assert_eq!(rendus.iter().map(|r| (r.id, r.last_error.as_str())).collect::<Vec<_>>(), [(id, "refusé")]);
+        assert!(c.outbox_take_failed().unwrap().is_empty(), "jamais rendu deux fois");
+    }
+
+    #[test]
+    fn be2_etat_inconnu_jamais_envoye() {
+        assert_eq!(OutboxState::parse("retry"), OutboxState::Retry);
+        assert_eq!(OutboxState::parse("état d'une version future"), OutboxState::Failed);
+    }
+
+    fn index_entry(source: &IndexSource, body: &str) -> IndexEntry {
+        IndexEntry {
+            account: source.account.clone(),
+            path: source.path.clone(),
+            uid: source.uid,
+            subject: source.subject.clone(),
+            sender: source.sender.clone(),
+            recipients: source.recipients.clone(),
+            body: body.into(),
+            had_body: source.html.is_some(),
+        }
+    }
+
+    #[test]
+    fn vt2_index_suit_le_cache() {
+        let mut c = Cache::in_memory().unwrap();
+        c.upsert_headers("acc", "INBOX", &[header(1, 100, false), header(2, 200, false)]).unwrap();
+        // Sans corps en cache : objet et expéditeur indexés.
+        let pending = c.index_pending(0, 10).unwrap();
+        assert_eq!(pending.iter().map(|s| (s.uid, s.html.is_some())).collect::<Vec<_>>(), [(1, false), (2, false)]);
+        let entries: Vec<IndexEntry> = pending.iter().map(|s| index_entry(s, "")).collect();
+        assert_eq!(c.index_put(&entries).unwrap(), 2);
+        assert_eq!(c.index_pending(0, 10).unwrap(), Vec::<IndexSource>::new(), "à jour");
+        assert_eq!(c.index_match("marie").unwrap().len(), 2, "expéditeur");
+        assert_eq!(c.index_match("sujet").unwrap().len(), 2, "objet, sans majuscule");
+        // Relecture des en-têtes sans changement : rien à refaire.
+        c.upsert_headers("acc", "INBOX", &[header(1, 100, true)]).unwrap();
+        assert_eq!(c.index_pending(0, 10).unwrap(), Vec::<IndexSource>::new(), "drapeaux changés : index inchangé");
+        // Corps arrivé : le document est refait, avec le corps.
+        c.save_body("acc", "INBOX", 1, "moi@x.fr", "<p>Réunion jeudi</p>", &BodyExtra::default()).unwrap();
+        let pending = c.index_pending(0, 10).unwrap();
+        assert_eq!(pending.iter().map(|s| (s.uid, s.html.is_some())).collect::<Vec<_>>(), [(1, true)]);
+        // Lu sans corps juste avant son arrivée : laissé pour le passage suivant.
+        let stale = IndexEntry { had_body: false, ..index_entry(&pending[0], "") };
+        assert_eq!(c.index_put(&[stale]).unwrap(), 0);
+        assert_eq!(c.index_put(&[index_entry(&pending[0], "Réunion jeudi")]).unwrap(), 1);
+        assert_eq!(c.index_match("reunion").unwrap(), [("acc".to_string(), "INBOX".to_string(), 1)], "sans accent");
+        // Message supprimé : retiré de l'index, et jamais réindexé.
+        c.delete_messages("acc", "INBOX", &[1]).unwrap();
+        assert_eq!(c.index_match("reunion").unwrap().len(), 0);
+        assert_eq!(c.index_match("marie").unwrap().len(), 1);
+        assert_eq!(c.index_put(&[index_entry(&pending[0], "Réunion jeudi")]).unwrap(), 0, "supprimé depuis sa lecture");
+        assert_eq!(c.index_stats().unwrap().0, 1);
+        // Compte retiré : tout son index aussi.
+        c.delete_account("acc").unwrap();
+        assert_eq!(c.index_stats().unwrap().0, 0);
+    }
+
+    #[test]
+    fn vt2_corps_chiffre_jamais_indexe() {
+        let mut c = Cache::in_memory().unwrap();
+        c.upsert_headers("acc", "INBOX", &[header(3, 100, false)]).unwrap();
+        let extra = BodyExtra { ciphertext: b"chiffre".to_vec(), ..BodyExtra::default() };
+        c.save_body("acc", "INBOX", 3, "moi@x.fr", "<p>secret</p>", &extra).unwrap();
+        let pending = c.index_pending(0, 10).unwrap();
+        assert_eq!(pending.iter().map(|s| (s.uid, s.html.is_some())).collect::<Vec<_>>(), [(3, false)], "corps chiffré : pas lu");
+    }
+
+    /// Cache de trois messages indexés (lot VT3) : corps du premier en
+    /// cache, destinataire du deuxième connu par l'index seulement.
+    fn vt3_cache() -> Cache {
+        let mut c = Cache::in_memory().unwrap();
+        c.upsert_headers("acc", "INBOX", &[header(1, 100, false), header(2, 200, false), header(3, 300, false)]).unwrap();
+        c.save_body("acc", "INBOX", 1, "moi@x.fr", "<p>Réunion de chantier jeudi</p>", &BodyExtra::default()).unwrap();
+        let entries: Vec<IndexEntry> = c
+            .index_pending(0, 10)
+            .unwrap()
+            .iter()
+            .map(|s| match s.uid {
+                1 => index_entry(s, "Réunion de chantier jeudi"),
+                2 => IndexEntry { recipients: "Paul Martin paul@chantier.fr".into(), ..index_entry(s, "") },
+                _ => index_entry(s, ""),
+            })
+            .collect();
+        assert_eq!(c.index_put(&entries).unwrap(), 3);
+        c
+    }
+
+    fn vt3_uids(c: &mut Cache, text: &str) -> Vec<u32> {
+        let mut found: Vec<u32> = c.search(&SearchQuery::parse(text).unwrap(), 10).unwrap().iter().map(|m| m.uid).collect();
+        found.sort_unstable();
+        found
+    }
+
+    #[test]
+    fn vt3_mots_cherches_aussi_dans_le_corps() {
+        let mut c = vt3_cache();
+        assert_eq!(vt3_uids(&mut c, "chantier"), [1, 2], "corps du 1, destinataire du 2");
+        assert_eq!(vt3_uids(&mut c, "reunion"), [1], "accents ignorés");
+        assert_eq!(vt3_uids(&mut c, "réuni"), [1], "début de mot");
+        assert_eq!(vt3_uids(&mut c, "\"de chantier\""), [1], "phrase");
+        assert_eq!(vt3_uids(&mut c, "-jeudi"), [2, 3], "mot exclu, trouvé dans le corps");
+        // Comme avant : n'importe où dans l'objet, l'expéditeur ou l'aperçu.
+        assert_eq!(vt3_uids(&mut c, "ujet 3"), [3]);
+        assert_eq!(vt3_uids(&mut c, "arie"), [1, 2, 3]);
+        // `à:` : destinataires connus par l'index, message jamais ouvert.
+        assert_eq!(vt3_uids(&mut c, "à:paul"), [2]);
+        assert_eq!(vt3_uids(&mut c, "à:jeudi"), Vec::<u32>::new(), "colonne des destinataires seulement");
+    }
+
+    #[test]
+    fn vt3_syntaxe_de_l_index_jamais_interpretee() {
+        let mut c = vt3_cache();
+        for text in ["\"", "*", "chantier*", "chantier OR jeudi", "NEAR(chantier jeudi)", "subject:chantier", "-", "^jeudi", "a\"b", "()"] {
+            assert!(c.search(&SearchQuery::parse(text).unwrap_or_default(), 10).is_ok(), "{text}");
+        }
+        assert_eq!(vt3_uids(&mut c, "chantier OR samedi"), Vec::<u32>::new(), "OR est un mot comme un autre");
+    }
+
+    #[test]
+    fn vt3_resultats_par_pages() {
+        let mut c = Cache::in_memory().unwrap();
+        // Deux messages à la même date : départagés par leur rang.
+        let headers: Vec<Header> = (1..=5).map(|uid| header(uid, if uid == 3 { 200 } else { i64::from(uid) * 100 }, false)).collect();
+        c.upsert_headers("acc", "INBOX", &headers).unwrap();
+        let query = SearchQuery::parse("sujet").unwrap();
+        let mut seen = Vec::new();
+        let mut after = None;
+        let mut pages = 0;
+        loop {
+            let page = c.search_page(&query, after, 2).unwrap();
+            assert!(page.results.len() <= 2);
+            seen.extend(page.results.iter().map(|m| m.uid));
+            pages += 1;
+            match page.next {
+                Some(next) => after = Some(next),
+                None => break,
+            }
+        }
+        assert_eq!(pages, 3);
+        assert_eq!(seen, [5, 4, 3, 2, 1], "plus récents d'abord, sans doublon ni oubli");
+    }
+
+    #[test]
+    fn vt3_messages_sans_corps_comptes() {
+        let mut c = vt3_cache();
+        let first = c.search_page(&SearchQuery::parse("chantier").unwrap(), None, 10).unwrap();
+        assert_eq!(first.without_body, 2);
+        assert_eq!(first.next, None);
+        // Sans mot (critères seuls), rien à dire.
+        assert_eq!(c.search_page(&SearchQuery::parse("est:nonlu").unwrap(), None, 10).unwrap().without_body, 0);
+    }
+
+    #[test]
+    fn sp2_signalement_appris_puis_retourne_puis_oublie() {
+        let mut c = Cache::in_memory().unwrap();
+        c.upsert_headers("acc", "INBOX", &[header(1, 100, false)]).unwrap();
+        let source = c.spam_source("acc", "INBOX", 1).unwrap().unwrap();
+        assert_eq!(source.key, "INBOX/1", "sans Message-ID : sa place");
+        assert_eq!(source.message_id, None);
+        assert_eq!(source.html, None);
+        assert!(!source.verified_signature);
+        assert_eq!(c.spam_source("acc", "INBOX", 99).unwrap(), None);
+        let tokens = vec!["gagnez".to_string(), "from:x@y.fr".to_string()];
+        assert!(c.spam_learn("acc", "k1", true, &tokens).unwrap());
+        assert!(!c.spam_learn("acc", "k1", true, &tokens).unwrap(), "même sens : rien de plus");
+        assert_eq!(c.spam_totals().unwrap(), (1, 0));
+        let counts = |c: &Cache| c.spam_counts(&tokens).unwrap();
+        assert_eq!(counts(&c)[0], crate::spam::TokenCount { spam: 1, ham: 0 });
+        // Signalé ensuite comme légitime : retiré des indésirables, appris de l'autre côté.
+        assert!(c.spam_learn("acc", "k1", false, &tokens).unwrap());
+        assert_eq!(c.spam_totals().unwrap(), (0, 1));
+        assert_eq!(counts(&c)[0], crate::spam::TokenCount { spam: 0, ham: 1 });
+        c.spam_learn("acc", "k2", true, &tokens[..1]).unwrap();
+        assert_eq!(counts(&c), [crate::spam::TokenCount { spam: 1, ham: 1 }, crate::spam::TokenCount { spam: 0, ham: 1 }]);
+        assert_eq!(c.spam_counts(&["inconnu".to_string()]).unwrap(), [crate::spam::TokenCount::default()]);
+        // Sauvegarde : relue telle quelle, comptes des jetons recalculés.
+        let saved = c.spam_trained().unwrap();
+        assert_eq!(saved.len(), 2);
+        assert!(c.spam_known("acc", "k1").unwrap() && !c.spam_known("acc", "k9").unwrap());
+        let mut other = Cache::in_memory().unwrap();
+        other.spam_learn("autre", "x", true, &["vieux".to_string()]).unwrap();
+        other.spam_replace(&saved).unwrap();
+        assert_eq!(other.spam_trained().unwrap(), saved);
+        assert_eq!(other.spam_counts(&tokens).unwrap(), counts(&c));
+        assert_eq!(
+            other.spam_counts(&["vieux".to_string()]).unwrap(),
+            [crate::spam::TokenCount::default()],
+            "ancien apprentissage remplacé"
+        );
+        // Sauvegarde trop grosse : le modèle reste borné, les jetons vus une
+        // seule fois partent d'abord.
+        let many: Vec<SpamTrained> = (0..2500)
+            .map(|i| SpamTrained {
+                account: "acc".into(),
+                key: format!("m{i}"),
+                spam: i % 2 == 0,
+                tokens: vec![format!("rare{i}"), "commun".into()],
+            })
+            .collect();
+        let mut bounded = Cache::in_memory().unwrap();
+        bounded.spam_replace_within(&many, 100).unwrap();
+        let left: i64 = bounded.conn.query_row("SELECT COUNT(*) FROM spam_tokens", params![], |r| r.get(0)).unwrap();
+        assert_eq!(left, 1, "seul le jeton vu plusieurs fois reste");
+        assert_eq!(bounded.spam_counts(&["commun".to_string()]).unwrap(), [crate::spam::TokenCount { spam: 1250, ham: 1250 }]);
+        assert_eq!(bounded.spam_trained().unwrap().len(), 2500, "tous les signalements gardés");
+        // « Annuler » : le message k2 n'a jamais rien appris.
+        assert!(c.spam_unlearn("acc", "k2").unwrap());
+        assert!(!c.spam_unlearn("acc", "k2").unwrap());
+        assert_eq!(counts(&c)[0], crate::spam::TokenCount { spam: 0, ham: 1 });
+        c.spam_forget().unwrap();
+        assert_eq!(c.spam_totals().unwrap(), (0, 0));
+        assert_eq!(counts(&c)[0], crate::spam::TokenCount::default());
+    }
+
+    #[test]
+    fn sp3_corps_signature_et_adresses_ecrites() {
+        let mut c = Cache::in_memory().unwrap();
+        c.upsert_headers("acc", "INBOX", &[header(1, 100, false)]).unwrap();
+        let extra = BodyExtra {
+            message_id: "abc@x".into(),
+            signature: r#"{"verdict":"verified"}"#.into(),
+            sender_check: "dmarc".into(),
+            ..BodyExtra::default()
+        };
+        c.save_body("acc", "INBOX", 1, "moi@x.fr", "<p>Bonjour</p>", &extra).unwrap();
+        let source = c.spam_source("acc", "INBOX", 1).unwrap().unwrap();
+        assert_eq!(source.html.as_deref(), Some("<p>Bonjour</p>"));
+        assert!(source.verified_signature);
+        assert_eq!(source.sender_check, "dmarc");
+        assert!(!c.written_to("Paul@Example.fr").unwrap());
+        // Démarrage à partir des dossiers : les plus récents, lus seulement si demandé.
+        c.upsert_headers("acc", "INBOX", &[header(2, 300, true), header(3, 200, false)]).unwrap();
+        assert_eq!(c.recent_uids("acc", "INBOX", false, 10).unwrap(), [2, 3, 1]);
+        assert_eq!(c.recent_uids("acc", "INBOX", true, 10).unwrap(), [2]);
+        assert_eq!(c.recent_uids("acc", "INBOX", false, 1).unwrap(), [2]);
+    }
+
+    #[test]
+    fn be1_messages_programmes_d_une_version_precedente_repris() {
+        sqlcipher_ready();
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE scheduled_sends (
+                 id INTEGER PRIMARY KEY AUTOINCREMENT, account TEXT NOT NULL, send_at INTEGER NOT NULL, data TEXT NOT NULL);
+             INSERT INTO scheduled_sends (account, send_at, data) VALUES ('a1', 2000, 'tard'), ('a2', 1000, 'tot');",
+        )
+        .unwrap();
+        let mut c = Cache::init(conn).unwrap();
+        let rows = c.outbox_scheduled().unwrap();
+        assert_eq!(
+            rows.iter().map(|r| (r.account.as_str(), r.due_at, r.data.as_str())).collect::<Vec<_>>(),
+            [("a2", 1_000, "tot"), ("a1", 2_000, "tard")]
+        );
+        let old = "SELECT COUNT(*) FROM sqlite_master WHERE name = 'scheduled_sends'";
+        let left: i64 = c.conn.query_row(old, params![], |r| r.get(0)).unwrap();
+        assert_eq!(left, 0, "ancienne table retirée : la reprise ne se refait pas");
+        assert_eq!(c.outbox_claim(1_500).unwrap().map(|r| r.data), Some("tot".to_string()));
+    }
+
     #[test]
     fn rl_relance_suivie_puis_annulee_par_une_reponse() {
         let mut c = Cache::in_memory().unwrap();

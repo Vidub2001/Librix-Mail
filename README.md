@@ -56,13 +56,12 @@ Releases are built from this repository by GitHub Actions. Each one comes with `
 
 Windows files are not signed yet, so Windows may show a warning on first install.
 
-Flatpak: `flatpak install --user ./Librix.Mail_x86_64.flatpak`. Snap: then connect the keyring and the single instance,
-`sudo snap connect librixmail:password-manager-service` and
-`sudo snap connect librixmail:single-instance-plug librixmail:single-instance`.
+Flatpak: `flatpak install --user ./Librix.Mail_x86_64.flatpak`. Snap: then connect the keyring,
+`sudo snap connect librixmail:password-manager-service`.
 Flatpak and Snap data are kept apart from the `.deb` installation: to switch, export a backup
 (Settings › Backup) and import it into the new installation.
 
-> **Status:** version 0.7.2, used every day by its author. Feedback and bug reports are welcome.
+> **Status:** version 0.8.0, used every day by its author. Feedback and bug reports are welcome.
 
 ## Features
 
@@ -127,7 +126,16 @@ Flatpak and Snap data are kept apart from the `.deb` installation: to switch, ex
   folders, search across the folders of every account, or a new folder in the chosen account.
 - Message import and export: one message as `.eml`, a folder as `.mbox` (Downloads); `.eml` and `.mbox` files (including those exported by other mail software) imported into the chosen folder.
 - Calendar (`.ics`) and address book (`.vcf`) import and export, without duplicates when imported twice.
-- Search across every folder of every account, message bodies included, with criteria: `from:`, `to:`, `subject:`, `before:2026-11-16`, `after:`, `is:unread`, `is:flagged`, `has:attachment`, `"exact phrase"`, `-word` to exclude.
+- Search across every folder of every account, message bodies included, with criteria: `from:`, `to:`, `subject:`, `before:2026-11-16`, `after:`, `is:unread`, `is:flagged`, `has:attachment`, `"exact phrase"`, `-word` to exclude. The content of messages kept on the computer is indexed in the encrypted cache; results arrive page by page, with no limit.
+- **Large folders**: the list only draws what you can see; a folder of tens of thousands of
+  messages opens and scrolls at once, with a year bar to jump to a given year. Selection, Ctrl+A
+  and moving many messages work across the whole folder.
+- **Junk mail**: “Report as junk” and “Not junk” (Shift+J), with Undo. A local filter learns from
+  your reports (or from your folders, on request), with no AI and no request to a third party,
+  and files new junk after 20 reports each way; never a contact, an address you have written to,
+  or a message with a verified signature. Your rules run first.
+- **Emoji** in the composer: a picker (Ctrl+Shift+E) with search, recent emoji and skin tone;
+  `:)`, `<3` or `lol` typed in the body become emoji.
 - Real-time new mail (IMAP IDLE) and desktop notifications; configurable automatic sync,
   incremental on CONDSTORE / QRESYNC servers (fast on large folders).
 - **Rules**: conditions (sender, recipients, subject, start of the body, has attachment) and actions

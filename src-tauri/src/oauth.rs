@@ -341,12 +341,42 @@ pub(crate) fn remember_client_id(client_id: &str) -> Result<(), String> {
     crate::secrets::write(DEFAULT_CLIENT, client_label(), client_id.trim())
 }
 
+/// Provenance de l'ID d'application d'une adresse (lot MS2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) enum ClientOrigin {
+    /// Celui de la connexion de cette adresse.
+    Account,
+    /// Le dernier utilisé, proposé à une adresse pas encore connectée.
+    LastUsed,
+}
+
+/// ID d'application connu pour cette adresse, sinon le dernier utilisé, et
+/// sa provenance (lot MS2 : montrée dans la fiche du compte).
+pub(crate) fn client_id_for(user: &str) -> Option<(String, ClientOrigin)> {
+    if let Ok(Some(stored)) = load(user) {
+        return Some((stored.client_id, ClientOrigin::Account));
+    }
+    crate::secrets::read(DEFAULT_CLIENT, client_label())
+        .ok()
+        .flatten()
+        .filter(|id| !id.trim().is_empty())
+        .map(|id| (id, ClientOrigin::LastUsed))
+}
+
 /// ID d'application connu pour cette adresse, sinon le dernier utilisé.
 pub(crate) fn known_client_id(user: &str) -> Option<String> {
-    if let Ok(Some(stored)) = load(user) {
-        return Some(stored.client_id);
-    }
-    crate::secrets::read(DEFAULT_CLIENT, client_label()).ok().flatten()
+    client_id_for(user).map(|(id, _)| id)
+}
+
+/// Oublie l'ID d'application proposé aux adresses pas encore connectées
+/// (lot MS2). Les comptes connectés gardent le leur, rangé avec leur jeton.
+///
+/// # Errors
+///
+/// Trousseau inaccessible.
+pub(crate) fn forget_client_id() -> Result<(), String> {
+    crate::secrets::remove(DEFAULT_CLIENT, client_label())
 }
 
 /// Connecté (jeton de renouvellement présent) ?

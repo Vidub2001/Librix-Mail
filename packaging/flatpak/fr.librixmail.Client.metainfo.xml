@@ -122,6 +122,13 @@
 
   <!-- Une entrée par version, la plus récente en tête (à compléter à chaque étiquette). -->
   <releases>
+    <release version="0.8.0" date="2026-12-17">
+      <description>
+        <p>Sturdier and faster. Report junk mail and let Librix Mail learn from your reports, on this computer only, with no AI. Search now looks inside the messages kept on this computer, page by page with no limit, and folders of tens of thousands of messages open at once, with a year bar. Messages waiting to be sent are kept and tried again when the network comes back, never twice. Emoji in the composer, a quicker synchronisation that only rereads folders that changed, and the application ID of Outlook.com accounts can be replaced.</p>
+        <p xml:lang="fr">Plus solide et plus rapide. Signalez les indésirables et laissez Librix Mail apprendre de vos signalements, sur cet ordinateur seulement, sans IA. La recherche regarde maintenant dans les messages gardés sur cet ordinateur, par pages et sans limite, et les dossiers de dizaines de milliers de messages s'ouvrent aussitôt, avec une réglette des années. Les messages en attente d'envoi sont gardés et réessayés au retour du réseau, jamais en double. Des émoticônes dans la rédaction, une synchronisation plus rapide qui ne relit que les dossiers changés, et l'ID d'application des comptes Outlook.com se remplace.</p>
+        <p xml:lang="es">Más sólido y más rápido. Marque el correo no deseado y deje que Librix Mail aprenda de sus avisos, solo en este ordenador, sin IA. La búsqueda mira ahora dentro de los mensajes guardados en este ordenador, por páginas y sin límite, y las carpetas de decenas de miles de mensajes se abren al instante, con una regla de años. Los mensajes pendientes de envío se conservan y se reintentan al volver la red, nunca dos veces. Emojis en la redacción, una sincronización más rápida que solo vuelve a leer las carpetas que han cambiado, y el ID de aplicación de las cuentas de Outlook.com se puede sustituir.</p>
+      </description>
+    </release>
     <release version="0.7.2" date="2026-12-13">
       <description>
         <p>Fixes for 0.7.1: messages moved, deleted or read while the server could not be reached no longer come back after a restart, the message list no longer moves on hover, and the Windows portable version shows its notifications. A new plain blue icon, folders that open while you drag messages, the contact card on the left, a red badge on the Windows taskbar for unread messages, a log file in Settings › About, and “Check for updates” in the Flatpak and the Snap.</p>

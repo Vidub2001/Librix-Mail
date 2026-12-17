@@ -8,6 +8,7 @@ import { secureStore } from "./secure-store";
 import { randomId } from "./text";
 import { DEFAULT_LABELS, labelViews, type LabelDef, type LabelView } from "./labels";
 import type { ReceiptMode } from "./receipts";
+import type { JunkSensitivity } from "./types";
 
 /** Une signature d'un compte (lot T4) : ses deux formes, chacune pour les messages de son format. */
 export interface SignatureEntry {
@@ -53,6 +54,17 @@ export interface MailSettings {
   labels: LabelDef[];
   /** Accusés de lecture demandés par les expéditeurs (lot AR). */
   receipts: ReceiptMode;
+  /** Émoticônes tapées en texte (`:)`) converties dans le corps du message (lot EM2). */
+  emojiTyping: boolean;
+  /**
+   * Tri automatique des indésirables (lot SP3) : `null` tant que le filtre
+   * n'a pas assez de signalements ; il est alors activé d'office, avec un
+   * avis (décision de Fabrice, 17 décembre 2026).
+   */
+  junkAuto: boolean | null;
+  junkSensitivity: JunkSensitivity;
+  /** Comptes dont les messages ne sont jamais triés. */
+  junkExcluded: string[];
 }
 
 const KEY = "librix.mail";
@@ -82,6 +94,10 @@ const DEFAULTS: MailSettings = {
   attachmentWords: DEFAULT_ATTACHMENT_WORDS,
   labels: DEFAULT_LABELS,
   receipts: "ask",
+  emojiTyping: true,
+  junkAuto: null,
+  junkSensitivity: "normal",
+  junkExcluded: [],
 };
 
 export function loadSettings(): MailSettings {

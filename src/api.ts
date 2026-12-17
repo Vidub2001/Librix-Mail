@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
-import type { Absence, AbsenceMode, AbsenceState, Account, AccountConfig, AttachmentInput, FollowUp, CalEvent, CipherChoice, Contact, CorrespondentInfo, Detected, Draft, DraftContent, FlushReport, FolderConversations, FolderListing, FolderRole, ImportReport, Invitation, InvitationAnswer, Message, MessageSummary, MoveReport, NewVersion, PimCollection, PimSyncReport, PrefetchReport, RecipientCheck, RestoreReport, ReturnedMessage, SavedDraft, ScheduledItem, SearchReport, Security, SigningAccount, SmimeIdentity, Suggestion, Task, TestReport, UpdateChannel } from "./types";
+import type { Absence, AbsenceMode, AbsenceState, Account, AccountConfig, AttachmentInput, FollowUp, CalEvent, CipherChoice, Contact, CorrespondentInfo, Detected, Draft, DraftContent, FlushReport, FolderConversations, FolderListing, FolderRole, ImportReport, Invitation, InvitationAnswer, Message, MessageSummary, MoveReport, NewVersion, PimCollection, PimSyncReport, PrefetchReport, RecipientCheck, RestoreReport, ReturnedMessage, SavedDraft, ScheduledItem, JunkReport, JunkSensitivity, JunkSortReport, JunkStatus, JunkUndo, LocalSearch, OAuthStatus, SearchCursor, SearchReport, Security, SigningAccount, SmimeIdentity, Suggestion, Task, TestReport, UpdateChannel } from "./types";
 import type { ListSync } from "./lists";
+import type { FailedSend } from "./windows";
 import type * as Mock from "./mock";
 
 /**
@@ -62,6 +63,9 @@ export type NotificationTarget =
 /** Événement du backend : clic sur une notification du bureau. */
 export const NOTIFICATION_OPENED = "notification-opened";
 
+/** Profondeur d'une synchronisation (lot VS4) : tout relire, ou seulement ce qui a changé. */
+export type SyncDepth = "full" | "ifChanged";
+
 export const api = {
   listAccounts: (): Promise<Account[]> =>
     inTauri ? invoke("list_accounts") : mock.listAccounts(),
@@ -92,11 +96,13 @@ export const api = {
 
   /**
    * Comme `syncMessagesMany`, sans renvoyer une liste inchangée depuis la
-   * version `known` (audit P1) : `messages` vaut alors `null`.
+   * version `known` (audit P1) : `messages` vaut alors `null`. `depth`
+   * (lot VS4) : `"ifChanged"` ne relit un dossier que si son empreinte
+   * `STATUS` a changé depuis sa dernière relecture complète.
    */
-  syncChangedLists: (folderIds: string[], known: (number | null)[]): Promise<ListSync[]> =>
+  syncChangedLists: (folderIds: string[], known: (number | null)[], depth: SyncDepth = "full"): Promise<ListSync[]> =>
     inTauri
-      ? invoke("sync_messages_many", { folderIds, known })
+      ? invoke("sync_messages_many", { folderIds, known, depth })
       : Promise.all(
           folderIds.map(async (folderId) => ({ folderId, messages: await mock.listMessages(folderId), revision: 0, uidValidity: 1, error: null })),
         ),
@@ -140,6 +146,26 @@ export const api = {
     inTauri
       ? invoke("move_messages", { ids, targetFolderId })
       : mock.moveMessages(ids, targetFolderId),
+
+  /** « Signaler comme indésirable » (`junk`) ou « Ce n'est pas un indésirable » (lot SP1). */
+  reportJunk: (ids: number[], junk: boolean): Promise<JunkReport> =>
+    inTauri ? invoke("report_junk", { ids, junk }) : mock.reportJunk(ids, junk),
+
+  /** « Annuler » un signalement : oublié par le filtre, messages rendus d'où ils venaient (lot SP1). */
+  undoJunk: (undo: JunkUndo[]): Promise<MoveReport> => (inTauri ? invoke("undo_junk", { undo }) : mock.undoJunk(undo)),
+
+  /** État du filtre des indésirables (lot SP2). */
+  junkStatus: (): Promise<JunkStatus> => (inTauri ? invoke("junk_status") : mock.junkStatus()),
+
+  /** « Oublier l'apprentissage » (lot SP2). */
+  junkForget: (): Promise<JunkStatus> => (inTauri ? invoke("junk_forget") : mock.junkForget()),
+
+  /** « Apprendre de mes dossiers » (lot SP2) : indésirables déjà rangés et messages lus de la réception. */
+  junkBootstrap: (): Promise<JunkStatus> => (inTauri ? invoke("junk_bootstrap") : mock.junkBootstrap()),
+
+  /** Tri automatique des nouveaux messages, après les règles (lot SP3). */
+  junkSort: (ids: number[], sensitivity: JunkSensitivity, excluded: string[]): Promise<JunkSortReport> =>
+    inTauri ? invoke("junk_sort", { ids, sensitivity, excluded }) : mock.junkSort(ids, sensitivity, excluded),
 
   moveToRole: (ids: number[], role: FolderRole): Promise<MoveReport> =>
     inTauri ? invoke("move_to_role", { ids, role }) : mock.moveToRole(ids, role),
@@ -234,7 +260,8 @@ export const api = {
    * Envoi en arrière-plan (lot E1) : rend la main une fois le message vérifié ;
    * le résultat arrive à la fenêtre principale (événements `sent` ou `sendFailed`).
    * `draftId` : brouillon à supprimer après l'envoi ; `delay` : secondes pendant
-   * lesquelles l'envoi peut être annulé (`cancelSend`, lot W1).
+   * lesquelles l'envoi peut être annulé (`cancelSend`, lot W1). Rend l'heure
+   * d'envoi réelle d'un message retenu (ms Unix), sinon `null`.
    */
   sendMessage: (
     accountId: string,
@@ -243,10 +270,10 @@ export const api = {
     attachments: AttachmentInput[],
     draftId: number | null = null,
     delay = 0,
-  ): Promise<void> =>
+  ): Promise<number | null> =>
     inTauri
       ? invoke("send_message", { accountId, draft, answeredId, attachments, draftId, delay })
-      : mock.sendMessage(accountId, draft, answeredId, attachments, draftId, delay),
+      : mock.sendMessage(accountId, draft, answeredId, attachments, draftId, delay).then(() => null),
 
   /**
    * Programme un message pour `sendAt` (secondes Unix, lot W2) ; refusé pour un
@@ -265,6 +292,10 @@ export const api = {
 
   /** Messages programmés, du plus proche au plus lointain (lot W2). */
   scheduledList: (): Promise<ScheduledItem[]> => (inTauri ? invoke("scheduled_list") : mock.scheduledList()),
+  /** Envois en échec définitif (lot BE2), retirés de la boîte d'envoi pour être rendus à la rédaction. */
+  takeFailedSends: (): Promise<FailedSend[]> => (inTauri ? invoke("take_failed_sends") : Promise.resolve([])),
+  /** Réseau revenu (lot BE2) : les nouveaux essais partent tout de suite. */
+  retrySendsNow: (): Promise<void> => (inTauri ? invoke("retry_sends_now") : Promise.resolve()),
 
   /** Retire un message programmé et le rend (pour le modifier) ; `null` s'il est déjà parti. */
   unschedule: (id: number): Promise<ReturnedMessage | null> =>
@@ -297,13 +328,13 @@ export const api = {
   openDraft: (id: number): Promise<DraftContent> =>
     inTauri ? invoke("open_draft", { id }) : mock.openDraft(id),
 
-  /** Recherche immédiate dans le cache (hors connexion aussi). */
-  searchLocal: (query: string): Promise<MessageSummary[]> =>
-    inTauri ? invoke("search_local", { query }) : mock.search(query),
+  /** Recherche immédiate dans le cache (hors connexion aussi), par pages : la suivante après `after` (lot VT3). */
+  searchLocal: (query: string, after: SearchCursor | null = null): Promise<LocalSearch> =>
+    inTauri ? invoke("search_local", { query, after }) : mock.searchPage(query, after),
 
   /** Recherche sur les serveurs, dans tous les dossiers de tous les comptes. */
   searchMessages: (query: string): Promise<SearchReport> =>
-    inTauri ? invoke("search_messages", { query }) : mock.search(query).then((results) => ({ results, errors: [], unfinished: 0 })),
+    inTauri ? invoke("search_messages", { query }) : mock.searchServer(query),
 
   /** Rejoue les actions faites hors connexion et reprend les déplacements interrompus. */
   flushPending: (): Promise<FlushReport> =>
@@ -447,8 +478,11 @@ export const api = {
     inTauri ? invoke("google_status", { email }) : Promise.resolve({ signedIn: false, hasClient: false }),
   googleSignOut: (accountId: string, email: string): Promise<void> =>
     inTauri ? invoke("google_sign_out", { accountId, email }) : desktopOnly(),
-  oauthStatus: (email: string): Promise<{ signedIn: boolean; hasClientId: boolean }> =>
-    inTauri ? invoke("oauth_status", { email }) : Promise.resolve({ signedIn: false, hasClientId: false }),
+  oauthStatus: (email: string): Promise<OAuthStatus> => (inTauri ? invoke("oauth_status", { email }) : mock.oauthStatus(email)),
+
+  /** Oublie l'ID d'application Outlook.com proposé aux nouveaux comptes (lot MS2). */
+  oauthForgetClientId: (email: string): Promise<OAuthStatus> =>
+    inTauri ? invoke("oauth_forget_client_id", { email }) : mock.oauthForgetClientId(email),
 
   /** Ouvre une adresse web dans le navigateur du système. */
   /** Mode portable : données à côté de l'exécutable, coffre protégé par un mot de passe maître. */

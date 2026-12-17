@@ -3,7 +3,10 @@
 // Lancement : make ui-test (ou npx playwright test).
 import { defineConfig, devices } from "@playwright/test";
 
-const PORT = 1430;
+// Port du serveur de test (lot CI3) : pas 1430, pris par `npm run tauri dev`
+// sur le poste ; l'agent Jenkins du même poste en prend encore un autre
+// (UI_TEST_PORT dans le Jenkinsfile), pour ne gêner ni l'un ni l'autre.
+const PORT = Number(process.env.UI_TEST_PORT ?? 1431);
 
 export default defineConfig({
   testDir: "tests/ui",

@@ -296,11 +296,80 @@ export interface RecipientCheck {
   unverified: string[];
 }
 
+/** Filtre des indésirables (lot SP2) : signalements appris dans chaque sens. */
+/** De quoi annuler un signalement (lot SP1) : le message est retrouvé par son Message-ID. */
+export interface JunkUndo {
+  /** Identifiant du message avant le signalement. */
+  id: number;
+  account: string;
+  key: string;
+  messageId: string | null;
+  /** Dossier d'où il venait. */
+  from: string;
+  /** Dossier où il a été rangé ; `null` s'il n'a pas bougé. */
+  to: string | null;
+  /** Signalé comme indésirable (sinon comme légitime). */
+  junk: boolean;
+}
+
+/** Signalement fait (lot SP1) : messages déplacés, et de quoi l'annuler. */
+export interface JunkReport extends MoveReport {
+  undo: JunkUndo[];
+}
+
+export interface JunkStatus {
+  spam: number;
+  ham: number;
+  /** Signalements nécessaires dans chaque sens avant le tri automatique. */
+  needed: number;
+  ready: boolean;
+}
+
+/** Sensibilité du tri automatique (lot SP3). */
+export type JunkSensitivity = "careful" | "normal" | "strict";
+
+/** Messages classés indésirables par le tri automatique (lot SP3). */
+export interface JunkSortReport {
+  /** Identifiants (avant déplacement) des messages classés. */
+  classified: number[];
+  report: MoveReport;
+}
+
+/** Connexion Outlook.com d'une adresse et ID d'application connu (lots M, MS2). */
+export interface OAuthStatus {
+  signedIn: boolean;
+  hasClientId: boolean;
+  /** L'ID connu (il n'a rien de secret), vide s'il n'y en a pas. */
+  clientId: string;
+  /** `account` : celui de la connexion de ce compte ; `lastUsed` : le dernier utilisé, proposé. */
+  clientOrigin: "account" | "lastUsed" | null;
+}
+
+/** Place d'un message dans une recherche : la page suivante commence après lui (lot VT3). */
+export interface SearchCursor {
+  date: number;
+  row: number;
+}
+
+/** Page de résultats d'une recherche dans le cache (lot VT3). */
+export interface LocalSearch {
+  results: MessageSummary[];
+  /** Suite, plus ancienne ; `null` : tout est rendu. */
+  next: SearchCursor | null;
+  /** Messages en cache sans leur contenu (première page, recherche avec des mots). */
+  withoutBody: number;
+}
+
 export interface SearchReport {
   results: MessageSummary[];
   errors: AccountError[];
   /** Dossiers non parcourus : recherche arrêtée au bout de 30 s (lot J14). */
   unfinished: number;
+  /**
+   * Parmi eux, ceux des comptes qui ne gardent pas le contenu des messages
+   * ici (lot VT3) : seuls ceux-là peuvent cacher des résultats.
+   */
+  unfinishedUncached: number;
 }
 
 export interface FlushReport {
@@ -570,10 +639,14 @@ export interface ReturnedMessage {
 export interface ScheduledItem {
   id: number;
   accountId: string;
-  /** Heure d'envoi, en secondes Unix. */
+  /** Heure d'envoi, ou du nouvel essai, en secondes Unix. */
   sendAt: number;
   subject: string;
   to: string[];
+  /** En attente d'un nouvel essai après un échec (lot BE2) ; absent pour un message programmé. */
+  retry?: { attempts: number; reason: string } | null;
+  /** En cours d'envoi (lot BE3) : ni modifiable, ni supprimable. */
+  sending?: boolean;
 }
 
 /** Conversations d'un dossier (lot U2) : numéro de chaque message, et messages envoyés qui en font partie. */

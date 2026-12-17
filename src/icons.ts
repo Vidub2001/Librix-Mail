@@ -90,6 +90,7 @@ import {
   ShieldQuestion,
   ShieldX,
   Signature,
+  Smile,
   SquareArrowOutUpRight,
   SquarePen,
   Star,
@@ -165,6 +166,9 @@ export const ICONS = {
   "images-blocked": ImageOff,
   encrypted: Lock,
   "sender-warning": ShieldAlert,
+  // Courrier indésirable (lot SP1) : signaler, ou dire que ce n'en est pas un.
+  junk: ShieldAlert,
+  "not-junk": ShieldCheck,
   // Liste et commandes générales
   search: Search,
   sort: ArrowDownWideNarrow,
@@ -206,6 +210,7 @@ export const ICONS = {
   table: Table,
   image: Image,
   signature: Signature,
+  emoji: Smile,
   template: LayoutTemplate,
   // Rédaction : envoi
   "read-receipt": MailCheck,

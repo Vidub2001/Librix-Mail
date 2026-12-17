@@ -495,11 +495,12 @@ test("AP : aperçu d'une image jointe dans sa propre fenêtre, puis taille réel
   await expect(actual).toHaveAttribute("aria-pressed", "true");
 });
 
-test("AP : aperçu d'un PDF joint avec pdf.js, sans aucune requête hors de l'application", async ({ context, page }) => {
+test("AP : aperçu d'un PDF joint avec pdf.js, sans aucune requête hors de l'application", async ({ context, page, baseURL }) => {
   const outside: string[] = [];
+  const own = `${baseURL}/`;
   context.on("request", (r) => {
     const url = r.url();
-    if (!url.startsWith("http://localhost:1430/") && !url.startsWith("blob:") && !url.startsWith("data:")) outside.push(url);
+    if (!url.startsWith(own) && !url.startsWith("blob:") && !url.startsWith("data:")) outside.push(url);
   });
   const list = page.getByRole("listbox", { name: "Messages" });
   await list.getByRole("option").filter({ hasText: "Devis pour l'audit d'architecture" }).first().click();
@@ -634,6 +635,19 @@ test("Q : clic droit › Déplacer, recherche parmi les dossiers puis dossier r�
   await expect(folders.getByRole("option", { name: /^Clients/ })).toBeVisible();
 });
 
+test("Q : clic droit › Déplacer, le nom du dossier se tape aussitôt, sans cliquer dans la recherche", async ({ page }) => {
+  const list = page.getByRole("listbox", { name: "Messages" });
+  await list.getByText("Pièces manquantes pour la clôture").click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Déplacer", exact: true }).hover();
+  const search = page.getByRole("textbox", { name: "Rechercher un dossier" });
+  await expect(search).toBeVisible();
+  await expect(search).not.toBeFocused();
+  await page.keyboard.type("lients");
+  await expect(search).toBeFocused();
+  await expect(search).toHaveValue("lients");
+  await expect(page.getByRole("listbox", { name: "Dossiers" }).getByRole("option")).toHaveCount(1);
+});
+
 test("Q : Créer un dossier depuis Déplacer, nom repris de la recherche et compte au choix", async ({ page }) => {
   const list = page.getByRole("listbox", { name: "Messages" });
   await list.getByText("Repas de dimanche").click({ button: "right" });
@@ -736,13 +750,29 @@ test("T : « Nouvelle version disponible », trois boutons sur une ligne", async
   await page.clock.fastForward(61_000);
   const dialog = page.getByRole("dialog", { name: "Nouvelle version disponible" });
   await expect(dialog).toBeVisible();
-  const boxes = await Promise.all(
-    ["Ignorer cette version", "Plus tard", "Voir la version"].map((name) => dialog.getByRole("button", { name }).boundingBox()),
-  );
+  // Lot RC3 : lettres écartées, comme avec la police plus large du Flatpak (où
+  // « Ignorer cette version » était coupé et passait sous « Plus tard »).
+  await page.addStyleTag({ content: ".update-dialog .fui-Button { letter-spacing: 0.08em; }" });
+  const names = ["Ignorer cette version", "Plus tard", "Voir la version"];
+  const boxes = await Promise.all(names.map((name) => dialog.getByRole("button", { name }).boundingBox()));
   const tops = boxes.map((b) => b?.y ?? -1);
   const heights = boxes.map((b) => b?.height ?? 999);
   expect(Math.max(...tops) - Math.min(...tops), `boutons sur une ligne : ${tops}`).toBeLessThan(4);
   expect(Math.max(...heights), `libellés sur une ligne : ${heights}`).toBeLessThan(40);
+  // Aucun libellé coupé, aucun bouton par-dessus un autre, tous dans la fenêtre.
+  const clipped = await dialog.getByRole("button").evaluateAll((buttons) =>
+    buttons.filter((b) => b.scrollWidth > b.clientWidth + 1).map((b) => b.textContent?.trim() ?? ""),
+  );
+  expect(clipped).toEqual([]);
+  const spans = boxes
+    .map((b, i) => ({ name: names[i], left: b?.x ?? 0, right: (b?.x ?? 0) + (b?.width ?? 0) }))
+    .sort((a, b) => a.left - b.left);
+  for (let i = 1; i < spans.length; i++) {
+    expect(spans[i].left, `${spans[i - 1].name} puis ${spans[i].name}`).toBeGreaterThanOrEqual(spans[i - 1].right);
+  }
+  const surface = await page.locator(".update-dialog").boundingBox();
+  expect(spans[0].left).toBeGreaterThanOrEqual(surface?.x ?? 0);
+  expect(spans[spans.length - 1].right).toBeLessThanOrEqual((surface?.x ?? 0) + (surface?.width ?? 0));
   await dialog.getByRole("button", { name: "Plus tard" }).click();
   await expect(dialog).toHaveCount(0);
 });
@@ -1013,12 +1043,22 @@ test("IF2 : agenda, créneau choisi à la souris puis Entrée ou double-clic", a
   await page.getByRole("button", { name: "Agenda", exact: true }).click();
   const day = page.locator(".cal-day").last();
   await expect(day).toBeVisible();
-  // Un point visible de la colonne, près de son bord gauche (hors des rendez-vous).
-  const y = await day.evaluate((el) => {
+  // Deux points visibles et libres de la colonne, près de son bord gauche, à
+  // 60 px au moins l'un de l'autre. Les rendez-vous de la maquette dépendent
+  // du jour du test (une réunion hebdomadaire tombait certains jours dans
+  // cette colonne, sous le double-clic) : les points sont donc cherchés.
+  const [y, y2] = await day.evaluate((el) => {
     let box = el.parentElement;
     while (box && box.scrollHeight <= box.clientHeight) box = box.parentElement;
-    const top = box ? box.getBoundingClientRect().top : 0;
-    return Math.max(0, top - el.getBoundingClientRect().top) + 40;
+    const view = (box ?? el).getBoundingClientRect();
+    const r = el.getBoundingClientRect();
+    const free: number[] = [];
+    for (let at = Math.max(r.top, view.top) + 20; at < Math.min(r.bottom, view.bottom) - 10; at += 10) {
+      const hit = document.elementFromPoint(r.left + 3, at);
+      if (hit && el.contains(hit) && !hit.closest(".cal-event")) free.push(at - r.top);
+    }
+    const first = free[0] ?? 40;
+    return [first, free.find((at) => at >= first + 60) ?? first + 60];
   });
   const dialog = page.getByRole("dialog");
   // Un clic choisit la case sans rien créer.
@@ -1033,7 +1073,7 @@ test("IF2 : agenda, créneau choisi à la souris puis Entrée ou double-clic", a
   await expect(dialog).toHaveCount(0);
   await expect(picked).toHaveCount(0);
   // Double-clic : même effet.
-  await day.dblclick({ position: { x: 3, y: y + 60 } });
+  await day.dblclick({ position: { x: 3, y: y2 } });
   await expect(dialog).toBeVisible();
 });
 
@@ -1263,6 +1303,39 @@ test("Gmail : mot de passe d'application dans l'assistant, application Google pa
   await expect(settings.getByLabel("Adresse e-mail")).toHaveValue("camille@gmail.com");
 });
 
+test("MS2 : Outlook.com, l'ID d'application proposé se voit, se remplace ou s'oublie", async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem("librix.demo.oauth", "lastUsed"));
+  await page.reload();
+  const settings = await wizard(page, "camille@outlook.fr");
+  await settings.getByRole("button", { name: "Continuer" }).click();
+  await expect(settings.getByRole("heading", { name: "Ajouter un compte IMAP" })).toBeVisible();
+  // Le dernier ID utilisé est proposé, abrégé : pas de champ à remplir.
+  await expect(settings.getByText("ID d'application proposé (le dernier utilisé) : 1a2b3c4d…abcd")).toBeVisible();
+  await expect(settings.getByLabel("ID d'application (client)")).toHaveCount(0);
+  await expect(settings.getByRole("button", { name: "Se connecter à Outlook.com" })).toBeEnabled();
+  // Remplacer : le champ revient, la connexion attend un ID complet.
+  await settings.getByRole("button", { name: "Remplacer" }).click();
+  await expect(settings.getByLabel("ID d'application (client)")).toBeVisible();
+  await expect(settings.getByRole("button", { name: "Se connecter à Outlook.com" })).toBeDisabled();
+  await settings.getByRole("button", { name: "Annuler" }).first().click();
+  await expect(settings.getByLabel("ID d'application (client)")).toHaveCount(0);
+  // Oublier : plus rien de proposé, le champ est demandé.
+  await settings.getByRole("button", { name: "Oublier" }).click();
+  await expect(page.getByText("ID d'application oublié", { exact: true })).toBeVisible();
+  await expect(settings.getByLabel("ID d'application (client)")).toBeVisible();
+  await expect(settings.getByText(/ID d'application proposé/)).toHaveCount(0);
+});
+
+test("MS2 : compte Outlook.com connecté, son ID se remplace mais ne s'oublie pas", async ({ page }) => {
+  await page.addInitScript(() => localStorage.setItem("librix.demo.oauth", "account"));
+  await page.reload();
+  const settings = await wizard(page, "camille@outlook.fr");
+  await settings.getByRole("button", { name: "Continuer" }).click();
+  await expect(settings.getByText("ID d'application de ce compte : 1a2b3c4d…abcd")).toBeVisible();
+  await expect(settings.getByRole("button", { name: "Remplacer" })).toBeVisible();
+  await expect(settings.getByRole("button", { name: "Oublier" })).toHaveCount(0);
+});
+
 // Suppression d'une sélection de plusieurs messages (signalé par un testeur le
 // 17 novembre 2026) : touche Suppr, bouton de la barre et clic droit › Supprimer
 // doivent tous envoyer toute la sélection, de deux comptes différents, aux
@@ -1328,6 +1401,49 @@ test("Restaurer : un message supprimé revient dans son dossier d'origine", asyn
   await expect(list.getByText("Repas de dimanche")).toHaveCount(0);
   await page.getByRole("treeitem").filter({ hasText: "Boîte de réception" }).first().click();
   await expect(list.getByText("Repas de dimanche")).toBeVisible();
+});
+
+test("SP1 : signaler comme indésirable, Annuler, puis au clavier et retour par le clic droit", async ({ page }) => {
+  const list = page.getByRole("listbox", { name: "Messages" });
+  const bar = page.getByRole("toolbar", { name: "Actions sur la sélection" });
+  const toast = page.locator(".fui-ToastTitle");
+  await list.getByText("Repas de dimanche").click();
+  await bar.getByRole("button", { name: "Indésirable", exact: true }).click();
+  await expect(toast.getByText("Message signalé comme indésirable", { exact: true })).toBeVisible();
+  await expect(list.getByText("Repas de dimanche")).toHaveCount(0);
+  // Dossier des indésirables créé au premier signalement.
+  const junkFolder = page.getByRole("treeitem").filter({ hasText: /Courrier indésirable|Junk/ }).first();
+  await expect(junkFolder).toBeVisible();
+  // Annuler : rendu à la boîte de réception.
+  await page.locator(".fui-Toast").getByRole("button", { name: "Annuler" }).click();
+  await expect(list.getByText("Repas de dimanche")).toBeVisible();
+  // Maj+J : de nouveau signalé.
+  await list.getByText("Repas de dimanche").click();
+  await page.keyboard.press("Shift+J");
+  await expect(list.getByText("Repas de dimanche")).toHaveCount(0);
+  // Dans les indésirables : « Ce n'est pas un indésirable » le rend à la boîte de réception.
+  await junkFolder.click();
+  await list.getByText("Repas de dimanche").click({ button: "right" });
+  await page.getByRole("menuitem", { name: "Ce n'est pas un indésirable" }).click();
+  await expect(toast.getByText("Message signalé comme légitime", { exact: true })).toBeVisible();
+  await expect(list.getByText("Repas de dimanche")).toHaveCount(0);
+  await page.getByRole("treeitem").filter({ hasText: "Boîte de réception" }).first().click();
+  await expect(list.getByText("Repas de dimanche")).toBeVisible();
+});
+
+test("SP2 : Paramètres › Courrier, ce que le filtre a appris, et l'oublier", async ({ page }) => {
+  const list = page.getByRole("listbox", { name: "Messages" });
+  await list.getByText("Repas de dimanche").click();
+  await page.keyboard.press("Shift+J");
+  await expect(list.getByText("Repas de dimanche")).toHaveCount(0);
+  await page.getByRole("button", { name: "Comptes et paramètres" }).click();
+  const settings = page.getByRole("dialog", { name: "Paramètres" });
+  await settings.getByRole("button", { name: "Courrier", exact: true }).click();
+  await expect(settings.getByText(/Appris de vos signalements : 1 indésirables et 0 messages légitimes/)).toBeVisible();
+  await expect(settings.getByRole("checkbox", { name: "Trier automatiquement les nouveaux messages indésirables" })).toBeChecked();
+  await settings.getByRole("button", { name: "Oublier l'apprentissage" }).click();
+  await settings.getByRole("button", { name: "Oublier", exact: true }).click();
+  await expect(settings.getByText(/Appris de vos signalements : 0 indésirables et 0 messages légitimes/)).toBeVisible();
 });
 
 test("menu de sélection : non lus, aucun, tous", async ({ page }) => {
@@ -1602,4 +1718,68 @@ test("IF6b : rappel d'un rendez-vous appliqué dès qu'il est choisi, la fiche r
   await expect(page.locator(".fui-ToastTitle").filter({ hasText: "Rappel enregistré" })).toBeVisible();
   await expect(sheet.getByRole("button", { name: "Enregistrer le rappel" })).toHaveCount(0);
   await expect(reminder).toBeVisible();
+});
+
+test("EM1 : émoticône cherchée par son nom, insérée au curseur du corps", async ({ context, page }) => {
+  const compose = await newMail(context, page);
+  const body = compose.getByLabel("Corps du message");
+  await body.click();
+  await compose.keyboard.type("Merci ");
+  await compose.getByRole("button", { name: "Insérer une émoticône" }).click();
+  const search = compose.getByLabel("Rechercher une émoticône");
+  await expect(search).toBeFocused();
+  // Nom français, sans accent ; le nom anglais trouve aussi.
+  await search.fill("pouce vers le haut");
+  await expect(compose.getByRole("button", { name: "pouce vers le haut", exact: true })).toBeVisible();
+  await search.fill("thumbs up");
+  await compose.getByRole("button", { name: "pouce vers le haut", exact: true }).click();
+  await expect(body).toHaveText("Merci 👍");
+  await expect(search).toHaveCount(0);
+  await expect(body).toBeFocused();
+  // Puis dans les récentes, à la réouverture.
+  await compose.getByRole("button", { name: "Insérer une émoticône" }).click();
+  await expect(compose.getByRole("tab", { name: "Récentes" })).toHaveAttribute("aria-selected", "true");
+  await expect(compose.getByRole("group", { name: "Récentes" }).getByRole("button", { name: "pouce vers le haut" })).toBeVisible();
+});
+
+test("EM1 : au clavier, couleur de peau, et insertion dans l'objet", async ({ context, page }) => {
+  const compose = await newMail(context, page);
+  const subject = compose.getByLabel("Objet");
+  await subject.fill("Bonjour");
+  await subject.press("End");
+  await compose.keyboard.press("Control+Shift+E");
+  const search = compose.getByLabel("Rechercher une émoticône");
+  await expect(search).toBeFocused();
+  // Couleur de peau choisie : gardée pour les émoticônes qui l'acceptent.
+  await compose.getByRole("radio", { name: "Peau claire" }).click();
+  await search.fill("signe de la main");
+  await search.press("ArrowDown");
+  await expect(compose.getByRole("button", { name: "signe de la main", exact: true })).toBeFocused();
+  await compose.keyboard.press("Enter");
+  await expect(subject).toHaveValue("Bonjour👋🏻");
+  await expect(subject).toBeFocused();
+  // Échap ferme sans rien insérer.
+  await compose.keyboard.press("Control+Shift+E");
+  await expect(search).toBeVisible();
+  await compose.keyboard.press("Escape");
+  await expect(search).toHaveCount(0);
+  await expect(subject).toHaveValue("Bonjour👋🏻");
+});
+
+test("EM2 : :) tapé dans le corps devient 🙂, Retour arrière rend le texte, l'objet n'est pas touché", async ({ context, page }) => {
+  const compose = await newMail(context, page);
+  await compose.getByLabel("Objet").fill("Bravo :) ");
+  const body = compose.getByLabel("Corps du message");
+  await body.click();
+  await compose.keyboard.type("Merci :) et a bientot ;)!");
+  await expect(body).toHaveText("Merci 🙂 et a bientot 😉!");
+  // Retour arrière juste après la conversion : le texte tapé revient.
+  await compose.keyboard.type(" <3 ");
+  await expect(body).toHaveText("Merci 🙂 et a bientot 😉! ❤️ ");
+  await compose.keyboard.press("Backspace");
+  await expect(body).toHaveText("Merci 🙂 et a bientot 😉! <3 ");
+  // Au milieu d'un mot ou d'une heure : rien.
+  await compose.keyboard.type("rdv 12:30 a:) ");
+  await expect(body).toContainText("rdv 12:30 a:) ");
+  await expect(compose.getByLabel("Objet")).toHaveValue("Bravo :) ");
 });

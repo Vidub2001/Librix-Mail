@@ -30,7 +30,7 @@ import type { Account, AttachmentInfo, AttachmentInput, Draft, Folder, FolderRol
 import { closeThisWindow, notifyMain, openComposeWindow, openPreviewWindow, setThisWindowTitle, takeComposeInit } from "./windows";
 
 /** Raccourcis qui agissent dans chaque fenêtre secondaire, montrés par son aide (lot IF7). */
-const COMPOSE_HELP: readonly ShortcutId[] = ["send", "saveDraft", "help"];
+const COMPOSE_HELP: readonly ShortcutId[] = ["send", "saveDraft", "emoji", "help"];
 const MESSAGE_HELP: readonly ShortcutId[] = ["print", "link", "help"];
 
 /**
@@ -51,7 +51,7 @@ function useHelp(only: readonly ShortcutId[]) {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, []);
-  return open ? <ShortcutsDialog only={only} onClose={() => setOpen(false)} /> : null;
+  return open ? <ShortcutsDialog only={only} textEmojis={only.includes("emoji")} onClose={() => setOpen(false)} /> : null;
 }
 
 export default function Popup({ params }: { params: URLSearchParams }) {
@@ -317,11 +317,15 @@ function ComposeWindow({ composeKey, draftId }: { composeKey: string; draftId: n
     // Délai pour annuler l'envoi (lot W1, Paramètres › Courrier).
     const sendKey = d.sendKey;
     const delay = sendKey ? loadSettings().undoSendSeconds : 0;
-    await api.sendMessage(accountId, d, answeredId, attachments, savedDraft, delay);
+    const until = await api.sendMessage(accountId, d, answeredId, attachments, savedDraft, delay);
     // Aperçu navigateur : la maquette annonce elle-même « en cours » puis le
     // résultat, dans cet ordre (la fenêtre se ferme juste après).
     if (runningInTauri) {
-      await notifyMain(sendKey && delay > 0 ? { type: "sending", accountId, held: { sendKey, delay } } : { type: "sending", accountId });
+      await notifyMain(
+        sendKey && delay > 0
+          ? { type: "sending", accountId, held: { sendKey, delay, ...(until === null ? {} : { until }) } }
+          : { type: "sending", accountId },
+      );
     }
     await closeThisWindow();
   };

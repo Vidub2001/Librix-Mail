@@ -23,14 +23,11 @@ platforms:
 
 # Instance unique (tauri-plugin-single-instance) : nom D-Bus tiré de
 # l'identifiant Tauri, réservé par l'application et appelé par une seconde
-# instance.
+# instance. Le slot seul suffit : la seconde instance est le même snap, qui
+# appelle son propre nom. Le plug du même nom a été retiré en 0.8.0 à la
+# demande du Snap Store (nom accordé côté slot le 16 décembre 2026).
 slots:
   single-instance:
-    interface: dbus
-    bus: session
-    name: fr.librixmail.app.SingleInstance
-plugs:
-  single-instance-plug:
     interface: dbus
     bus: session
     name: fr.librixmail.app.SingleInstance
@@ -51,15 +48,15 @@ apps:
       - network-status
       # Pièces jointes et sauvegardes enregistrées dans Téléchargements.
       - home
-      # Mots de passe et jetons dans le trousseau. Pas connecté d'office :
+      # Mots de passe et jetons dans le trousseau. Pas connecté d'office
+      # (connexion automatique refusée par le Snap Store, 16 décembre 2026) :
       # `snap connect librixmail:password-manager-service` (message de
-      # secrets.rs, lot PK1).
+      # secrets.rs, lot PK1). Le portail Secret viendra avec le lot PK8.
       - password-manager-service
       # Réglages GTK (core26 : à déclarer soi-même).
       - gsettings
       # Zone de notification : nom org.kde.StatusNotifierItem-<pid>-<n>.
       - unity7
-      - single-instance-plug
     slots:
       - single-instance
 

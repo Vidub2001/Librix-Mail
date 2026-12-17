@@ -1,4 +1,5 @@
 import {
+  Button,
   FluentProvider,
   Link,
   Toast,
@@ -8,15 +9,16 @@ import {
   useId,
   useToastController,
 } from "@fluentui/react-components";
-import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import { AnswerDialog, ChoiceDialog, ConfirmDialog, NewFolderDialog, PromptDialog } from "./components/Dialogs";
 import { MovePicker } from "./components/MovePicker";
+import { Icon } from "./icons";
 import { rememberMoveTarget } from "./move-targets";
 import { ReconnectBar } from "./components/ReconnectBar";
 import { listen } from "@tauri-apps/api/event";
 import { api, NOTIFICATION_OPENED, runningInTauri, type NotificationTarget } from "./api";
 import { backups, clearBackup } from "./drafts";
-import { loadLabels, useMailSettings } from "./settings";
+import { loadLabels, loadSettings, saveSettings, useMailSettings } from "./settings";
 import { labelSearch, labelsOf } from "./labels";
 import { LabelChips, LabelMenuList, LabelPanel, labelState } from "./components/Labels";
 import { conversationsIn, useGeneral } from "./general";
@@ -37,8 +39,9 @@ import { addSearch, inScope, loadSearches, removeSearch, renameSearch, restoreSe
 import { SaveSearchDialog } from "./components/SavedSearch";
 import { FollowUpDialog, FollowUpList, FollowUpPanel } from "./components/FollowUp";
 import { withViews } from "./body-views";
-import { onWindowEvent, openComposeWindow, openDraftWindow, openMessageWindow, openPreviewWindow, type WindowEvent } from "./windows";
+import { onWindowEvent, openComposeWindow, openDraftWindow, openMessageWindow, openPreviewWindow, type FailedSend, type WindowEvent } from "./windows";
 import { isUnified, members, mergeLists, unifiedFolder, unifiedId } from "./unified";
+import { ACTIVITY_EVENTS, waitForIdle } from "./activity";
 import { applySync, knownRevisions, type KnownList } from "./lists";
 import { ActionBar } from "./components/ActionBar";
 import { StatusBar } from "./components/StatusBar";
@@ -75,12 +78,19 @@ import type {
   ScheduledItem,
   FollowUp,
   SendReport,
+  SearchCursor,
 } from "./types";
 import { LibrixSpinner } from "./components/LibrixSpinner";
 import { defaultPaneWidths, rootFontSize } from "./text-scale";
 import { ConversationStrip } from "./components/ConversationStrip";
 
 /** Erreur due à l'absence de réseau (et non à un compte mal configuré) ? */
+/** Résultats ajoutés à ceux déjà affichés, sans doublon (les nouveaux l'emportent), plus récents d'abord (lot VT3). */
+function mergeResults(shown: MessageSummary[], added: MessageSummary[]): MessageSummary[] {
+  const ids = new Set(added.map((m) => m.id));
+  return [...added, ...shown.filter((m) => !ids.has(m.id))].sort((a, b) => b.date - a.date);
+}
+
 function isNetworkError(message: string): boolean {
   return /» introuvable|” not found|” no encontrado|connexion à .* impossible|could not connect|no se puede conectar|connexion fermée|connection closed|conexión cerrada|unreachable|timed out|délai|network|error de red|résolution|failed to lookup|erreur réseau/i.test(
     message,
@@ -156,14 +166,32 @@ export default function App() {
 }
 
 /** « Envoi dans 10 s », décompté chaque seconde (lot W1). */
-function SendCountdown({ seconds }: { seconds: number }) {
-  const [left, setLeft] = useState(seconds);
+/**
+ * Avis d'un envoi retenu (lot W1) : décompte calé sur l'heure d'envoi réelle
+ * (`until`, ms Unix), recalculé à chaque tour plutôt que décompté : un
+ * affichage en retard ne laisse jamais croire qu'il reste du temps (essai de
+ * BE1 du 14 décembre 2026). « Annuler » disparaît une seconde avant l'heure,
+ * pour que le clic arrive avant le départ.
+ */
+function HeldSendTitle({ until, onCancel }: { until: number; onCancel: () => void }) {
+  const remaining = () => Math.max(0, until - Date.now());
+  const [left, setLeft] = useState(remaining);
   useEffect(() => {
-    const timer = window.setInterval(() => setLeft((n) => Math.max(0, n - 1)), 1000);
+    const timer = window.setInterval(() => setLeft(remaining()), 250);
     return () => window.clearInterval(timer);
+    // `until` ne change pas pendant la vie de l'avis.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-  return <>{left > 0 ? t("Envoi dans {n} s", { n: left }) : t("Envoi en cours…")}</>;
+  const cancellable = left > CANCEL_MARGIN_MS;
+  return (
+    <ToastTitle action={cancellable ? <Link onClick={onCancel}>{t("Annuler@@action")}</Link> : undefined}>
+      {left > 0 ? t("Envoi dans {n} s", { n: Math.ceil(left / 1000) }) : t("Envoi en cours…")}
+    </ToastTitle>
+  );
 }
+
+/** Marge avant l'heure d'envoi au-delà de laquelle « Annuler » n'est plus proposé. */
+const CANCEL_MARGIN_MS = 1000;
 
 function Shell({ theme }: { theme: ReturnType<typeof useThemeMode> }) {
   const toasterId = useId("toaster");
@@ -201,6 +229,13 @@ function Shell({ theme }: { theme: ReturnType<typeof useThemeMode> }) {
   const [searchResults, setSearchResults] = useState<MessageSummary[] | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [searching, setSearching] = useState(false);
+  /** Suite de la recherche dans le cache (lot VT3) : demandée au bout de la liste. */
+  const [searchNext, setSearchNext] = useState<SearchCursor | null>(null);
+  /** Messages sans leur contenu sur cet ordinateur, dits avec les résultats (lot VT3). */
+  const [searchWithoutBody, setSearchWithoutBody] = useState(0);
+  /** Recherche envoyée et boîtes visées, pour demander la suite (lot VT3). */
+  const searchScope = useRef<{ sent: string; accountId: string | null } | null>(null);
+  const loadingMoreResults = useRef(false);
   /** Recherches enregistrées (lot DR), et celle qui est affichée. */
   const savedSearches = useSavedSearches();
   const [activeSearch, setActiveSearch] = useState<string | null>(null);
@@ -214,6 +249,8 @@ function Shell({ theme }: { theme: ReturnType<typeof useThemeMode> }) {
   const knownLists = useRef(new Map<string, KnownList>());
   /** Dossier dont la liste est à l'écran. */
   const shownList = useRef<string | null>(null);
+  /** « Tout synchroniser » : la prochaine relecture de la liste affichée est complète (lot VS4). */
+  const fullSyncNext = useRef(false);
   const patchList = useCallback((fn: (list: MessageSummary[]) => MessageSummary[]) => {
     setMessages(fn);
     setSearchResults((list) => (list ? fn(list) : list));
@@ -283,20 +320,42 @@ function Shell({ theme }: { theme: ReturnType<typeof useThemeMode> }) {
 
   /**
    * Avis à place fixe (lot RC2) : le nouveau remplace le précédent de même
-   * `id` au lieu de s'empiler (déplacements et suppressions à la suite).
+   * place au lieu de s'empiler (déplacements et suppressions à la suite).
+   * Fluent garde un avis fermé le temps de son animation de sortie et ignore
+   * un nouvel avis du même identifiant : chaque avis a donc le sien, et la
+   * place retient le dernier pour le fermer.
    */
+  const toastSlots = useRef(new Map<string, string>());
+  const toastSeq = useRef(0);
+  const dispatchInSlot = useCallback(
+    (slot: string, content: ReactNode, options: { intent: "success" | "error" | "info"; timeout: number }) => {
+      const previous = toastSlots.current.get(slot);
+      if (previous) dismissToast(previous);
+      toastSeq.current += 1;
+      const toastId = `${slot}-${toastSeq.current}`;
+      toastSlots.current.set(slot, toastId);
+      dispatchToast(content, { ...options, toastId });
+    },
+    [dispatchToast, dismissToast],
+  );
+  const dismissSlot = useCallback(
+    (slot: string) => {
+      const previous = toastSlots.current.get(slot);
+      if (previous) dismissToast(previous);
+    },
+    [dismissToast],
+  );
   const replaceToast = useCallback(
-    (id: string, title: string, body: string, intent: "success" | "error" | "info") => {
-      dismissToast(id);
-      dispatchToast(
+    (id: string, title: string, body: string, intent: "success" | "error" | "info") =>
+      dispatchInSlot(
+        id,
         <Toast>
           <ToastTitle>{title}</ToastTitle>
           {body && <ToastBody>{body}</ToastBody>}
         </Toast>,
-        { toastId: id, intent, timeout: intent === "error" ? 8000 : 6000 },
-      );
-    },
-    [dispatchToast, dismissToast],
+        { intent, timeout: intent === "error" ? 8000 : 6000 },
+      ),
+    [dispatchInSlot],
   );
 
   /** Dernier déplacement réussi, cumulé par destination, montré dans la barre d'état (lot RC2). */
@@ -470,6 +529,10 @@ function Shell({ theme }: { theme: ReturnType<typeof useThemeMode> }) {
       // la liste à l'écran est à jour, inutile de relire tout le cache (audit P1).
       const shown = shownList.current === id && sources.every((s) => known.has(s));
       shownList.current = id;
+      // Lot VS4 : dossier déjà affiché (cycle, IDLE, après une action) : relu
+      // seulement s'il a changé ; ouverture ou « Tout synchroniser » : tout relu.
+      const depth = shown && !fullSyncNext.current ? "ifChanged" : "full";
+      fullSyncNext.current = false;
       if (!shown) {
         try {
           const cached = await Promise.all(sources.map((s) => api.listMessages(s)));
@@ -484,7 +547,7 @@ function Shell({ theme }: { theme: ReturnType<typeof useThemeMode> }) {
         // et une liste inchangée depuis la dernière fois n'est pas renvoyée (audit P1).
         let results: { messages: MessageSummary[] | null; error: string | null }[];
         try {
-          const synced = await api.syncChangedLists(sources, knownRevisions(known, sources));
+          const synced = await api.syncChangedLists(sources, knownRevisions(known, sources), depth);
           // Règles lancées juste après : ces dossiers ne sont pas resynchronisés (lot RC2).
           noteSynced(synced.filter((r) => !r.error).map((r) => r.folderId));
           const { changed, lists } = applySync(known, synced);
@@ -605,6 +668,7 @@ function Shell({ theme }: { theme: ReturnType<typeof useThemeMode> }) {
     searchSeq.current++;
     setActiveSearch(null);
     setSearchResults(null);
+    setSearchNext(null);
     setSearchQuery("");
     setSearching(false);
     // Message à ouvrir à l'arrivée dans le dossier (clic sur une notification, lot IF7b).
@@ -618,6 +682,18 @@ function Shell({ theme }: { theme: ReturnType<typeof useThemeMode> }) {
   }, [folderId, reloadMessages]);
 
   // ---------------------------------------------------------- hors connexion
+
+  /** Dernière action de l'utilisateur dans la fenêtre (lot VS3). */
+  const lastActivity = useRef(Date.now());
+  useEffect(() => {
+    const mark = () => {
+      lastActivity.current = Date.now();
+    };
+    for (const name of ACTIVITY_EVENTS) window.addEventListener(name, mark, { capture: true, passive: true });
+    return () => {
+      for (const name of ACTIVITY_EVENTS) window.removeEventListener(name, mark, { capture: true });
+    };
+  }, []);
 
   /** Messages restant à télécharger pour la lecture hors connexion (null : inconnu). */
   const [offlinePending, setOfflinePending] = useState<number | null>(null);
@@ -647,6 +723,13 @@ function Shell({ theme }: { theme: ReturnType<typeof useThemeMode> }) {
     prefetching.current = true;
     try {
       for (;;) {
+        // Lot VS3 : chaque étape attend 10 s sans clavier ni souris (ou la
+        // fenêtre cachée) ; une action de l'utilisateur suspend le passage
+        // entre deux étapes, le temps qu'il finisse.
+        await waitForIdle(
+          () => lastActivity.current,
+          () => document.hidden || !document.hasFocus(),
+        );
         const report = await api.prefetchStep(resync);
         setOfflinePending(report.remaining);
         if (report.done) break;
@@ -667,9 +750,41 @@ function Shell({ theme }: { theme: ReturnType<typeof useThemeMode> }) {
       if (folderRef.current) void reloadMessages(folderRef.current);
       void runPrefetch(false);
     };
+    // Messages en attente d'un nouvel essai (lot BE2) : ils partent sans attendre leur heure.
+    const resend = () => void api.retrySendsNow().catch(() => {});
     window.addEventListener("online", back);
-    return () => window.removeEventListener("online", back);
+    window.addEventListener("online", resend);
+    return () => {
+      window.removeEventListener("online", back);
+      window.removeEventListener("online", resend);
+    };
   }, [flushPending, reloadFolders, reloadMessages, runPrefetch]);
+
+  /**
+   * Tri automatique des indésirables (lot SP3), sur les nouveaux messages que
+   * les règles ont laissés dans les boîtes : seulement quand le filtre a assez
+   * appris. La première fois, le tri est activé d'office, avec un avis
+   * (décision de Fabrice, 17 décembre 2026). Rend les messages classés.
+   */
+  const sortJunk = async (kept: MessageSummary[]): Promise<Set<number>> => {
+    const settings = loadSettings();
+    if (kept.length === 0 || settings.junkAuto === false) return new Set();
+    const status = await api.junkStatus().catch(() => null);
+    if (!status?.ready) return new Set();
+    if (settings.junkAuto === null) {
+      saveSettings({ ...settings, junkAuto: true });
+      notify(
+        t("Librix Mail trie maintenant les indésirables"),
+        t("Il a assez appris de vos signalements. Pour le couper ou régler sa sensibilité : Paramètres › Courrier › Courrier indésirable."),
+        "info",
+      );
+    }
+    const result = await api.junkSort(kept.map((m) => m.id), settings.junkSensitivity, settings.junkExcluded).catch(() => null);
+    if (!result || result.classified.length === 0) return new Set();
+    void reloadFolders();
+    if (folderRef.current) void reloadMessages(folderRef.current);
+    return new Set(result.classified);
+  };
 
   /** Règles de classement sur les nouveaux messages des boîtes de réception. */
   // `announce` : notifier les nouveaux messages restés dans les boîtes (lot B4) ;
@@ -678,6 +793,13 @@ function Shell({ theme }: { theme: ReturnType<typeof useThemeMode> }) {
   runRulesRef.current = async (announce = true) => {
     const report = await runInboxRules(foldersRef.current);
     if (!report) return;
+    // Après les règles, le tri des indésirables (lot SP3) : les messages classés
+    // ne sont ni annoncés ni répondus.
+    const junk = await sortJunk(report.kept);
+    if (junk.size > 0) {
+      report.kept = report.kept.filter((m) => !junk.has(m.id));
+      report.arrivals = report.arrivals.filter((m) => !junk.has(m.id));
+    }
     if (announce) announceArrivals(report.arrivals, accountsRef.current);
     // Messages annoncés lus ailleurs ou partis de la boîte : notification retirée (lot IF7b).
     void settleAnnounced();
@@ -807,9 +929,12 @@ function Shell({ theme }: { theme: ReturnType<typeof useThemeMode> }) {
   useEffect(() => {
     const timer = window.setInterval(async () => {
       await flushPending();
-      void reloadFolders();
+      // Lot VS6 : la liste affichée d'abord, puis les règles, puis l'arborescence
+      // et ses compteurs. Relue en premier, l'arborescence (un STATUS par dossier,
+      // 2 s chez Netcourrier) faisait attendre la liste sur la même connexion.
       if (folderRef.current) await reloadMessages(folderRef.current);
       await runRulesRef.current();
+      void reloadFolders();
       void runPrefetch(false);
     }, Math.max(1, syncMinutes) * 60_000);
     return () => window.clearInterval(timer);
@@ -1035,18 +1160,23 @@ function Shell({ theme }: { theme: ReturnType<typeof useThemeMode> }) {
     const sent = labelSearch(q, labelViews);
     try {
       // Recherche enregistrée limitée à un compte (lot DR) : résultats des autres écartés.
-      const local = inScope(await api.searchLocal(sent), accountId);
+      const first = await api.searchLocal(sent);
       if (seq !== searchSeq.current) return;
-      setSearchResults(local);
+      searchScope.current = { sent, accountId };
+      setSearchResults(inScope(first.results, accountId));
+      setSearchNext(first.next);
+      setSearchWithoutBody(first.withoutBody);
       const server = await api.searchMessages(sent);
       if (seq !== searchSeq.current) return;
-      const found = new Set(server.results.map((m) => m.id));
-      setSearchResults(inScope([...server.results, ...local.filter((m) => !found.has(m.id))], accountId).sort((a, b) => b.date - a.date));
-      if (server.unfinished > 0) {
+      // Ajoutés aux résultats affichés : pages suivantes déjà reçues comprises.
+      setSearchResults((list) => mergeResults(list ?? [], inScope(server.results, accountId)));
+      // Avis seulement pour les comptes sans contenu en cache (lot VT3) : pour
+      // les autres, la recherche dans le cache a déjà tout parcouru.
+      if (server.unfinishedUncached > 0) {
         notify(
           t("Recherche sur les serveurs arrêtée après 30 secondes"),
-          server.unfinished > 1
-            ? t("{n} dossiers n'ont pas été parcourus : les résultats peuvent être incomplets.", { n: server.unfinished })
+          server.unfinishedUncached > 1
+            ? t("{n} dossiers n'ont pas été parcourus : les résultats peuvent être incomplets.", { n: server.unfinishedUncached })
             : t("Un dossier n'a pas été parcouru : les résultats peuvent être incomplets."),
           "info",
         );
@@ -1069,10 +1199,29 @@ function Shell({ theme }: { theme: ReturnType<typeof useThemeMode> }) {
     }
   };
 
+  /** Page suivante de la recherche dans le cache, au bout de la liste (lot VT3). */
+  const loadMoreResults = async () => {
+    const scope = searchScope.current;
+    if (searchNext === null || scope === null || loadingMoreResults.current) return;
+    loadingMoreResults.current = true;
+    const seq = searchSeq.current;
+    try {
+      const page = await api.searchLocal(scope.sent, searchNext);
+      if (seq !== searchSeq.current) return;
+      setSearchResults((list) => (list ? mergeResults(list, inScope(page.results, scope.accountId)) : list));
+      setSearchNext(page.next);
+    } catch (e) {
+      fail(e);
+    } finally {
+      loadingMoreResults.current = false;
+    }
+  };
+
   const closeSearch = () => {
     searchSeq.current++;
     setActiveSearch(null);
     setSearchResults(null);
+    setSearchNext(null);
     setSearchQuery("");
     setSearching(false);
     setSearch("");
@@ -1302,6 +1451,84 @@ function Shell({ theme }: { theme: ReturnType<typeof useThemeMode> }) {
       .finally(() => hide(ids, false));
   };
 
+  /** Message (affiché) rangé dans le dossier des indésirables de son compte (lot SP1). */
+  const inJunk = (id: number) => {
+    const m = (searchResults ?? messages).find((x) => x.id === id);
+    return !!m && folderById.get(m.folderId)?.role === "junk";
+  };
+
+  /**
+   * « Signaler comme indésirable », ou « Ce n'est pas un indésirable » si
+   * toute la sélection est dans les indésirables (lot SP1) : chaque
+   * signalement est appris par le filtre. Pas de confirmation, mais
+   * « Annuler » : signalement oublié, messages rendus à leur dossier.
+   */
+  const reportJunkIds = (ids: number[]) => {
+    if (ids.length === 0) return;
+    const junk = !ids.every(inJunk);
+    const next = nextAfter(ids);
+    hide(ids);
+    setSelectedIds([]);
+    setCurrent((c) => (c && ids.includes(c.id) ? null : c));
+    selectNext(next);
+    const where = junk ? t("Courrier indésirable") : t("Boîte de réception");
+    void api
+      .reportJunk(ids, junk)
+      .then(async (report) => {
+        await afterMove(report, where, ids);
+        const movedFrom = new Set(report.moved.map((m) => m.oldId));
+        const failed = new Set(report.failed.map((f) => f.id));
+        const now = [...report.moved.map((m) => m.newId), ...ids.filter((id) => !movedFrom.has(id) && !failed.has(id))];
+        const n = now.length;
+        if (n === 0) return;
+        const undo = async () => {
+          dismissSlot("junk-report");
+          // Le serveur met quelques secondes (recherche, déplacement) : on le dit tout de suite.
+          replaceToast(
+            "junk-undo",
+            n > 1 ? t("Annulation de {n} signalements…", { n }) : t("Annulation du signalement…"),
+            junk ? t("Retour au dossier d'origine.") : t("Retour dans les indésirables."),
+            "info",
+          );
+          try {
+            // Le backend retrouve chaque message là où il a été rangé et le
+            // rend au dossier d'où il venait.
+            const back = await api.undoJunk(report.undo);
+            if (back.failed.length > 0) {
+              replaceToast("move-failed", t("{n} échec(s)", { n: back.failed.length }), back.failed.map((f) => f.reason).join("\n"), "error");
+            }
+            await reloadFolders();
+            if (folderId) await reloadMessages(folderId);
+          } catch (e) {
+            fail(e);
+          } finally {
+            dismissSlot("junk-undo");
+          }
+        };
+        dispatchInSlot(
+          "junk-report",
+          <Toast>
+            <ToastTitle action={<Link onClick={() => void undo()}>{t("Annuler")}</Link>}>
+              {junk
+                ? n > 1
+                  ? t("{n} messages signalés comme indésirables", { n })
+                  : t("Message signalé comme indésirable")
+                : n > 1
+                  ? t("{n} messages signalés comme légitimes", { n })
+                  : t("Message signalé comme légitime")}
+            </ToastTitle>
+            <ToastBody>{t("Librix Mail en tient compte pour reconnaître les indésirables.")}</ToastBody>
+          </Toast>,
+          { intent: "success", timeout: 8000 },
+        );
+      })
+      .catch(fail)
+      .finally(() => hide(ids, false));
+  };
+
+  /** Clic droit › Signaler : toute la sélection si le message en fait partie, sinon lui seul. */
+  const menuJunk = (m: MessageSummary) => reportJunkIds(selectionWith(m));
+
   /** Clic droit › Restaurer : comme Supprimer, toute la sélection qui contient le message. */
   const menuRestore = (m: MessageSummary) => restoreIds(selectionWith(m));
 
@@ -1402,6 +1629,8 @@ function Shell({ theme }: { theme: ReturnType<typeof useThemeMode> }) {
   };
   /** « Synchroniser » de la barre latérale (lot IFD) : dossiers, liste affichée, agendas et contacts. */
   const syncAll = () => {
+    // Demandé par l'utilisateur : la liste affichée est relue en entier (lot VS4).
+    fullSyncNext.current = true;
     void reloadFolders();
     if (folderRef.current) void reloadMessages(folderRef.current);
     void syncPim(true);
@@ -1662,6 +1891,7 @@ function Shell({ theme }: { theme: ReturnType<typeof useThemeMode> }) {
       flag: () => some && void toggleFlag(),
       archive: () => some && moveToRole("archive", t("Archive")),
       delete: () => some && deleteIds(actionIds),
+      junk: () => some && reportJunkIds(actionIds),
       // Suivant, précédent : comme les flèches dans la liste (pages chargées au besoin).
       next: () => listKey("ArrowDown"),
       previous: () => listKey("ArrowUp"),
@@ -1756,6 +1986,7 @@ function Shell({ theme }: { theme: ReturnType<typeof useThemeMode> }) {
           flag: noSelection,
           archive: noSelection,
           delete: noSelection,
+          junk: noSelection,
           unlabel: noSelection,
           next: elsewhere,
           previous: elsewhere,
@@ -1988,6 +2219,29 @@ function Shell({ theme }: { theme: ReturnType<typeof useThemeMode> }) {
   };
   const followUpsDue = followUps.filter((f) => isDue(f, Math.floor(Date.now() / 1000))).length;
 
+  // ---------------------------------------------------------- échecs d'envoi (lots E1, BE2)
+
+  /** Envoi échoué : la rédaction est rouverte avec le message et la raison. */
+  const reopenFailed = (e: FailedSend) => {
+    notify(t("Message non envoyé"), t("{error} — le message est rouvert pour un nouvel essai.", { error: e.error }), "error");
+    // La copie de secours de l'ancienne fenêtre n'est retirée qu'une fois la
+    // nouvelle ouverte : celle-ci écrit aussitôt la sienne.
+    openComposeWindow(failedInit(e.accountId, e.draft, e.attachments, e.answeredId, e.draftId, e.error))
+      .then(() => api.clearDraftBackup(e.window))
+      .catch(() => {
+        // fenêtre non ouverte : la copie de secours reste proposée au prochain démarrage
+      });
+  };
+  const reopenFailedRef = useRef(reopenFailed);
+  reopenFailedRef.current = reopenFailed;
+
+  /** Échecs définitifs gardés par la boîte d'envoi (lot BE2), chacun repris une seule fois. */
+  const takeFailed = useCallback(() => {
+    api.takeFailedSends().then((list) => list.forEach((e) => reopenFailedRef.current(e)), () => {});
+  }, []);
+  // À l'ouverture : ceux d'une session précédente, ou dont l'avis est parti trop tôt.
+  useEffect(() => takeFailed(), [takeFailed]);
+
   // ---------------------------------------------------------- messages programmés (lot W2)
 
   const reloadScheduled = useCallback(() => {
@@ -2016,20 +2270,35 @@ function Shell({ theme }: { theme: ReturnType<typeof useThemeMode> }) {
     }, fail);
   };
 
-  const deleteScheduled = (item: ScheduledItem) =>
-    setDialog(
-      <ConfirmDialog
-        title={t("Supprimer le message programmé")}
-        message={t("« {subject} » ne sera pas envoyé, et ne pourra pas être retrouvé.", { subject: item.subject || t("(sans objet)") })}
-        confirm={t("Supprimer")}
-        onConfirm={async () => {
-          await api.unschedule(item.id);
-          reloadScheduled();
-          notify(t("Message programmé supprimé"), item.subject || t("(sans objet)"), "info");
-        }}
-        onClose={() => setDialog(null)}
-      />,
-    );
+  /**
+   * Supprimer (lot BE3) : retiré tout de suite, sans confirmation ; « Annuler »
+   * dans l'avis le reprogramme à son heure (ou dès que possible si elle est
+   * passée entre-temps). Un message en attente d'un nouvel essai revient
+   * comme un message programmé.
+   */
+  const deleteScheduled = (item: ScheduledItem) => {
+    api.unschedule(item.id).then((m) => {
+      reloadScheduled();
+      if (!m) return notify(t("Déjà parti"), t("Ce message a été envoyé entre-temps."), "info");
+      const toastId = `unscheduled-${item.id}`;
+      const restore = () => {
+        dismissToast(toastId);
+        const sendAt = Math.max(item.sendAt, Math.ceil(Date.now() / 1000));
+        // Reprogrammation impossible : le message n'est jamais perdu, il revient dans la rédaction.
+        api.scheduleSend(m.accountId, m.draft, m.answeredId, m.attachments, sendAt).then(reloadScheduled, (e) => {
+          notify(t("Message non reprogrammé"), t("{error} — le message est rouvert pour le programmer de nouveau.", { error: String(e) }), "error");
+          openComposeWindow(failedInit(m.accountId, m.draft, m.attachments, m.answeredId, null, "")).catch(fail);
+        });
+      };
+      dispatchToast(
+        <Toast>
+          <ToastTitle action={<Link onClick={restore}>{t("Annuler@@action")}</Link>}>{t("Message supprimé")}</ToastTitle>
+          <ToastBody>{item.subject || t("(sans objet)")}</ToastBody>
+        </Toast>,
+        { toastId, intent: "info", timeout: 8000 },
+      );
+    }, fail);
+  };
 
   const deleteFolder = (f: Folder) =>
     setDialog(
@@ -2317,7 +2586,7 @@ function Shell({ theme }: { theme: ReturnType<typeof useThemeMode> }) {
    * Envoi retenu par son délai (lot W1) : avis avec le temps restant et
    * « Annuler », qui le rend à la rédaction tant qu'il n'est pas parti.
    */
-  const announceHeldSend = (sendKey: string, delay: number) => {
+  const announceHeldSend = (sendKey: string, until: number) => {
     const toastId = `send-${sendKey}`;
     const cancel = () => {
       dismissToast(toastId);
@@ -2327,11 +2596,10 @@ function Shell({ theme }: { theme: ReturnType<typeof useThemeMode> }) {
     };
     dispatchToast(
       <Toast>
-        <ToastTitle action={<Link onClick={cancel}>{t("Annuler@@action")}</Link>}>
-          <SendCountdown seconds={delay} />
-        </ToastTitle>
+        <HeldSendTitle until={until} onCancel={cancel} />
       </Toast>,
-      { toastId, intent: "info", timeout: delay * 1000 },
+      // Un peu au-delà de l'heure d'envoi : « Envoi en cours… » reste lisible.
+      { toastId, intent: "info", timeout: Math.max(0, until - Date.now()) + 1500 },
     );
   };
 
@@ -2346,7 +2614,8 @@ function Shell({ theme }: { theme: ReturnType<typeof useThemeMode> }) {
     }
     // Envoi en arrière-plan (lot E1) : la rédaction est déjà fermée.
     if (e.type === "sending") {
-      if (e.held) announceHeldSend(e.held.sendKey, e.held.delay);
+      // Sans heure d'envoi (ancienne fenêtre, aperçu) : estimée depuis maintenant.
+      if (e.held) announceHeldSend(e.held.sendKey, e.held.until ?? Date.now() + e.held.delay * 1000);
       else notify(t("Envoi en cours…"), undefined, "info");
       return;
     }
@@ -2361,14 +2630,18 @@ function Shell({ theme }: { theme: ReturnType<typeof useThemeMode> }) {
       return;
     }
     if (e.type === "sendFailed") {
-      notify(t("Message non envoyé"), t("{error} — le message est rouvert pour un nouvel essai.", { error: e.error }), "error");
-      // La copie de secours de l'ancienne fenêtre n'est retirée qu'une fois la
-      // nouvelle ouverte : celle-ci écrit aussitôt la sienne.
-      openComposeWindow(failedInit(e.accountId, e.draft, e.attachments, e.answeredId, e.draftId, e.error))
-        .then(() => api.clearDraftBackup(e.window))
-        .catch(() => {
-          // fenêtre non ouverte : la copie de secours reste proposée au prochain démarrage
-        });
+      reopenFailed(e);
+      return;
+    }
+    // Échec définitif gardé par la boîte d'envoi (lot BE2) : repris et rouvert.
+    if (e.type === "outboxFailed") {
+      takeFailed();
+      return;
+    }
+    // Échec passager (lot BE2) : nouvel essai plus tard, le message attend dans « À envoyer ».
+    if (e.type === "sendDeferred") {
+      reloadScheduled();
+      notify(t("Envoi différé"), t("{error} Nouvel essai {when}.", { error: e.error, when: longDate(e.retryAt) }), "info");
       return;
     }
     if (e.type === "pim") {
@@ -2723,7 +2996,12 @@ function Shell({ theme }: { theme: ReturnType<typeof useThemeMode> }) {
               else openMessageWindow(m.id, m.subject).catch(fail);
             }}
             onSearchSubmit={runSearch}
-            searchMode={searchResults !== null || searching ? { query: searchQuery, searching } : null}
+            searchMode={
+              searchResults !== null || searching
+                ? { query: searchQuery, searching, more: searchNext !== null, withoutBody: searchWithoutBody }
+                : null
+            }
+            onEndReached={searchResults !== null && searchNext !== null ? () => void loadMoreResults() : undefined}
             onCloseSearch={closeSearch}
             savedSearchName={savedSearches.find((s) => s.id === activeSearch)?.name}
             onSaveSearch={activeSearch === null && searchResults !== null && !searching ? saveCurrentSearch : undefined}
@@ -2738,6 +3016,8 @@ function Shell({ theme }: { theme: ReturnType<typeof useThemeMode> }) {
             onQuickFlag={quickFlag}
             onQuickDelete={quickDelete}
             onMenuDelete={menuDelete}
+            onMenuJunk={menuJunk}
+            junkShown={(m) => selectionWith(m).every(inJunk)}
             movePanel={movePanel}
             labelPanel={labelPanel}
             laterPanel={laterPanel}
@@ -2798,6 +3078,22 @@ function Shell({ theme }: { theme: ReturnType<typeof useThemeMode> }) {
                   />
                 )
               }
+              junk={
+                current &&
+                current.flags.keywords.some((k) => k.toLowerCase() === "$librixjunk") && (
+                  <div className="signature-bar signature-warning" role="status">
+                    <div className="signature-line">
+                      <Icon name="junk" />
+                      <span className="signature-text">
+                        {t("Classé indésirable par Librix Mail, d'après les messages que vous avez signalés.")}
+                      </span>
+                      <Button size="small" onClick={() => reportJunkIds([current.id])}>
+                        {t("Ce n'est pas un indésirable")}
+                      </Button>
+                    </div>
+                  </div>
+                )
+              }
               unsubscribe={
                 current &&
                 unsubscribeWay && (
@@ -2823,6 +3119,8 @@ function Shell({ theme }: { theme: ReturnType<typeof useThemeMode> }) {
                   onReply={startReply}
                   onArchive={() => moveToRole("archive", t("Archive"))}
                   onDelete={() => deleteIds(actionIds)}
+                  onJunk={() => reportJunkIds(actionIds)}
+                  allJunk={selectedIds.length > 0 && selectedIds.every(inJunk)}
                   onRestore={selectedIds.length > 0 && selectedIds.every(inTrash) ? () => restoreIds(actionIds) : undefined}
                   onMove={(id) => moveTo(id, actionIds)}
                   onToggleSeen={toggleSeen}

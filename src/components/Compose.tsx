@@ -32,6 +32,7 @@ import type { Account, AttachmentInput, Draft, SigningAccount } from "../types";
 import { FileTypeIcon } from "./FileTypeIcon";
 import { FollowUpDialog, FollowUpMenuList } from "./FollowUp";
 import { FormatToolbar } from "./FormatToolbar";
+import { useTextEmojis } from "./useTextEmojis";
 import { parseHtml, setHtml } from "../safe-html";
 import { cleanSignature } from "../signature-html";
 import { AddressInput } from "./AddressInput";
@@ -161,7 +162,11 @@ export function Compose({ init, accounts, onSend, onDiscard, onSchedule }: Props
   const [showCc, setShowCc] = useState(init.cc !== "");
   const [showBcc, setShowBcc] = useState((init.bcc ?? "") !== "");
   const [subject, setSubject] = useState(init.subject);
+  /** Champ de l'objet : une émoticône peut y être insérée (lot EM1). */
+  const subjectInput = useRef<HTMLInputElement>(null);
   const [sending, setSending] = useState(false);
+  /** Envoi déjà lancé, vu tout de suite (le drapeau `sending` ne l'est qu'au rendu suivant). */
+  const sendingNow = useRef(false);
   const [error, setError] = useState<string | null>(init.error ?? null);
   const [files, setFiles] = useState<ComposeAttachment[]>(init.attachments);
   const [dropping, setDropping] = useState(false);
@@ -220,6 +225,8 @@ export function Compose({ init, accounts, onSend, onDiscard, onSchedule }: Props
   /** Clé d'envoi de cette fenêtre (relecture complète n° 9). */
   const sendKey = useRef(randomId());
   const editor = useRef<HTMLDivElement>(null);
+  // `:)` devient 🙂 à la saisie dans le corps (lot EM2).
+  useTextEmojis(editor);
   const toInput = useRef<HTMLInputElement>(null);
   const filePicker = useRef<HTMLInputElement>(null);
   const total = files.reduce((n, f) => n + f.size, 0);
@@ -624,7 +631,9 @@ export function Compose({ init, accounts, onSend, onDiscard, onSchedule }: Props
   };
 
   const send = async (checked = false) => {
-    if (sending) return;
+    // Le drapeau d'état n'est vu qu'au rendu suivant : deux clics rapprochés
+    // (ou Ctrl+Entrée et un clic) passeraient tous les deux (essai de BE1).
+    if (sending || sendingNow.current) return;
     const built = collect();
     if (!built) return setError(t("Choisissez le compte d'envoi."));
     const { draft, attachments } = built;
@@ -648,6 +657,7 @@ export function Compose({ init, accounts, onSend, onDiscard, onSchedule }: Props
       if (word) return setMissingAttachment(word);
     }
     setError(null);
+    sendingNow.current = true;
     setSending(true);
     // Un enregistrement en cours doit finir : son identifiant sera supprimé après l'envoi.
     if (saving.current) await saving.current;
@@ -666,6 +676,7 @@ export function Compose({ init, accounts, onSend, onDiscard, onSchedule }: Props
     } catch (e) {
       closed.current = false;
       setError(String(e));
+      sendingNow.current = false;
       setSending(false);
     }
   };
@@ -912,6 +923,7 @@ export function Compose({ init, accounts, onSend, onDiscard, onSchedule }: Props
 
         <span />
         <Input
+          ref={subjectInput}
           appearance="underline"
           value={subject}
           onChange={(_, d) => setSubject(d.value)}
@@ -962,6 +974,9 @@ export function Compose({ init, accounts, onSend, onDiscard, onSchedule }: Props
         onSignature={insertSignature}
         templates={templateChoices}
         onTemplate={(id) => void insertTemplate(id).catch((e: unknown) => setError(String(e)))}
+        subject={subjectInput}
+        onSubjectChange={setSubject}
+        emojiShortcut
       />
 
       <div

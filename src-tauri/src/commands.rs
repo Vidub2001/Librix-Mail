@@ -86,12 +86,19 @@ pub(crate) async fn list_folders(state: State<'_, AppState>) -> CmdResult<Folder
 }
 
 /// Relit l'arborescence sur les serveurs, puis renvoie le cache à jour.
+///
+/// Lot VS2 : la relecture (`LIST`, puis `STATUS` de tous les dossiers, longue
+/// sur un compte qui en a beaucoup) passe par la connexion du passage de fond.
+/// Celle du routeur principal reste libre pour le dossier affiché, les règles
+/// et la recherche, sans ajouter de connexion (au plus trois par compte,
+/// décision de Fabrice du 15 décembre 2026).
 #[tauri::command]
 pub(crate) async fn sync_folders(state: State<'_, AppState>) -> CmdResult<FolderListing> {
     let _timed = crate::diag::timed("sync_folders");
-    let (router, cache) = (router(&state), cache(&state));
+    let (router, background, cache) = (router(&state), Arc::clone(&state.background), cache(&state));
     blocking(move || {
-        let errors = router.refresh_folders();
+        let errors = background.refresh_folders();
+        router.adopt_folders_from(&background);
         Ok(FolderListing { folders: lock_cache(&cache).all_folders()?, errors })
     })
     .await
@@ -152,11 +159,12 @@ pub(crate) async fn sync_messages_many(
     state: State<'_, AppState>,
     folder_ids: Vec<String>,
     known: Option<Vec<Option<u64>>>,
+    depth: Option<crate::router::SyncDepth>,
 ) -> CmdResult<Vec<FolderSync>> {
     let _timed = crate::diag::timed("sync_messages_many");
     let (router, cache) = (router(&state), cache(&state));
     blocking(move || {
-        let results = router.sync_many(&folder_ids);
+        let results = router.sync_many(&folder_ids, depth.unwrap_or_default());
         folder_lists(&cache, folder_ids, results, &known.unwrap_or_default())
     })
     .await
@@ -450,6 +458,155 @@ pub(crate) async fn move_to_role(state: State<'_, AppState>, ids: Vec<MessageId>
     .await
 }
 
+// ------------------------------------------------------------------ indésirables
+
+/// « Signaler comme indésirable » (`junk`) ou « Ce n'est pas un indésirable »
+/// (lot SP1) ; chaque signalement est appris par le filtre (lot SP2).
+#[tauri::command]
+pub(crate) async fn report_junk(state: State<'_, AppState>, ids: Vec<MessageId>, junk: bool) -> CmdResult<JunkReport> {
+    let (router, journal) = (router(&state), Arc::clone(&state.journal));
+    blocking(move || {
+        let (report, undo) = router
+            .report_junk(&journal, &ids, junk)
+            .inspect_err(|e| crate::diag::report(&format_args!("signalement d'indésirable impossible : {e}")))
+            .map_err(|e| e.to_string())?;
+        Ok(JunkReport { report, undo })
+    })
+    .await
+}
+
+/// Signalement fait (lot SP1) : messages déplacés, et de quoi l'annuler.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct JunkReport {
+    #[serde(flatten)]
+    report: MoveReport,
+    undo: Vec<crate::router::JunkUndo>,
+}
+
+/// « Annuler » après un signalement (lot SP1) : le filtre l'oublie, les
+/// mots-clés sont retirés, les messages reviennent d'où ils venaient.
+#[tauri::command]
+pub(crate) async fn undo_junk(state: State<'_, AppState>, undo: Vec<crate::router::JunkUndo>) -> CmdResult<MoveReport> {
+    let (router, journal) = (router(&state), Arc::clone(&state.journal));
+    blocking(move || Ok(router.undo_junk(&journal, &undo))).await
+}
+
+/// État du filtre des indésirables (lot SP2) : messages appris dans chaque
+/// sens, et s'il en sait assez pour trier.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct JunkStatus {
+    spam: u32,
+    ham: u32,
+    /// Signalements nécessaires dans chaque sens avant le tri automatique.
+    needed: u32,
+    ready: bool,
+}
+
+fn junk_status_of(cache: &Mutex<Cache>) -> CmdResult<JunkStatus> {
+    let (spam, ham) = lock_cache(cache).spam_totals()?;
+    let needed = crate::spam::MIN_EACH_WAY;
+    Ok(JunkStatus { spam, ham, needed, ready: spam >= needed && ham >= needed })
+}
+
+#[tauri::command]
+pub(crate) async fn junk_status(state: State<'_, AppState>) -> CmdResult<JunkStatus> {
+    let cache = cache(&state);
+    blocking(move || junk_status_of(&cache)).await
+}
+
+/// Messages appris au plus par dossier au démarrage à partir des dossiers.
+const JUNK_BOOTSTRAP_LIMIT: usize = 500;
+
+/// « Apprendre de mes dossiers » (lot SP2) : le filtre apprend des
+/// indésirables déjà rangés et des messages lus des boîtes de réception.
+#[tauri::command]
+pub(crate) async fn junk_bootstrap(state: State<'_, AppState>) -> CmdResult<JunkStatus> {
+    let _timed = crate::diag::timed("junk_bootstrap");
+    let (router, cache) = (router(&state), cache(&state));
+    blocking(move || {
+        let (spam, ham) = router.junk_bootstrap(JUNK_BOOTSTRAP_LIMIT).map_err(|e| e.to_string())?;
+        crate::diag::detail(&format_args!("filtre des indésirables : {spam} indésirable(s) et {ham} légitime(s) appris des dossiers"));
+        junk_status_of(&cache)
+    })
+    .await
+}
+
+/// « Oublier l'apprentissage » (lot SP2) : le filtre repart de zéro.
+#[tauri::command]
+pub(crate) async fn junk_forget(state: State<'_, AppState>) -> CmdResult<JunkStatus> {
+    let cache = cache(&state);
+    blocking(move || {
+        lock_cache(&cache).spam_forget()?;
+        crate::diag::report(&"filtre des indésirables : apprentissage oublié");
+        junk_status_of(&cache)
+    })
+    .await
+}
+
+/// Messages classés indésirables par le tri automatique (lot SP3).
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct JunkSortReport {
+    /// Identifiants (avant déplacement) des messages classés.
+    classified: Vec<MessageId>,
+    report: MoveReport,
+}
+
+/// Tri automatique des nouveaux messages (lot SP3), après les règles de
+/// l'utilisateur : chaque message au-delà du seuil de `sensitivity` va dans
+/// les indésirables. Jamais pour un compte de `excluded`, un contact du
+/// carnet, une adresse à qui l'utilisateur a déjà écrit, ni un message dont
+/// la signature S/MIME est vérifiée ; rien tant que le filtre n'a pas assez
+/// de signalements. Rien n'est appris.
+#[tauri::command]
+pub(crate) async fn junk_sort(
+    state: State<'_, AppState>,
+    ids: Vec<MessageId>,
+    sensitivity: crate::spam::Sensitivity,
+    excluded: Vec<String>,
+) -> CmdResult<JunkSortReport> {
+    let _timed = crate::diag::timed("junk_sort");
+    let (router, journal, cache) = (router(&state), Arc::clone(&state.journal), cache(&state));
+    blocking(move || {
+        let empty = || JunkSortReport { classified: Vec::new(), report: MoveReport::default() };
+        let (spam_total, ham_total) = lock_cache(&cache).spam_totals()?;
+        if spam_total < crate::spam::MIN_EACH_WAY || ham_total < crate::spam::MIN_EACH_WAY || ids.is_empty() {
+            return Ok(empty());
+        }
+        let contacts: std::collections::HashSet<String> =
+            crate::pim::contacts(&cache)?.into_iter().flat_map(|c| c.emails).map(|e| e.trim().to_lowercase()).collect();
+        let threshold = sensitivity.threshold();
+        let mut classified = Vec::new();
+        for id in ids {
+            let Some((account, source)) = router.spam_source(id).map_err(|e| e.to_string())? else { continue };
+            let sender = source.from_email.trim().to_lowercase();
+            if excluded.contains(&account)
+                || source.verified_signature
+                || contacts.contains(&sender)
+                || lock_cache(&cache).written_to(&sender)?
+            {
+                continue;
+            }
+            let tokens = crate::spam::tokens_of(&source);
+            let counts = lock_cache(&cache).spam_counts(&tokens)?;
+            let score = crate::spam::score(&counts, spam_total, ham_total);
+            if score >= threshold {
+                // Journal de vérification, sans rien du message lui-même.
+                crate::diag::detail(&format_args!("indésirable classé (compte {account}, score {score:.3})"));
+                classified.push(id);
+            }
+        }
+        if classified.is_empty() {
+            return Ok(empty());
+        }
+        let report = router.classify_junk(&journal, &classified).map_err(|e| e.to_string())?;
+        Ok(JunkSortReport { classified, report })
+    })
+    .await
+}
+
 // ------------------------------------------------------------------ envoi
 
 /// Pièces jointes reprises d'un autre message : seulement celles que la
@@ -493,21 +650,25 @@ impl<R: FnMut(crate::windows::SendFailed)> Drop for SendJob<R> {
 /// Échec d'un envoi en arrière-plan : notification du bureau (la fenêtre
 /// principale est peut-être cachée dans la zone de notification), puis le
 /// message rendu à la fenêtre principale, qui rouvre la rédaction.
-fn send_failed(app: &tauri::AppHandle, message: crate::windows::SendFailed) {
+pub(crate) fn send_failed(app: &tauri::AppHandle, message: crate::windows::SendFailed) {
     crate::idle::desktop_notify(app, tr!("Message non envoyé"), &message.error, "dialog-error", "email", &crate::idle::Target::Window);
     crate::windows::send_failed(app, message);
 }
 
 /// Envoie un message en arrière-plan (lot E1) : rend la main dès que le message
-/// est vérifié, pour que la fenêtre de rédaction se ferme aussitôt. Le résultat
-/// arrive à la fenêtre principale : envoyé (`sent`), ou échoué (`sendFailed`,
-/// avec le message, qu'elle rouvre). La copie de secours de la fenêtre n'est
-/// retirée qu'une fois le message parti.
+/// est vérifié et déposé dans la boîte d'envoi (lot BE1), pour que la fenêtre
+/// de rédaction se ferme aussitôt. Le résultat arrive à la fenêtre
+/// principale : envoyé (`sent`), ou échoué (`sendFailed`, avec le message,
+/// qu'elle rouvre). La copie de secours de la fenêtre n'est retirée qu'une
+/// fois le message parti.
 ///
 /// `answered_id` : message auquel on répond (marqué « répondu ») ; `draft_id` :
 /// brouillon enregistré de ce message (supprimé après l'envoi) ; `delay` :
 /// secondes pendant lesquelles l'envoi peut être annulé (`cancel_send`, lot W1 ;
 /// au plus 30, et seulement avec une clé d'envoi valide).
+///
+/// Un message à chiffrer n'est jamais gardé en clair, même dans le cache : il
+/// ne passe pas par la boîte d'envoi, et son délai est tenu en mémoire.
 #[tauri::command]
 #[expect(clippy::too_many_arguments, reason = "arguments d'une commande Tauri, nommés par l'interface")]
 pub(crate) async fn send_message(
@@ -520,26 +681,50 @@ pub(crate) async fn send_message(
     attachments: Option<Vec<AttachmentInput>>,
     draft_id: Option<MessageId>,
     delay: Option<u32>,
-) -> CmdResult<()> {
-    let router = router(&state);
+) -> CmdResult<Option<i64>> {
     let attachments = attachments.unwrap_or_default();
     check_sources(&window, &attachments)?;
     draft.validate()?;
-    let (label, cache) = (window.label().to_owned(), Arc::clone(&state.cache));
+    let delay = delay
+        .filter(|&secs| secs > 0 && mail_core::compose::send_key_bytes(&draft.send_key).is_some())
+        .map(|secs| std::time::Duration::from_secs(u64::from(secs)));
+    let cache = Arc::clone(&state.cache);
+    let message = crate::windows::Returned { account_id, draft, attachments, answered_id, draft_id, window: window.label().to_owned() };
+    if message.draft.encrypt {
+        return send_from_memory(app, router(&state), cache, &state.held_sends, message, delay);
+    }
+    // Déposé avant de rendre la main : « Annuler » marche dès que la rédaction se ferme.
+    let held = delay.is_some();
+    let due_at = blocking(move || crate::outbox::enqueue(&cache, message, delay)).await?;
+    crate::outbox::wake();
+    Ok(held.then(|| due_at.saturating_mul(1000)))
+}
+
+/// Envoi d'un message à chiffrer : retenu en mémoire le temps de son délai,
+/// puis envoyé, dans son propre fil. Rend l'heure d'envoi (millisecondes
+/// Unix) d'un message retenu.
+fn send_from_memory(
+    app: tauri::AppHandle,
+    router: Arc<Router>,
+    cache: Arc<Mutex<Cache>>,
+    held: &Arc<crate::outbox::HeldSends>,
+    message: crate::windows::Returned,
+    delay: Option<std::time::Duration>,
+) -> CmdResult<Option<i64>> {
+    let held = Arc::clone(held);
+    let until = delay.map(crate::outbox::held_until_ms);
     // Retenu avant de rendre la main : « Annuler » marche dès que la rédaction se ferme.
-    let outbox = Arc::clone(&state.held_sends);
-    let retained = match delay.filter(|&secs| secs > 0 && mail_core::compose::send_key_bytes(&draft.send_key).is_some()) {
+    let retained = match delay {
         // Même clé déjà retenue : ce message est déjà en route (double envoi).
-        Some(secs) => match outbox.hold(&draft.send_key) {
-            Some(flag) => Some((flag, std::time::Duration::from_secs(u64::from(secs)))),
+        Some(delay) => match held.hold(&message.draft.send_key) {
+            Some(flag) => Some((flag, delay)),
             None => return Err(tr!("Ce message est déjà en attente d'envoi.").into()),
         },
         None => None,
     };
     std::thread::spawn(move || {
-        let message = crate::windows::Returned { account_id, draft, attachments, answered_id, draft_id, window: label };
         if let Some((flag, delay)) = retained {
-            if outbox.wait(&message.draft.send_key, &flag, delay) == crate::outbox::Outcome::Cancelled {
+            if held.wait(&message.draft.send_key, &flag, delay) == crate::outbox::Outcome::Cancelled {
                 // Annulé : rien n'est parti ; la rédaction est rouverte, sans erreur
                 // ni notification du bureau (c'est l'utilisateur qui l'a demandé).
                 crate::windows::send_cancelled(&app, crate::windows::SendCancelled { message });
@@ -548,64 +733,96 @@ pub(crate) async fn send_message(
         }
         deliver(&app, &router, &cache, message);
     });
-    Ok(())
+    Ok(until)
 }
 
-/// Envoie un message (rédaction, ou message programmé arrivé à son heure,
-/// lot W2) et annonce le résultat à la fenêtre principale : envoyé (`sent`),
-/// ou rendu à la rédaction (`sendFailed`), même si l'envoi panique. Tourne
-/// dans le fil de l'appelant (un fil d'envoi, jamais celui de l'interface).
+/// Envoie un message à chiffrer, retenu en mémoire (la boîte d'envoi a son
+/// propre chemin, `outbox::send`, avec ses nouveaux essais), et annonce le
+/// résultat à la fenêtre principale : envoyé (`sent`), ou rendu à la
+/// rédaction (`sendFailed`), même si l'envoi panique. Tourne dans le fil de
+/// l'appelant (un fil d'envoi, jamais celui de l'interface).
 pub(crate) fn deliver(app: &tauri::AppHandle, router: &Router, cache: &Arc<Mutex<Cache>>, message: crate::windows::Returned) {
-    let (answered_id, draft_id) = (message.answered_id, message.draft_id);
     // Le message reste dans le garde pendant l'envoi, qui ne fait que le lire :
     // aucune copie, et il est rendu à la rédaction même si l'envoi panique.
     let panicked = app.clone();
     let mut job = SendJob { report: move |failed| send_failed(&panicked, failed), message: Some(message) };
     let Some(pending) = job.message.as_ref() else { return };
-    let result = router.send(&pending.account_id, &pending.draft, answered_id, &pending.attachments, draft_id);
+    let result = attempt(router, pending);
     let Some(message) = job.take() else { return };
+    match result {
+        Ok(report) => send_succeeded(app, cache, message, &report),
+        Err(e) => send_failed(app, crate::windows::SendFailed { error: e.to_string(), message }),
+    }
+}
+
+/// Un essai d'envoi de `message` (lot BE2 : la boîte d'envoi décide de la
+/// suite d'après [`crate::router::SendError::fate`]), noté au journal.
+pub(crate) fn attempt(router: &Router, message: &crate::windows::Returned) -> Result<crate::router::SendReport, crate::router::SendError> {
+    let result = router.send(&message.account_id, &message.draft, message.answered_id, &message.attachments, message.draft_id);
     // Journal (lot RC2) : ni destinataires ni objet, seulement le compte et le résultat.
     match &result {
         Ok(_) => crate::diag::report(&format_args!("message envoyé depuis {}", message.account_id)),
-        Err(e) => crate::diag::report(&format_args!("envoi depuis {} échoué : {e}", message.account_id)),
+        Err(e) => crate::diag::report(&format_args!("envoi depuis {} échoué ({:?}) : {e}", message.account_id, e.fate)),
     }
-    match result {
-        Ok(report) => {
-            // Message programmé (lot W2) : pas de fenêtre, donc pas de copie de secours.
-            if !message.window.is_empty() {
-                crate::windows::drop_backup(cache, &message.window);
-            }
-            // Destinataires proposés à la complétion (lot J13) ; un échec
-            // ici ne change rien à l'envoi, déjà fait.
-            if let Err(e) = crate::pim::note_sent(cache, &message.account_id, &message.draft) {
-                crate::diag::report(&e);
-            }
-            crate::windows::send_succeeded(app, &report, message.account_id, answered_id);
-            if draft_id.is_some() {
-                crate::windows::drafts_changed(app);
-            }
-        }
-        Err(e) => send_failed(app, crate::windows::SendFailed { error: e.to_string(), message }),
+    result
+}
+
+/// Message parti : copie de secours retirée, destinataires retenus pour la
+/// complétion, puis compte rendu à la fenêtre principale.
+pub(crate) fn send_succeeded(
+    app: &tauri::AppHandle,
+    cache: &Arc<Mutex<Cache>>,
+    message: crate::windows::Returned,
+    report: &crate::router::SendReport,
+) {
+    // Message programmé (lot W2) : pas de fenêtre, donc pas de copie de secours.
+    if !message.window.is_empty() {
+        crate::windows::drop_backup(cache, &message.window);
+    }
+    // Destinataires proposés à la complétion (lot J13) ; un échec
+    // ici ne change rien à l'envoi, déjà fait.
+    if let Err(e) = crate::pim::note_sent(cache, &message.account_id, &message.draft) {
+        crate::diag::report(&e);
+    }
+    let draft_saved = message.draft_id.is_some();
+    crate::windows::send_succeeded(app, report, message.account_id, message.answered_id);
+    if draft_saved {
+        crate::windows::drafts_changed(app);
     }
 }
 
 // ------------------------------------------------------------------ messages programmés (lot W2)
 
-/// Message programmé, tel que la fenêtre principale le liste.
+/// Message programmé, en attente d'un nouvel essai (lot BE2) ou en cours
+/// d'envoi (lot BE3), tel que la fenêtre principale le liste.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ScheduledItem {
     id: i64,
     account_id: String,
-    /// Heure d'envoi, en secondes Unix.
+    /// Heure d'envoi, ou du nouvel essai, en secondes Unix.
     send_at: i64,
     subject: String,
     to: Vec<String>,
+    /// Nouvel essai après un échec (lot BE2) : la raison de l'échec ; `None`
+    /// pour un message programmé.
+    retry: Option<RetryInfo>,
+    /// En cours d'envoi (lot BE3) : ni modifiable, ni supprimable.
+    sending: bool,
+}
+
+/// Échec d'un message en attente d'un nouvel essai (lot BE2).
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct RetryInfo {
+    /// Nouveaux essais déjà faits.
+    attempts: u32,
+    reason: String,
 }
 
 /// Programme un message pour `send_at` (secondes Unix, au plus un an plus
 /// tard ; une heure à peine passée l'envoie au prochain passage). Il est
-/// gardé dans le cache chiffré et envoyé par [`crate::scheduled`] ; la copie
+/// gardé dans le cache chiffré et envoyé par [`crate::outbox`] ; la copie
 /// de secours de la fenêtre est retirée. Refusé pour un message à chiffrer :
 /// il n'est jamais gardé en clair, même dans le cache (décision du 24 novembre 2026).
 #[tauri::command]
@@ -626,24 +843,14 @@ pub(crate) async fn schedule_send(
     if draft.encrypt {
         return Err(tr!("Un message à chiffrer ne peut pas être programmé : envoyez-le maintenant.").into());
     }
-    let now = crate::scheduled::now();
-    if send_at < now - crate::scheduled::GRACE || send_at > now + crate::scheduled::MAX_AHEAD {
+    let now = crate::outbox::now();
+    if send_at < now - crate::outbox::GRACE || send_at > now + crate::outbox::MAX_AHEAD {
         return Err(tr!("Heure d'envoi invalide : choisissez une heure à venir, dans l'année.").into());
     }
     let label = window.label().to_owned();
     let message = crate::windows::Returned { account_id, draft, attachments, answered_id, draft_id: None, window: String::new() };
-    let data = serde_json::to_string(&message).map_err(|e| e.to_string())?;
     let cache = cache(&state);
-    let id = blocking(move || {
-        let mut c = lock_cache(&cache);
-        let id = c.scheduled_put(&message.account_id, send_at, &data)?;
-        // Le message est gardé : la copie de secours de la rédaction ne sert plus.
-        if let Err(e) = c.backup_remove(&label) {
-            crate::diag::report(&e);
-        }
-        Ok(id)
-    })
-    .await?;
+    let id = blocking(move || crate::outbox::schedule(&cache, message, send_at, &label)).await?;
     crate::windows::scheduled_changed(&app, Some(send_at));
     Ok(id)
 }
@@ -653,19 +860,23 @@ pub(crate) async fn schedule_send(
 pub(crate) async fn scheduled_list(state: State<'_, AppState>) -> CmdResult<Vec<ScheduledItem>> {
     let cache = cache(&state);
     blocking(move || {
-        let rows = lock_cache(&cache).scheduled_all()?;
+        let rows = lock_cache(&cache).outbox_scheduled()?;
         Ok(rows
             .into_iter()
             .filter_map(|row| {
-                let message: crate::windows::Returned = serde_json::from_str(&row.data)
+                let message = crate::outbox::Queued::read(&row.data)
                     .inspect_err(|e| crate::diag::report(&format!("message programmé illisible : {e}")))
                     .ok()?;
+                let retry = (row.state == crate::cache::OutboxState::Retry)
+                    .then(|| RetryInfo { attempts: row.attempts, reason: crate::outbox::reason(&row.last_error) });
                 Some(ScheduledItem {
                     id: row.id,
                     account_id: row.account,
-                    send_at: row.send_at,
+                    send_at: row.due_at,
                     subject: message.draft.subject,
                     to: message.draft.to,
+                    retry,
+                    sending: row.state == crate::cache::OutboxState::Sending,
                 })
             })
             .collect())
@@ -678,9 +889,9 @@ pub(crate) async fn scheduled_list(state: State<'_, AppState>) -> CmdResult<Vec<
 #[tauri::command]
 pub(crate) async fn unschedule(state: State<'_, AppState>, app: tauri::AppHandle, id: i64) -> CmdResult<Option<crate::windows::Returned>> {
     let cache = cache(&state);
-    let row = blocking(move || lock_cache(&cache).scheduled_take(id)).await?;
+    let message = blocking(move || crate::outbox::unschedule(&cache, id)).await;
     crate::windows::scheduled_changed(&app, None);
-    row.map(|row| serde_json::from_str(&row.data).map_err(|e| e.to_string())).transpose()
+    message
 }
 
 /// Envoie tout de suite un message programmé (en arrière-plan, comme un envoi
@@ -688,11 +899,31 @@ pub(crate) async fn unschedule(state: State<'_, AppState>, app: tauri::AppHandle
 #[tauri::command]
 pub(crate) async fn send_scheduled_now(state: State<'_, AppState>, id: i64) -> CmdResult<bool> {
     let cache = cache(&state);
-    let found = blocking(move || lock_cache(&cache).scheduled_reschedule(id, 0)).await?;
+    let found = blocking(move || lock_cache(&cache).outbox_reschedule(id, 0)).await?;
     if found {
-        crate::scheduled::wake();
+        crate::outbox::wake();
     }
     Ok(found)
+}
+
+/// Messages en échec définitif (lot BE2), retirés de la boîte d'envoi : la
+/// fenêtre principale rouvre la rédaction de chacun, à son ouverture et à
+/// chaque avis `outboxFailed`.
+#[tauri::command]
+pub(crate) async fn take_failed_sends(state: State<'_, AppState>) -> CmdResult<Vec<crate::windows::SendFailed>> {
+    let cache = cache(&state);
+    blocking(move || crate::outbox::take_failed(&cache)).await
+}
+
+/// Réseau revenu (lot BE2) : les messages en attente d'un nouvel essai partent tout de suite.
+#[tauri::command]
+pub(crate) async fn retry_sends_now(state: State<'_, AppState>) -> CmdResult<()> {
+    let cache = cache(&state);
+    blocking(move || {
+        crate::outbox::retry_now(&cache);
+        Ok(())
+    })
+    .await
 }
 
 /// Annule un envoi encore retenu par son délai (lot W1) ; `false` s'il est
@@ -700,8 +931,29 @@ pub(crate) async fn send_scheduled_now(state: State<'_, AppState>, id: i64) -> C
 /// (`sendCancelled`), qui rouvre la rédaction.
 #[tauri::command]
 #[expect(clippy::needless_pass_by_value, reason = "Tauri ne passe l'état et les arguments que par valeur")]
-pub(crate) fn cancel_send(state: State<'_, AppState>, send_key: String) -> bool {
-    state.held_sends.cancel(&send_key)
+pub(crate) fn cancel_send(state: State<'_, AppState>, app: tauri::AppHandle, send_key: String) -> bool {
+    let started = std::time::Instant::now();
+    // Ce qu'est devenu l'envoi : annulé (et comment), ou non, avec la raison pour le journal.
+    let (cancelled, outcome) = match crate::outbox::cancel(&state.cache, &send_key) {
+        Ok(Some(message)) => {
+            crate::windows::send_cancelled(&app, crate::windows::SendCancelled { message });
+            (true, "rendu à la rédaction")
+        }
+        // Pas dans la boîte d'envoi : un message à chiffrer, retenu en mémoire.
+        Ok(None) if state.held_sends.cancel(&send_key) => (true, "message à chiffrer, annulé"),
+        Ok(None) => (false, "trop tard ou inconnu"),
+        Err(e) => {
+            crate::diag::report(&e);
+            (false, "erreur du cache")
+        }
+    };
+    // Journal détaillé (mesure, essai de BE1 du 14 décembre 2026 : un envoi annulé est parti).
+    let valid = if mail_core::compose::send_key_bytes(&send_key).is_some() { "oui" } else { "non" };
+    crate::diag::detail(&format_args!(
+        "boîte d'envoi : annulation demandée, {outcome} (clé d'envoi valide : {valid}, {} ms)",
+        started.elapsed().as_millis()
+    ));
+    cancelled
 }
 
 // ------------------------------------------------------------------ brouillons
@@ -747,14 +999,24 @@ pub(crate) async fn open_draft(state: State<'_, AppState>, id: MessageId) -> Cmd
 
 // ------------------------------------------------------------------ recherche
 
-/// Recherche immédiate dans le cache (fonctionne hors connexion).
+/// Messages par page d'une recherche dans le cache (lot VT3) : la suite est
+/// demandée quand la liste arrive au bout.
+const SEARCH_PAGE: usize = 200;
+
+/// Recherche immédiate dans le cache (fonctionne hors connexion), par pages :
+/// la première sans `after`, la suivante après le dernier message rendu
+/// (lot VT3).
 #[tauri::command]
-pub(crate) async fn search_local(state: State<'_, AppState>, query: String) -> CmdResult<Vec<MessageSummary>> {
+pub(crate) async fn search_local(
+    state: State<'_, AppState>,
+    query: String,
+    after: Option<crate::cache::SearchCursor>,
+) -> CmdResult<crate::cache::LocalSearch> {
     let _timed = crate::diag::timed("search_local");
     let cache = cache(&state);
     // Recherche mal écrite (date illisible, critère inconnu) : message clair (lot E7).
     let query = mail_core::search::SearchQuery::parse(&query)?;
-    blocking(move || lock_cache(&cache).search(&query, 200)).await
+    blocking(move || lock_cache(&cache).search_page(&query, after, SEARCH_PAGE)).await
 }
 
 /// Recherche sur les serveurs, dans tous les dossiers de tous les comptes.
@@ -1971,12 +2233,35 @@ pub(crate) struct OAuthStatus {
     signed_in: bool,
     /// Un ID d'application est déjà enregistré (inutile de le ressaisir).
     has_client_id: bool,
+    /// Cet ID (lot MS2 : montré abrégé, il n'a rien de secret), vide s'il n'y en a pas.
+    client_id: String,
+    /// Sa provenance : celui du compte, ou le dernier utilisé proposé.
+    client_origin: Option<crate::oauth::ClientOrigin>,
+}
+
+fn oauth_status_of(email: &str) -> OAuthStatus {
+    let client = crate::oauth::client_id_for(email);
+    OAuthStatus {
+        signed_in: crate::oauth::is_signed_in(email),
+        has_client_id: client.is_some(),
+        client_origin: client.as_ref().map(|(_, origin)| *origin),
+        client_id: client.map_or_default(|(id, _)| id),
+    }
 }
 
 #[tauri::command]
 pub(crate) async fn oauth_status(email: String) -> CmdResult<OAuthStatus> {
+    blocking(move || Ok(oauth_status_of(&email))).await
+}
+
+/// Oublie l'ID d'application Outlook.com proposé aux nouveaux comptes (lot
+/// MS2) ; rend l'état de connexion de `email`, qui garde le sien s'il est
+/// connecté.
+#[tauri::command]
+pub(crate) async fn oauth_forget_client_id(email: String) -> CmdResult<OAuthStatus> {
     blocking(move || {
-        Ok(OAuthStatus { signed_in: crate::oauth::is_signed_in(&email), has_client_id: crate::oauth::known_client_id(&email).is_some() })
+        crate::oauth::forget_client_id()?;
+        Ok(oauth_status_of(&email))
     })
     .await
 }

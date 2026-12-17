@@ -9,10 +9,12 @@ export type ShortcutId =
   | "compose"
   | "send"
   | "saveDraft"
+  | "emoji"
   | "seen"
   | "flag"
   | "archive"
   | "delete"
+  | "junk"
   | "next"
   | "previous"
   | "search"
@@ -42,10 +44,12 @@ export const SHORTCUTS: Shortcut[] = [
   { id: "forward", keys: () => "F", aria: "F", label: () => t("Transférer") },
   { id: "send", keys: () => t("Ctrl+Entrée"), aria: "Control+Enter", label: () => t("Envoyer (fenêtre de rédaction)") },
   { id: "saveDraft", keys: () => t("Ctrl+S"), aria: "Control+S", label: () => t("Enregistrer le brouillon (fenêtre de rédaction)") },
+  { id: "emoji", keys: () => t("Ctrl+Maj+E"), aria: "Control+Shift+E", label: () => t("Insérer une émoticône (fenêtre de rédaction)") },
   { id: "seen", keys: () => "M", aria: "M", label: () => t("Marquer comme lu ou non lu") },
   { id: "flag", keys: () => "S", aria: "S", label: () => t("Ajouter ou retirer l'indicateur") },
   { id: "archive", keys: () => "A", aria: "A", label: () => t("Archiver") },
   { id: "delete", keys: () => t("Suppr"), aria: "Delete", label: () => t("Supprimer") },
+  { id: "junk", keys: () => t("Maj+J"), aria: "Shift+J", label: () => t("Signaler comme indésirable, ou non") },
   { id: "next", keys: () => t("J ou ↓"), aria: "J", label: () => t("Message suivant") },
   { id: "previous", keys: () => t("K ou ↑"), aria: "K", label: () => t("Message précédent") },
   { id: "search", keys: () => "/", aria: "/", label: () => t("Rechercher") },
@@ -113,7 +117,7 @@ export function shortcutFor(e: Pick<KeyboardEvent, "key" | "ctrlKey" | "altKey" 
   }
   // Majuscule : seul « Maj+R » a un sens ; une lettre en verrouillage des majuscules compte comme sans Maj.
   const key = e.key.length === 1 ? e.key.toLowerCase() : "";
-  if (e.shiftKey) return key === "r" ? "replyAll" : key === "l" ? "linkBack" : null;
+  if (e.shiftKey) return key === "r" ? "replyAll" : key === "l" ? "linkBack" : key === "j" ? "junk" : null;
   const plain: Record<string, ShortcutId> = {
     r: "reply",
     f: "forward",

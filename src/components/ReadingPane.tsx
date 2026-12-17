@@ -55,6 +55,8 @@ interface Props {
   receipt?: ReactNode;
   /** Bandeau de désabonnement d'une liste (lot DS). */
   unsubscribe?: ReactNode;
+  /** Bandeau « Classé indésirable par Librix Mail » (lot SP3). */
+  junk?: ReactNode;
   /** Thème sombre : le corps du message suit (fond sombre, texte clair). */
   dark: boolean;
   onOpenAttachment: (message: Message, a: AttachmentInfo) => Promise<void>;
@@ -294,6 +296,7 @@ export function ReadingPane({
   labels,
   receipt,
   unsubscribe,
+  junk,
   dark,
   onOpenAttachment,
   onPreviewAttachment,
@@ -588,6 +591,7 @@ export function ReadingPane({
       {receipt}
 
       {unsubscribe}
+      {junk}
 
       {(() => {
         const ics = onAddInvitation ? invitationOf(message) : undefined;

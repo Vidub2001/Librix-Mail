@@ -509,7 +509,14 @@ async function freshLists(ids: string[], known: (number | null)[]): Promise<List
   const [cached, synced] = [pick(true), pick(false)];
   const [fromCache, fromServer] = await Promise.all([
     cached.length > 0 ? api.cachedChangedLists(cached.map((x) => x.id), cached.map((x) => x.known)) : Promise.resolve([]),
-    synced.length > 0 ? api.syncChangedLists(synced.map((x) => x.id), synced.map((x) => x.known)) : Promise.resolve([]),
+    // Lot VS4 : une boîte de réception inchangée depuis sa dernière relecture n'est pas relue.
+    synced.length > 0
+      ? api.syncChangedLists(
+          synced.map((x) => x.id),
+          synced.map((x) => x.known),
+          "ifChanged",
+        )
+      : Promise.resolve([]),
   ]);
   const byId = new Map([...fromCache, ...fromServer].map((r) => [r.folderId, r]));
   return ids.flatMap((id) => {

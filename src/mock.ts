@@ -1,7 +1,7 @@
 // Maquette JS utilisée seulement hors de Tauri (aperçu navigateur).
 // Mêmes règles que le Rust : même compte = déplacement simple,
 // autre compte = copie avec nouvel identifiant puis suppression de la source.
-import type { Absence, AbsenceMode, AbsenceState, Account, AccountConfig, AttachmentInput, FollowUp, ReturnedMessage, ScheduledItem, FolderConversations, CalEvent, Contact, Draft, DraftContent, PimCollection, Suggestion, Folder, FolderListing, FolderRole, Message, MessageSummary, MoveReport, NewVersion, RestoreReport, SavedDraft, Task, TestReport, Detected } from "./types";
+import type { Absence, AbsenceMode, AbsenceState, Account, AccountConfig, AttachmentInput, FollowUp, ReturnedMessage, ScheduledItem, FolderConversations, CalEvent, Contact, Draft, DraftContent, PimCollection, Suggestion, Folder, FolderListing, FolderRole, Message, MessageSummary, MoveReport, NewVersion, RestoreReport, SavedDraft, Task, TestReport, Detected, JunkReport, JunkSensitivity, JunkSortReport, JunkStatus, JunkUndo, LocalSearch, OAuthStatus, SearchCursor, SearchReport } from "./types";
 import { groupAddresses } from "./contact-groups";
 
 const now = Math.floor(Date.now() / 1000);
@@ -48,6 +48,20 @@ for (const a of accounts) {
 addFolder("perso", "Factures", "custom");
 addFolder("pro", "Clients", "custom");
 addFolder("pro", "Clients/Client A", "custom");
+
+/**
+ * Grande boîte (lot VT1a) : seulement quand les tests de la liste la
+ * demandent (`librix.demo.big`, nombre de messages), jamais dans l'aperçu
+ * ordinaire ni dans les autres tests.
+ */
+const bigCount = (() => {
+  try {
+    return Math.max(0, Math.min(20_000, Number(localStorage.getItem("librix.demo.big") ?? 0) || 0));
+  } catch {
+    return 0;
+  }
+})();
+if (bigCount > 0) addFolder("perso", "Volumineux", "custom");
 
 /** Texte sans balises, en temps linéaire (une expression `<[^>]*>` revenait en arrière, lot L2). */
 function stripTags(html: string, gap = ""): string {
@@ -132,6 +146,13 @@ messages.get(nextId - 1)!.toList = ["jules.bernard@partenaire.example.org"];
 // Réponse envoyée à un message reçu : une conversation de deux messages (lot U2).
 add("pro:Sent", "Moi", "moi@pro.example.com", "RE: Devis pour l'audit d'architecture", "<p>Merci, je regarde le cahier des charges.</p>", h(1), true);
 
+// Grande boîte (lot VT1a) : un message par jour sur plusieurs années, « n° 0001 » le
+// plus ancien, le dernier numéro le plus récent ; un sur trois non lu, un sur cinquante suivi.
+for (let i = 1; i <= bigCount; i++) {
+  const n = String(i).padStart(4, "0");
+  add("perso:Volumineux", `Expéditeur ${i % 37}`, `exp${i % 37}@example.com`, `Message volumineux n° ${n}`, `<p>Message ${n}</p>`, h(1000 + (bigCount - i) * 24), i % 3 !== 0, i % 50 === 0);
+}
+
 function summary(m: Message): MessageSummary {
   const { to, bodyHtml, ...s } = m;
   void to;
@@ -211,6 +232,10 @@ export function detectAccount(email: string): Promise<Detected> {
   if (domain === "proton.me") {
     const local = (port: number) => ({ host: "127.0.0.1", port, security: "startTls" as const });
     return delay<Detected>({ ...base, source: "builtin", provider: "Proton Mail", login: "protonBridge", imap: local(1143), smtp: local(1025) });
+  }
+  if (domain === "outlook.fr") {
+    const smtp = { host: "smtp-mail.outlook.com", port: 587, security: "startTls" as const };
+    return delay<Detected>({ ...base, source: "builtin", provider: "Outlook.com", login: "outlook", imap: tls("outlook.office365.com", 993), smtp });
   }
   if (domain === "gmail.com") {
     return delay<Detected>({ ...base, source: "builtin", provider: "Gmail", login: "google", imap: tls("imap.gmail.com", 993), smtp: tls("smtp.gmail.com", 465) });
@@ -319,7 +344,7 @@ export async function sendMessage(
   // Dans l'aperçu, la rédaction attend la fin du délai avant de se fermer :
   // l'annulation lui arrive de la fenêtre principale par un canal à part.
   if (delay > 0 && sendKey && typeof BroadcastChannel !== "undefined") {
-    announce({ type: "sending", accountId, held: { sendKey, delay } });
+    announce({ type: "sending", accountId, held: { sendKey, delay, until: Date.now() + delay * 1000 } });
     const cancels = new BroadcastChannel(HELD_CHANNEL);
     const cancelled = await new Promise<boolean>((resolve) => {
       cancels.onmessage = (e: MessageEvent<string>) => e.data === sendKey && resolve(true);
@@ -539,6 +564,37 @@ export async function search(query: string): Promise<MessageSummary[]> {
     .filter((m) => q === "" || [m.subject, m.fromName, m.fromEmail, m.preview, m.bodyHtml].some((s) => s.toLowerCase().includes(q)))
     .sort((a, b) => b.date - a.date)
     .map(summary);
+}
+
+/** Résultats rendus au plus par la recherche sur les serveurs (`SEARCH_MAX` du backend). */
+const SERVER_SEARCH_MAX = 300;
+
+/** Recherche sur les serveurs : les plus récents seulement, comme le backend. */
+export async function searchServer(query: string): Promise<SearchReport> {
+  const results = await search(query);
+  return { results: results.slice(0, SERVER_SEARCH_MAX), errors: [], unfinished: 0, unfinishedUncached: 0 };
+}
+
+/** Messages par page de la recherche dans le cache (`SEARCH_PAGE` du backend). */
+const SEARCH_PAGE = 200;
+
+/**
+ * Recherche dans le cache, par pages (lot VT3), comme le backend : plus
+ * récents d'abord, puis par identifiant à date égale. Messages sans contenu
+ * simulés pour les tests (`librix.demo.sansCorps`).
+ */
+export async function searchPage(query: string, after: SearchCursor | null): Promise<LocalSearch> {
+  const all = (await search(query)).sort((a, b) => b.date - a.date || b.id - a.id);
+  const rest = after ? all.filter((m) => m.date < after.date || (m.date === after.date && m.id < after.row)) : all;
+  const results = rest.slice(0, SEARCH_PAGE);
+  const last = results[results.length - 1];
+  let withoutBody = 0;
+  try {
+    withoutBody = after ? 0 : Number(localStorage.getItem("librix.demo.sansCorps") ?? 0) || 0;
+  } catch {
+    withoutBody = 0;
+  }
+  return { results, next: rest.length > SEARCH_PAGE && last ? { date: last.date, row: last.id } : null, withoutBody };
 }
 
 /** Dossier d'origine des messages mis dans « Éléments supprimés » (« Restaurer »). */
@@ -793,4 +849,120 @@ export function absenceSet(accountId: string, absence: Absence, mode: AbsenceMod
   const state: AbsenceState = { ...before, absence: { ...absence, previous: "" }, active: absence.enabled, otherActive: "" };
   absences.set(accountId, state);
   return state;
+}
+
+/**
+ * Connexion Outlook.com de l'aperçu (lot MS2) : aucune, sauf pour les tests
+ * (`librix.demo.oauth` : `account`, compte connecté avec son ID ; `lastUsed`,
+ * dernier ID utilisé proposé).
+ */
+const DEMO_CLIENT_ID = "1a2b3c4d-0000-4000-8000-00000000abcd";
+
+function demoOauth(): string {
+  try {
+    return localStorage.getItem("librix.demo.oauth") ?? "";
+  } catch {
+    return "";
+  }
+}
+
+export async function oauthStatus(_email: string): Promise<OAuthStatus> {
+  const origin = demoOauth();
+  if (origin !== "account" && origin !== "lastUsed") return { signedIn: false, hasClientId: false, clientId: "", clientOrigin: null };
+  return { signedIn: origin === "account", hasClientId: true, clientId: DEMO_CLIENT_ID, clientOrigin: origin };
+}
+
+export async function oauthForgetClientId(email: string): Promise<OAuthStatus> {
+  // Le compte connecté garde son ID ; seule la proposition est oubliée.
+  if (demoOauth() === "lastUsed") localStorage.removeItem("librix.demo.oauth");
+  return oauthStatus(email);
+}
+
+// ---------------------------------------------------------------- indésirables (lots SP1 à SP3)
+
+/** Signalements appris par le filtre de l'aperçu, par message. */
+const junkLearned = new Map<number, boolean>();
+
+/** Comme le backend : apprend, pose les mots-clés, crée le dossier des indésirables au besoin, déplace. */
+/** Place actuelle d'un message signalé (le backend, lui, le retrouve par son Message-ID). */
+const junkPlace = new Map<number, number>();
+
+export async function reportJunk(ids: number[], junk: boolean): Promise<JunkReport> {
+  const total: JunkReport = { moved: [], failed: [], sameAccount: 0, crossAccount: 0, undo: [] };
+  for (const id of ids) {
+    const m = messages.get(id);
+    if (!m) continue;
+    const entry: JunkUndo = { id, account: m.accountId, key: String(id), messageId: null, from: m.folderId, to: null, junk };
+    total.undo.push(entry);
+    junkLearned.set(id, junk);
+    m.flags.keywords = m.flags.keywords.filter((k) => !["$junk", "$notjunk", "$librixjunk"].includes(k.toLowerCase()));
+    m.flags.keywords.push(junk ? "$Junk" : "$NotJunk");
+    const role = folders.find((f) => f.id === m.folderId)?.role;
+    const moves = junk ? role !== "junk" : role === "junk";
+    if (!moves) continue;
+    if (junk && !folders.some((f) => f.accountId === m.accountId && f.role === "junk")) addFolder(m.accountId, "Junk", "junk");
+    const target = folders.find((f) => f.accountId === m.accountId && f.role === (junk ? "junk" : "inbox"));
+    if (!target) continue;
+    const r = await moveMessages([id], target.id);
+    junkLearned.delete(id);
+    for (const moved of r.moved) {
+      junkLearned.set(moved.newId, junk);
+      junkPlace.set(id, moved.newId);
+      entry.to = target.id;
+    }
+    total.moved.push(...r.moved);
+    total.failed.push(...r.failed);
+    total.sameAccount += r.sameAccount;
+  }
+  return total;
+}
+
+export async function undoJunk(undo: JunkUndo[]): Promise<MoveReport> {
+  const total: MoveReport = { moved: [], failed: [], sameAccount: 0, crossAccount: 0 };
+  for (const entry of undo) {
+    const id = entry.to ? junkPlace.get(entry.id) : entry.id;
+    junkPlace.delete(entry.id);
+    const m = id === undefined ? undefined : messages.get(id);
+    if (id === undefined || !m) {
+      total.failed.push({ id: entry.id, reason: "Message introuvable dans le dossier où il a été rangé." });
+      continue;
+    }
+    junkLearned.delete(id);
+    m.flags.keywords = m.flags.keywords.filter((k) => !["$junk", "$notjunk"].includes(k.toLowerCase()));
+    if (!entry.to) continue;
+    const r = await moveMessages([id], entry.from);
+    total.moved.push(...r.moved);
+    total.failed.push(...r.failed);
+    total.sameAccount += r.sameAccount;
+  }
+  return total;
+}
+
+export async function junkStatus(): Promise<JunkStatus> {
+  const learned = [...junkLearned.values()];
+  const spam = learned.filter(Boolean).length;
+  const ham = learned.length - spam;
+  return { spam, ham, needed: 20, ready: spam >= 20 && ham >= 20 };
+}
+
+export async function junkForget(): Promise<JunkStatus> {
+  junkLearned.clear();
+  return junkStatus();
+}
+
+/** Comme le backend : les dossiers d'indésirables comme indésirables, les messages lus
+ *  des boîtes de réception comme légitimes ; un signalement n'est jamais repris. */
+export async function junkBootstrap(): Promise<JunkStatus> {
+  for (const [id, m] of messages) {
+    if (junkLearned.has(id)) continue;
+    const role = folders.find((f) => f.id === m.folderId)?.role;
+    if (role === "junk") junkLearned.set(id, true);
+    else if (role === "inbox" && m.flags.seen) junkLearned.set(id, false);
+  }
+  return junkStatus();
+}
+
+/** Tri automatique de l'aperçu : rien (le filtre statistique est dans le backend). */
+export async function junkSort(_ids: number[], _sensitivity: JunkSensitivity, _excluded: string[]): Promise<JunkSortReport> {
+  return { classified: [], report: { moved: [], failed: [], sameAccount: 0, crossAccount: 0 } };
 }

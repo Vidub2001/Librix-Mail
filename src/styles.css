@@ -467,6 +467,117 @@ body.resizing iframe {
   overflow-y: auto;
 }
 
+/* Lot VT1 : la liste et sa réglette des années, superposée à droite. */
+.list-scroll-wrap {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+/* Toute la hauteur de la liste ; seules les lignes visibles y sont placées. */
+.list-window {
+  position: relative;
+  width: 100%;
+}
+
+.list-slot {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+}
+
+/* Réglette des années : étroite et sans fond (retour de Fabrice), au survol du
+   bord droit, au clavier ou pendant un défilement. Un liseré de la couleur du
+   fond garde les années lisibles par-dessus les lignes. */
+.year-rail {
+  position: absolute;
+  bottom: var(--lx-space-s);
+  right: 16px;
+  z-index: 2;
+  width: max-content;
+  /* En bas, à la hauteur de son contenu, sur un fond opaque : elle ne gêne
+     pas la lecture à cet endroit (choix de Fabrice). */
+  max-height: calc(100% - 2 * var(--lx-space-s));
+  padding: var(--lx-space-xs);
+  border: 1px solid var(--colorNeutralStroke2);
+  border-radius: var(--borderRadiusLarge);
+  background: var(--colorNeutralBackground1);
+  box-shadow: var(--shadow4);
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  /* Années groupées en bas, juste au-dessus de la flèche : le haut de la
+     liste (dates, actions au survol) reste dégagé (retour de Fabrice). */
+  justify-content: flex-end;
+  gap: 1px;
+  overflow-y: auto;
+  scrollbar-width: none;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.15s;
+}
+
+.list-scroll-wrap:hover .year-rail,
+.list-scroll-wrap.scrolling .year-rail,
+.year-rail:focus-within {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.year-rail button {
+  display: inline-flex;
+  align-items: center;
+  border: 0;
+  border-radius: var(--borderRadiusSmall);
+  padding: 1px var(--lx-space-xs);
+  background: transparent;
+  color: var(--colorNeutralForeground2);
+  font: inherit;
+  font-size: var(--lx-text-caption);
+  font-weight: 600;
+  text-shadow:
+    0 0 2px var(--colorNeutralBackground1),
+    0 0 4px var(--colorNeutralBackground1);
+  cursor: pointer;
+}
+
+.year-rail button:hover,
+.year-rail button:focus-visible {
+  background: var(--colorNeutralBackground1);
+  color: var(--colorNeutralForeground1);
+}
+
+.year-rail button[aria-current="true"] {
+  color: var(--colorBrandForeground1);
+}
+
+/* « Le plus ancien » : flèche ronde et contrastée, bien visible sur les lignes. */
+.year-rail .year-rail-end {
+  margin-top: var(--lx-space-xs);
+  padding: var(--lx-space-xs);
+  border: 1px solid var(--colorNeutralStroke1);
+  border-radius: 50%;
+  background: var(--colorNeutralBackground1);
+  color: var(--colorNeutralForeground1);
+  box-shadow: var(--shadow4);
+}
+
+.year-rail .year-rail-end:hover,
+.year-rail .year-rail-end:focus-visible {
+  background: var(--colorBrandBackground);
+  border-color: var(--colorBrandBackground);
+  color: var(--colorNeutralForegroundOnBrand);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .year-rail {
+    transition: none;
+  }
+}
+
 .list-empty {
   padding: var(--lx-space-xxl) var(--lx-space-l);
   text-align: center;
@@ -1074,6 +1185,17 @@ body.resizing iframe {
   align-items: center;
   gap: var(--lx-space-m);
   margin-top: var(--lx-space-xs);
+}
+
+/* ID d'application Outlook.com connu, à remplacer ou oublier (lot MS2). */
+.oauth-client {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--lx-space-s);
+  margin-top: var(--lx-space-xs);
+  font-size: var(--lx-text-caption);
+  color: var(--colorNeutralForeground3);
 }
 
 .oauth-status {
@@ -2170,6 +2292,125 @@ body.resizing .splitter::after {
   padding: 1px var(--lx-space-xs);
 }
 
+/* Émoticônes tapées en texte, dans l'aide de la rédaction (lot EM2). */
+.shortcuts-subtitle {
+  margin: var(--lx-space-m) 0 var(--lx-space-xs);
+  font-size: var(--lx-text-body);
+}
+
+.text-emojis kbd + kbd {
+  margin-left: var(--lx-space-xs);
+}
+
+.text-emojis .emoji-cell {
+  font-family: "Noto Color Emoji", "Segoe UI Emoji", "Apple Color Emoji", sans-serif;
+  font-size: 18px;
+}
+
+/* Sélecteur d'émoticônes de la rédaction (lot EM1) : dessinées par la police du système. */
+.fmt-emoji {
+  padding: var(--lx-space-s) !important;
+}
+
+.emoji-picker {
+  display: flex;
+  flex-direction: column;
+  gap: var(--lx-space-s);
+  width: calc(9 * 34px + 2 * var(--lx-space-xs));
+  --emoji-font: "Noto Color Emoji", "Segoe UI Emoji", "Apple Color Emoji", sans-serif;
+}
+
+.emoji-tabs {
+  display: flex;
+  justify-content: space-between;
+  border-bottom: 1px solid var(--colorNeutralStroke2);
+}
+
+.emoji-tabs button,
+.emoji-grid button,
+.emoji-tones button {
+  border: none;
+  background: transparent;
+  border-radius: var(--borderRadiusMedium);
+  font-family: var(--emoji-font);
+  cursor: pointer;
+  line-height: 1;
+}
+
+.emoji-tabs button {
+  padding: var(--lx-space-xs);
+  font-size: 18px;
+  border-bottom: 2px solid transparent;
+  border-radius: 0;
+  opacity: 0.65;
+}
+
+.emoji-tabs button.on {
+  opacity: 1;
+  border-bottom-color: var(--colorBrandStroke1);
+}
+
+.emoji-grid {
+  display: grid;
+  grid-template-columns: repeat(9, 34px);
+  grid-auto-rows: 34px;
+  gap: 0;
+  height: calc(7 * 34px);
+  overflow-y: auto;
+  align-content: start;
+}
+
+.emoji-grid button {
+  font-size: 22px;
+  width: 34px;
+  height: 34px;
+}
+
+.emoji-grid button:hover,
+.emoji-grid button:focus-visible,
+.emoji-tones button:hover,
+.emoji-tabs button:hover {
+  background: var(--colorSubtleBackgroundHover);
+  opacity: 1;
+}
+
+.emoji-empty {
+  grid-column: 1 / -1;
+  padding: var(--lx-space-m);
+  color: var(--colorNeutralForeground3);
+  font-size: var(--lx-text-caption);
+}
+
+.emoji-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--lx-space-s);
+  min-height: 28px;
+}
+
+.emoji-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--lx-text-caption);
+  color: var(--colorNeutralForeground2);
+}
+
+.emoji-tones {
+  display: flex;
+  flex-shrink: 0;
+}
+
+.emoji-tones button {
+  font-size: 16px;
+  padding: 2px;
+}
+
+.emoji-tones button.on {
+  outline: 2px solid var(--colorBrandStroke1);
+}
+
 .fmt-palette {
   display: grid;
   grid-template-columns: repeat(5, 26px);
@@ -2525,6 +2766,14 @@ body.resizing .splitter::after {
 
 .search-header .search-close:hover {
   background: var(--colorSubtleBackgroundHover);
+}
+
+/* Messages sans leur contenu sur cet ordinateur (lot VT3). */
+.search-note {
+  padding: var(--lx-space-s) var(--lx-space-l);
+  border-bottom: 1px solid var(--colorNeutralStroke2);
+  font-size: var(--lx-text-caption);
+  color: var(--colorNeutralForeground3);
 }
 
 .msg-folder {
@@ -4243,10 +4492,6 @@ div.invitation-warning {
 }
 
 /* Lignes hors écran : ni mise en page ni dessin tant qu'on n'y fait pas défiler. */
-.list-scroll .msg {
-  content-visibility: auto;
-  contain-intrinsic-size: auto 78px;
-}
 
 /* Contacts : bandeau des comptes en haut de la fiche. */
 .contact-detail {
@@ -4511,13 +4756,26 @@ body.resizing-rows {
   }
 }
 
-/* Fenêtre « Nouvelle version disponible » (lot T) : boutons sur une ligne. */
+/* Fenêtre « Nouvelle version disponible » (lot T) : boutons sur une ligne.
+   Lot RC3 (constat de Fabrice sur le Flatpak, 13 décembre 2026) : avec la
+   police du système, plus large que celle des tests, « Ignorer cette
+   version » ne tenait plus dans les 460 px de la fenêtre et passait sous
+   « Plus tard ». La fenêtre s'élargit maintenant à ses boutons, qui ne se
+   compriment jamais. */
+.small-dialog.update-dialog {
+  width: fit-content !important;
+  min-width: min(460px, 92vw);
+  max-width: 92vw;
+}
+
 .update-dialog .fui-DialogActions {
   flex-wrap: nowrap;
 }
 
 .update-dialog .fui-Button {
   white-space: nowrap;
+  flex-shrink: 0;
+  max-width: none;
 }
 
 .settings-hint {
@@ -5225,6 +5483,20 @@ body.resizing-rows {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* Nouvel essai après un échec passager (lot BE2) : la raison, en couleur d'avertissement. */
+.scheduled-retry {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--lx-space-xs);
+  color: var(--colorStatusWarningForeground1);
+  overflow-wrap: anywhere;
+}
+
+.scheduled-retry svg {
+  flex-shrink: 0;
+  margin-top: 1px;
 }
 
 .scheduled-actions {
@@ -6425,4 +6697,19 @@ body.resizing-rows {
   margin: 0;
   padding: 0;
   gap: 0;
+}
+
+/* Paramètres › Courrier › Courrier indésirable (lots SP2, SP3). */
+.junk-accounts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--lx-space-xs) var(--lx-space-m);
+}
+
+.junk-forget {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--lx-space-s);
+  margin-top: var(--lx-space-s);
 }

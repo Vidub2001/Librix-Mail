@@ -41,7 +41,15 @@ pub(crate) struct Snapshot {
     /// Réglages de l'interface (stockage local de la fenêtre) : clé → valeur.
     pub settings: Vec<(String, String)>,
     pub local: Vec<LocalItem>,
+    /// Apprentissage du filtre des indésirables (lot SP2) ; `None` : sauvegarde
+    /// d'une version précédente, l'apprentissage actuel est gardé.
+    pub junk: Option<Vec<crate::cache::SpamTrained>>,
 }
+
+/// Signalements gardés au plus dans une sauvegarde importée, et longueur
+/// d'un jeton : une sauvegarde modifiée ne gonfle pas le cache.
+const JUNK_MAX_ROWS: usize = 100_000;
+const JUNK_MAX_TOKEN: usize = 100;
 
 // ================================================================ format
 
@@ -68,15 +76,31 @@ pub(crate) fn to_payload(s: &Snapshot) -> Result<String, String> {
             ])
         })
         .collect();
-    Ok(Json::obj([
+    let junk: Vec<Json> = s
+        .junk
+        .iter()
+        .flatten()
+        .map(|x| {
+            Json::obj([
+                ("account", x.account.clone().into()),
+                ("key", x.key.clone().into()),
+                ("spam", x.spam.into()),
+                ("tokens", x.tokens.iter().map(|t| Json::from(t.clone())).collect::<Vec<Json>>().into()),
+            ])
+        })
+        .collect();
+    let mut fields: Vec<(&str, Json)> = vec![
         ("app", APP.into()),
         ("created", s.created.into()),
         ("accounts", accounts),
         ("secrets", secrets.into()),
         ("settings", settings),
         ("local", local.into()),
-    ])
-    .to_text())
+    ];
+    if s.junk.is_some() {
+        fields.push(("junk", junk.into()));
+    }
+    Ok(Json::Obj(fields.into_iter().map(|(k, v)| (k.to_string(), v)).collect()).to_text())
 }
 
 /// Application inscrite dans les sauvegardes.
@@ -125,8 +149,32 @@ pub(crate) fn from_payload(text: &str) -> Result<Snapshot, String> {
             },
         })
         .collect();
+    // Apprentissage du filtre (lot SP2) : absent des sauvegardes d'avant.
+    let junk = match v.get("junk") {
+        Json::Arr(items) => Some(
+            items
+                .iter()
+                .take(JUNK_MAX_ROWS)
+                .filter(|x| !x.get("account").text().is_empty() && !x.get("key").text().is_empty())
+                .map(|x| crate::cache::SpamTrained {
+                    account: x.get("account").text().to_string(),
+                    key: x.get("key").text().to_string(),
+                    spam: x.get("spam").as_bool(),
+                    tokens: x
+                        .get("tokens")
+                        .items()
+                        .iter()
+                        .map(|t| t.text().to_string())
+                        .filter(|t| !t.is_empty() && t.len() <= JUNK_MAX_TOKEN && !t.contains('\n'))
+                        .take(crate::spam::MAX_TOKENS_PER_MESSAGE)
+                        .collect(),
+                })
+                .collect(),
+        ),
+        _ => None,
+    };
     let created = v.get("created").as_i64().unwrap_or(0);
-    Ok(Snapshot { created, accounts_json: accounts.to_text(), secrets, settings, local })
+    Ok(Snapshot { created, accounts_json: accounts.to_text(), secrets, settings, local, junk })
 }
 
 /// Réglages envoyés par l'interface : objet JSON `{ "clé": "valeur" }`.
@@ -215,8 +263,9 @@ pub(crate) fn collect(configs: &[AccountConfig], cache: &Arc<Mutex<Cache>>, sett
         .into_iter()
         .map(|(kind, collection, item)| LocalItem { kind, collection, item })
         .collect();
+    let junk = Some(lock_cache(cache).spam_trained()?);
     let accounts_json = serde_json::to_string(configs).map_err(|e| e.to_string())?;
-    Ok(Snapshot { created: now(), accounts_json, secrets, settings, local })
+    Ok(Snapshot { created: now(), accounts_json, secrets, settings, local, junk })
 }
 
 fn now() -> i64 {
@@ -369,6 +418,11 @@ pub(crate) fn apply(preview: &Preview, current: &[AccountConfig], config_file: &
     let local: Vec<(String, String, PimItem)> =
         preview.snapshot.local.iter().map(|x| (x.kind.clone(), x.collection.clone(), x.item.clone())).collect();
     lock_cache(cache).pim_replace_account(crate::pim::LOCAL, &local)?;
+    // Apprentissage du filtre des indésirables (lot SP2), remplacé d'un bloc ;
+    // gardé tel quel pour une sauvegarde d'avant.
+    if let Some(junk) = &preview.snapshot.junk {
+        lock_cache(cache).spam_replace(junk)?;
+    }
     // 3. Fichier des comptes : la nouvelle configuration est complète.
     config::save(config_file, &preview.accounts)?;
     // 4. Comptes actuels absents de la sauvegarde : secrets et cache retirés.
@@ -432,6 +486,12 @@ mod tests {
                     data: r#"{"name":"Zoé"}"#.into(),
                 },
             }],
+            junk: Some(vec![crate::cache::SpamTrained {
+                account: "imap1".into(),
+                key: "abc@x".into(),
+                spam: true,
+                tokens: vec!["gagnez".into(), "domain:x.fr".into()],
+            }]),
         }
     }
 
@@ -444,6 +504,13 @@ mod tests {
         assert_eq!(back.secrets, s.secrets);
         assert_eq!(back.settings, s.settings);
         assert_eq!(back.local, s.local);
+        assert_eq!(back.junk, s.junk);
+        // Sauvegarde d'avant le lot SP2 : pas d'apprentissage, celui en place est gardé.
+        let older = from_payload(&to_payload(&Snapshot { junk: None, ..sample() }).unwrap()).unwrap();
+        assert_eq!(older.junk, None);
+        // Jetons démesurés ou découpant la liste : écartés.
+        let odd = text.replace(r#""gagnez""#, &format!(r#""{}","a\nb""#, "x".repeat(200)));
+        assert_eq!(from_payload(&odd).unwrap().junk.unwrap()[0].tokens, ["domain:x.fr"]);
         assert_eq!(json::parse(&back.accounts_json).unwrap(), json::parse(&s.accounts_json).unwrap());
         assert!(from_payload(r#"{"app":"Autre"}"#).is_err());
     }

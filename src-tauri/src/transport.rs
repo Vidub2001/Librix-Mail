@@ -30,10 +30,17 @@ const IMAP_TICK: Duration = Duration::from_secs(5);
 /// Connexion TCP à `host`, chaque adresse essayée à son tour, avec un délai
 /// de connexion et de lecture (IMAP, SMTP, serveur de jetons).
 pub(crate) fn tcp(host: &str, port: u16) -> Result<TcpStream, String> {
+    tcp_within(host, port, CONNECT_TIMEOUT)
+}
+
+/// Comme [`tcp`], avec un délai de connexion `connect` par adresse : plus
+/// court pour un service facultatif (lot RC3 : le service d'absence, port
+/// 4190, qu'un serveur peut ignorer sans répondre).
+pub(crate) fn tcp_within(host: &str, port: u16, connect: Duration) -> Result<TcpStream, String> {
     let addrs = (host, port).to_socket_addrs().map_err(|e| tr!("serveur « {host} » introuvable : {e}", host = host, e = e))?;
     let mut last_error = None;
     for addr in addrs {
-        match TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT) {
+        match TcpStream::connect_timeout(&addr, connect) {
             Ok(stream) => {
                 stream.set_read_timeout(Some(IO_TIMEOUT)).ok();
                 stream.set_write_timeout(Some(IO_TIMEOUT)).ok();
@@ -345,6 +352,107 @@ pub(crate) fn open_imap(cfg: &ServerConfig) -> Result<(Session, Security), Strin
 
 // ---------------------------------------------------------------- SMTP
 
+/// Échec d'un échange SMTP : le texte affiché, et ce qui l'a causé (lot BE2).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SmtpError {
+    cause: SmtpCause,
+    message: String,
+}
+
+/// Cause d'un [`SmtpError`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SmtpCause {
+    /// Réseau, chiffrement, réponse illisible : rien ne dit que ça durera.
+    Io,
+    /// Le serveur a répondu par ce code.
+    Reply(u16),
+    /// Le serveur ne propose pas ce qu'il faut (STARTTLS, méthode
+    /// d'authentification, SMTPUTF8) : un nouvel essai échouerait de même.
+    Unsupported,
+}
+
+impl SmtpError {
+    fn reply(code: u16, message: String) -> Self {
+        Self { cause: SmtpCause::Reply(code), message }
+    }
+
+    fn unsupported(message: String) -> Self {
+        Self { cause: SmtpCause::Unsupported, message }
+    }
+
+    /// Même cause, autre texte (contexte ajouté).
+    fn context(self, message: String) -> Self {
+        Self { cause: self.cause, message }
+    }
+
+    /// Ce qu'un échec survenu avant l'envoi du contenu dit du message : rien
+    /// n'est parti, et seul un refus temporaire (4xx) ou une panne vaut un
+    /// nouvel essai.
+    fn before_data(self) -> SmtpFailure {
+        let fate = match self.cause {
+            SmtpCause::Io | SmtpCause::Reply(400..=499) => SendFate::Retry,
+            SmtpCause::Reply(_) | SmtpCause::Unsupported => SendFate::Refused,
+        };
+        SmtpFailure { fate, message: self.message }
+    }
+}
+
+impl std::fmt::Display for SmtpError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for SmtpError {}
+
+impl From<String> for SmtpError {
+    fn from(message: String) -> Self {
+        Self { cause: SmtpCause::Io, message }
+    }
+}
+
+impl From<SmtpError> for String {
+    fn from(e: SmtpError) -> Self {
+        e.message
+    }
+}
+
+/// Ce qu'un échec d'envoi dit du message (lot BE2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SendFate {
+    /// Rien n'est parti, et un nouvel essai peut réussir (réseau coupé,
+    /// serveur indisponible, refus temporaire 4xx).
+    Retry,
+    /// Rien n'est parti, et un nouvel essai échouerait de même (refus 5xx,
+    /// authentification refusée, serveur qui ne propose pas ce qu'il faut).
+    Refused,
+    /// Le contenu est parti sans que le serveur confirme l'avoir reçu : le
+    /// message est peut-être en route.
+    Uncertain,
+}
+
+/// Échec d'un envoi SMTP, avec ce qu'il dit du message (lot BE2).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SmtpFailure {
+    pub(crate) fate: SendFate,
+    message: String,
+}
+
+impl SmtpFailure {
+    /// Texte de l'échec, tel qu'affiché.
+    pub(crate) fn message(&self) -> &str {
+        &self.message
+    }
+}
+
+impl std::fmt::Display for SmtpFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+impl std::error::Error for SmtpFailure {}
+
 /// Plafonds d'une réponse SMTP : une ligne fait au plus 512 octets selon la
 /// RFC 5321 (marge large ici), et `EHLO` en annonce une vingtaine.
 const SMTP_MAX_LINE: usize = 4096;
@@ -382,11 +490,11 @@ pub(crate) fn smtp_reply(s: &mut dyn Stream) -> Result<(u16, Vec<String>), Strin
     }
 }
 
-fn smtp_cmd(s: &mut dyn Stream, cmd: &str, expect: u16) -> Result<Vec<String>, String> {
+fn smtp_cmd(s: &mut dyn Stream, cmd: &str, expect: u16) -> Result<Vec<String>, SmtpError> {
     smtp_cmd_codes(s, cmd, &[expect])
 }
 
-fn smtp_cmd_codes(s: &mut dyn Stream, cmd: &str, accepted: &[u16]) -> Result<Vec<String>, String> {
+fn smtp_cmd_codes(s: &mut dyn Stream, cmd: &str, accepted: &[u16]) -> Result<Vec<String>, SmtpError> {
     let expect = accepted[0];
     s.write_all(format!("{cmd}\r\n").as_bytes()).map_err(|e| tr!("SMTP : {e}", e = e))?;
     s.flush().map_err(|e| tr!("SMTP : {e}", e = e))?;
@@ -394,24 +502,27 @@ fn smtp_cmd_codes(s: &mut dyn Stream, cmd: &str, accepted: &[u16]) -> Result<Vec
     if !accepted.contains(&code) {
         // Ne jamais afficher les identifiants envoyés.
         let reply = lines.join(" ");
-        return Err(if cmd.starts_with("AUTH") || expect == 334 || expect == 235 {
-            tr!("SMTP authentification : {code} {reply}", code = code, reply = reply)
-        } else {
-            tr!("SMTP {cmd} : {code} {reply}", cmd = cmd, code = code, reply = reply)
-        });
+        return Err(SmtpError::reply(
+            code,
+            if cmd.starts_with("AUTH") || expect == 334 || expect == 235 {
+                tr!("SMTP authentification : {code} {reply}", code = code, reply = reply)
+            } else {
+                tr!("SMTP {cmd} : {code} {reply}", cmd = cmd, code = code, reply = reply)
+            },
+        ));
     }
     Ok(lines)
 }
 
-fn smtp_expect_greeting(s: &mut dyn Stream) -> Result<(), String> {
+fn smtp_expect_greeting(s: &mut dyn Stream) -> Result<(), SmtpError> {
     let (code, lines) = smtp_reply(s)?;
     if code != 220 {
-        return Err(tr!("SMTP : accueil inattendu {code} {reply}", code = code, reply = lines.join(" ")));
+        return Err(SmtpError::reply(code, tr!("SMTP : accueil inattendu {code} {reply}", code = code, reply = lines.join(" "))));
     }
     Ok(())
 }
 
-fn smtp_auth(s: &mut dyn Stream, ehlo: &[String], user: &str, password: &str, method: AuthMethod) -> Result<(), String> {
+fn smtp_auth(s: &mut dyn Stream, ehlo: &[String], user: &str, password: &str, method: AuthMethod) -> Result<(), SmtpError> {
     if method == AuthMethod::OAuth2 {
         let token = imap_lite::base64_encode(format!("user={user}\x01auth=Bearer {password}\x01\x01").as_bytes());
         s.write_all(format!("AUTH XOAUTH2 {token}\r\n").as_bytes()).map_err(|e| tr!("SMTP : {e}", e = e))?;
@@ -423,9 +534,9 @@ fn smtp_auth(s: &mut dyn Stream, ehlo: &[String], user: &str, password: &str, me
             334 => {
                 s.write_all(b"\r\n").map_err(|e| tr!("SMTP : {e}", e = e))?;
                 let (code, lines) = smtp_reply(s)?;
-                Err(tr!("SMTP : connexion OAuth2 refusée ({code} {reply})", code = code, reply = lines.join(" ")))
+                Err(SmtpError::reply(code, tr!("SMTP : connexion OAuth2 refusée ({code} {reply})", code = code, reply = lines.join(" "))))
             }
-            _ => Err(tr!("SMTP : connexion OAuth2 refusée ({code} {reply})", code = code, reply = lines.join(" "))),
+            _ => Err(SmtpError::reply(code, tr!("SMTP : connexion OAuth2 refusée ({code} {reply})", code = code, reply = lines.join(" ")))),
         };
     }
     let auth_line = ehlo.iter().find(|l| l.to_ascii_uppercase().starts_with("AUTH")).map_or_default(|l| l.to_ascii_uppercase());
@@ -437,14 +548,14 @@ fn smtp_auth(s: &mut dyn Stream, ehlo: &[String], user: &str, password: &str, me
         smtp_cmd(s, &imap_lite::base64_encode(user.as_bytes()), 334)?;
         smtp_cmd(s, &imap_lite::base64_encode(password.as_bytes()), 235)?;
     } else {
-        return Err(tr!("Le serveur SMTP ne propose ni AUTH PLAIN ni AUTH LOGIN").into());
+        return Err(SmtpError::unsupported(tr!("Le serveur SMTP ne propose ni AUTH PLAIN ni AUTH LOGIN").into()));
     }
     Ok(())
 }
 
 /// Vérifie le serveur sortant : connexion, chiffrement et authentification.
 pub(crate) fn check_smtp(cfg: &ServerConfig) -> Result<Security, String> {
-    let mut c = smtp_open(cfg)?;
+    let mut c = smtp_open(cfg).map_err(String::from)?;
     let _ = smtp_cmd(c.stream.as_mut(), "QUIT", 221);
     Ok(c.security)
 }
@@ -518,7 +629,7 @@ fn hello_literal(ip: std::net::IpAddr) -> String {
 
 /// `EHLO`, puis `HELO` si le serveur ne connaît pas `EHLO` (RFC 5321 §3.2) ;
 /// renvoie les extensions annoncées (aucune après `HELO`).
-fn smtp_hello(s: &mut dyn Stream, name: &str) -> Result<Vec<String>, String> {
+fn smtp_hello(s: &mut dyn Stream, name: &str) -> Result<Vec<String>, SmtpError> {
     s.write_all(format!("EHLO {name}\r\n").as_bytes()).map_err(|e| tr!("SMTP : {e}", e = e))?;
     s.flush().map_err(|e| tr!("SMTP : {e}", e = e))?;
     let (code, lines) = smtp_reply(s)?;
@@ -528,7 +639,7 @@ fn smtp_hello(s: &mut dyn Stream, name: &str) -> Result<Vec<String>, String> {
             smtp_cmd(s, &format!("HELO {name}"), 250)?;
             Ok(Vec::new())
         }
-        _ => Err(tr!("SMTP EHLO : {code} {reply}", code = code, reply = lines.join(" "))),
+        _ => Err(SmtpError::reply(code, tr!("SMTP EHLO : {code} {reply}", code = code, reply = lines.join(" ")))),
     }
 }
 
@@ -582,8 +693,13 @@ pub(crate) fn probe_smtp(host: &str, port: u16, security: Security) -> bool {
 }
 
 /// Envoie un message déjà préparé par `mail_core::compose::smtp_data`.
-pub(crate) fn send_smtp(cfg: &ServerConfig, from: &str, recipients: &[String], data: &[u8]) -> Result<Security, String> {
-    let mut c = smtp_open(cfg)?;
+///
+/// # Errors
+///
+/// L'échec, avec ce qu'il dit du message ([`SendFate`]) : rien n'est parti
+/// tant que le contenu n'a pas été transmis en entier.
+pub(crate) fn send_smtp(cfg: &ServerConfig, from: &str, recipients: &[String], data: &[u8]) -> Result<Security, SmtpFailure> {
+    let mut c = smtp_open(cfg).map_err(SmtpError::before_data)?;
     smtp_transaction(c.stream.as_mut(), &c.extensions, from, recipients, data)?;
     Ok(c.security)
 }
@@ -596,23 +712,41 @@ fn has_extension(ehlo: &[String], name: &str) -> bool {
 /// `MAIL FROM`, `RCPT TO`, `DATA` et `QUIT` sur une connexion authentifiée.
 /// Une adresse accentuée avant le @ demande SMTPUTF8 (RFC 6531, lot H2) : sans
 /// cette extension, l'envoi est refusé avant `MAIL FROM`, rien n'est envoyé.
-fn smtp_transaction(s: &mut dyn Stream, ehlo: &[String], from: &str, recipients: &[String], data: &[u8]) -> Result<(), String> {
+///
+/// Ce que l'échec dit du message (lot BE2) : tant que le contenu n'est pas
+/// transmis en entier, rien n'est parti ; ensuite, sans réponse du serveur,
+/// le message est peut-être en route ([`SendFate::Uncertain`]).
+fn smtp_transaction(s: &mut dyn Stream, ehlo: &[String], from: &str, recipients: &[String], data: &[u8]) -> Result<(), SmtpFailure> {
     let utf8 = !from.is_ascii() || recipients.iter().any(|r| !r.is_ascii());
     if utf8 && !has_extension(ehlo, "SMTPUTF8") {
         let _ = smtp_cmd(s, "QUIT", 221);
-        return Err(tr!("Le serveur d'envoi n'accepte pas les adresses accentuées avant le @ (extension SMTPUTF8 absente).").into());
+        return Err(SmtpError::unsupported(
+            tr!("Le serveur d'envoi n'accepte pas les adresses accentuées avant le @ (extension SMTPUTF8 absente).").into(),
+        )
+        .before_data());
     }
     let mail_from = if utf8 { format!("MAIL FROM:<{from}> SMTPUTF8") } else { format!("MAIL FROM:<{from}>") };
-    smtp_cmd(s, &mail_from, 250).map_err(|e| tr!("Expéditeur refusé par le serveur : {e}", e = e))?;
+    smtp_cmd(s, &mail_from, 250).map_err(|e| {
+        let message = tr!("Expéditeur refusé par le serveur : {e}", e = e);
+        e.context(message).before_data()
+    })?;
     for r in recipients {
-        smtp_cmd_codes(s, &format!("RCPT TO:<{r}>"), &[250, 251]).map_err(|e| tr!("Destinataire refusé ({r}) : {e}", r = r, e = e))?;
+        smtp_cmd_codes(s, &format!("RCPT TO:<{r}>"), &[250, 251]).map_err(|e| {
+            let message = tr!("Destinataire refusé ({r}) : {e}", r = r, e = e);
+            e.context(message).before_data()
+        })?;
     }
-    smtp_cmd(s, "DATA", 354)?;
-    s.write_all(data).map_err(|e| tr!("SMTP : {e}", e = e))?;
-    s.flush().map_err(|e| tr!("SMTP : {e}", e = e))?;
-    let (code, lines) = smtp_reply(s)?;
+    smtp_cmd(s, "DATA", 354).map_err(SmtpError::before_data)?;
+    // Contenu transmis en partie seulement : sans la ligne finale « . », le
+    // serveur l'abandonne ; rien n'est parti.
+    s.write_all(data).map_err(|e| SmtpError::from(tr!("SMTP : {e}", e = e)).before_data())?;
+    // Au-delà, le contenu a pu arriver en entier : sans réponse, l'issue est inconnue.
+    let uncertain = |e: String| SmtpFailure { fate: SendFate::Uncertain, message: e };
+    s.flush().map_err(|e| uncertain(tr!("SMTP : {e}", e = e)))?;
+    let (code, lines) = smtp_reply(s).map_err(uncertain)?;
     if code != 250 {
-        return Err(tr!("Message refusé par le serveur : {code} {reply}", code = code, reply = lines.join(" ")));
+        return Err(SmtpError::reply(code, tr!("Message refusé par le serveur : {code} {reply}", code = code, reply = lines.join(" ")))
+            .before_data());
     }
     let _ = smtp_cmd(s, "QUIT", 221);
     Ok(())
@@ -627,7 +761,7 @@ struct SmtpConnection {
 }
 
 /// Ouvre une [`SmtpConnection`] : connexion, chiffrement, `EHLO` et authentification.
-fn smtp_open(cfg: &ServerConfig) -> Result<SmtpConnection, String> {
+fn smtp_open(cfg: &ServerConfig) -> Result<SmtpConnection, SmtpError> {
     let secret = secret(cfg)?;
     let host = cfg.host.trim();
     let security = resolve(cfg.security, cfg.port, 465);
@@ -640,7 +774,11 @@ fn smtp_open(cfg: &ServerConfig) -> Result<SmtpConnection, String> {
             smtp_expect_greeting(&mut plain)?;
             let ehlo = smtp_hello(&mut plain, &name)?;
             if !ehlo.iter().any(|l| l.eq_ignore_ascii_case("STARTTLS")) {
-                return Err(tr!("{host}:{port} ne propose pas STARTTLS. Essayez SSL/TLS (port 465).", host = host, port = cfg.port));
+                return Err(SmtpError::unsupported(tr!(
+                    "{host}:{port} ne propose pas STARTTLS. Essayez SSL/TLS (port 465).",
+                    host = host,
+                    port = cfg.port
+                )));
             }
             smtp_cmd(&mut plain, "STARTTLS", 220)?;
             Box::new(tls(host, &cfg.pinned_cert, plain)?)
@@ -859,9 +997,34 @@ mod tests {
         // Serveur sans SMTPUTF8 : refus clair, aucune adresse envoyée.
         let mut s = Scripted::new("221 bye\r\n");
         let err = smtp_transaction(&mut s, &ehlo[..2], "moi@x.fr", &["rené@x.fr".into()], data).unwrap_err();
-        assert!(err.contains("SMTPUTF8"), "{err}");
+        assert!(err.message().contains("SMTPUTF8"), "{err}");
+        assert_eq!(err.fate, SendFate::Refused, "un nouvel essai échouerait de même");
         assert_eq!(s.sent(), "QUIT\r\n", "ni MAIL FROM ni RCPT TO");
         assert!(!has_extension(&["SMTPUTF8X".into()], "SMTPUTF8"), "nom exact");
+    }
+
+    #[test]
+    fn be2_ce_que_l_echec_dit_du_message() {
+        let data = b"To: a@x.fr\r\n\r\nBonjour\r\n.\r\n";
+        let ehlo = vec!["mail.example".to_string()];
+        let fate = |replies: &str| {
+            let mut s = Scripted::new(replies);
+            smtp_transaction(&mut s, &ehlo, "moi@x.fr", &["a@x.fr".into()], data).unwrap_err().fate
+        };
+        // Avant le contenu : rien n'est parti ; seul un refus temporaire ou une panne se retente.
+        assert_eq!(fate("451 occupé\r\n"), SendFate::Retry, "expéditeur refusé pour l'instant");
+        assert_eq!(fate("250 ok\r\n550 inconnu\r\n"), SendFate::Refused, "destinataire refusé");
+        assert_eq!(fate("250 ok\r\n450 boîte occupée\r\n"), SendFate::Retry);
+        assert_eq!(fate("250 ok\r\n250 ok\r\n"), SendFate::Retry, "connexion fermée avant DATA");
+        // Contenu transmis : la réponse finale décide ; sans elle, on ne sait pas.
+        assert_eq!(fate("250 ok\r\n250 ok\r\n354 go\r\n452 plus de place\r\n"), SendFate::Retry);
+        assert_eq!(fate("250 ok\r\n250 ok\r\n354 go\r\n554 refusé\r\n"), SendFate::Refused);
+        assert_eq!(fate("250 ok\r\n250 ok\r\n354 go\r\n"), SendFate::Uncertain, "coupé avant la réponse finale");
+        // Erreur d'authentification ou serveur qui ne propose pas ce qu'il faut : définitif.
+        assert_eq!(SmtpError::reply(535, "refusé".into()).before_data().fate, SendFate::Refused);
+        assert_eq!(SmtpError::reply(454, "réessayez".into()).before_data().fate, SendFate::Retry);
+        assert_eq!(SmtpError::unsupported("pas de STARTTLS".into()).before_data().fate, SendFate::Refused);
+        assert_eq!(SmtpError::from("délai dépassé".to_string()).before_data().fate, SendFate::Retry);
     }
 
     #[test]

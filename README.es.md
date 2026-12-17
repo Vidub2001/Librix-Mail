@@ -56,13 +56,12 @@ Las versiones se compilan a partir de este repositorio con GitHub Actions. Cada 
 
 Los archivos de Windows aún no están firmados: Windows puede mostrar un aviso en la primera instalación.
 
-Flatpak: `flatpak install --user ./Librix.Mail_x86_64.flatpak`. Snap: después conecta el llavero y la instancia única,
-`sudo snap connect librixmail:password-manager-service` y
-`sudo snap connect librixmail:single-instance-plug librixmail:single-instance`.
+Flatpak: `flatpak install --user ./Librix.Mail_x86_64.flatpak`. Snap: después conecta el llavero,
+`sudo snap connect librixmail:password-manager-service`.
 Los datos del Flatpak y del Snap están separados de los del `.deb`: para cambiar, exporta una copia de seguridad
 (Ajustes › Copia de seguridad) e impórtala en la nueva instalación.
 
-> **Estado:** versión 0.7.2, usada a diario por su autor. Se agradecen los comentarios y los avisos de errores.
+> **Estado:** versión 0.8.0, usada a diario por su autor. Se agradecen los comentarios y los avisos de errores.
 
 ## Funciones
 
@@ -131,7 +130,17 @@ Los datos del Flatpak y del Snap están separados de los del `.deb`: para cambia
   cuenta elegida.
 - Importación y exportación de mensajes: un mensaje en `.eml`, una carpeta en `.mbox` (Descargas); importación de `.eml` y `.mbox` (incluidos los exportados por otros programas de correo) en la carpeta elegida.
 - Importación y exportación de calendarios (`.ics`) y libretas de direcciones (`.vcf`), sin duplicados al importar dos veces.
-- Búsqueda en todas las carpetas de todas las cuentas, incluido el contenido de los mensajes, con criterios: `from:`, `to:`, `subject:`, `before:2026-11-16`, `after:`, `is:unread`, `is:flagged`, `has:attachment`, `"frase exacta"`, `-palabra` para excluir.
+- Búsqueda en todas las carpetas de todas las cuentas, incluido el contenido de los mensajes, con criterios: `from:`, `to:`, `subject:`, `before:2026-11-16`, `after:`, `is:unread`, `is:flagged`, `has:attachment`, `"frase exacta"`, `-palabra` para excluir. El contenido de los mensajes guardados en el ordenador se indexa en la caché cifrada; los resultados llegan por páginas, sin límite.
+- **Carpetas grandes**: la lista solo dibuja lo que se ve; una carpeta de decenas de miles de
+  mensajes se abre y se desplaza al instante, con una regla de años para ir a un año. La
+  selección, Ctrl+A y el movimiento de muchos mensajes funcionan en toda la carpeta.
+- **Correo no deseado**: «Marcar como correo no deseado» y «No es correo no deseado» (Mayús+J),
+  con «Deshacer». Un filtro local aprende de sus avisos (o de sus carpetas, si lo pide), sin IA
+  ni petición a terceros, y clasifica el correo no deseado nuevo después de 20 avisos en cada
+  sentido; nunca un contacto, una dirección a la que ha escrito ni un mensaje con firma
+  verificada. Sus reglas se aplican antes.
+- **Emojis** en la redacción: selector (Ctrl+Mayús+E) con búsqueda, recientes y tono de piel;
+  `:)`, `<3` o `lol` escritos en el cuerpo se convierten en emojis.
 - Correo nuevo en tiempo real (IMAP IDLE) y notificaciones de escritorio; sincronización automática
   configurable, incremental en servidores CONDSTORE / QRESYNC (rápida en carpetas grandes).
 - **Reglas**: condiciones (remitente, destinatarios, asunto, inicio del mensaje, tiene adjunto) y

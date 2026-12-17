@@ -24,6 +24,29 @@ use crate::transport::{self, Stream};
 pub(crate) const SCRIPT_NAME: &str = "librixmail";
 /// Port `ManageSieve` (RFC 5804, § 1.8).
 const PORT: u16 = 4190;
+/// Délai de connexion au service d'absence (lot RC3, mesure du 14 décembre
+/// 2026 : un serveur qui l'ignore sans répondre, comme mail.mailo.com, faisait
+/// attendre les 15 s de toute connexion avant de passer à la réponse par
+/// Librix Mail ; un serveur qui l'offre répond en quelques centaines de ms).
+const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Serveurs dont le service d'absence n'a pas répondu depuis le lancement
+/// (lot RC3) : pas de nouvel essai avant le prochain lancement, Librix Mail
+/// répond lui-même tout de suite.
+static WITHOUT_SIEVE: std::sync::Mutex<std::collections::BTreeSet<String>> = std::sync::Mutex::new(std::collections::BTreeSet::new());
+
+/// Vrai si le service d'absence de `host` n'a pas répondu depuis le lancement.
+fn known_without_sieve(host: &str) -> bool {
+    // Verrou empoisonné : on réessaie le serveur, rien de plus.
+    WITHOUT_SIEVE.lock().is_ok_and(|hosts| hosts.contains(&host.to_ascii_lowercase()))
+}
+
+/// Retient que le service d'absence de `host` n'a pas répondu.
+fn note_without_sieve(host: &str) {
+    if let Ok(mut hosts) = WITHOUT_SIEVE.lock() {
+        hosts.insert(host.to_ascii_lowercase());
+    }
+}
 /// Repère de la ligne de réglages, en tête du script.
 const SETTINGS_MARK: &str = "# librixmail-settings: ";
 /// Plafonds d'une réponse du serveur : ligne, et script relu.
@@ -494,14 +517,32 @@ pub(crate) enum Problem {
 /// [`Problem::Unavailable`] : compte `OAuth2`, Proton Mail Bridge, service
 /// injoignable, sans `STARTTLS`, sans `vacation` ou sans `PLAIN` ;
 /// [`Problem::Failed`] : refus du mot de passe, connexion coupée.
-pub(crate) fn connect(cfg: &AccountConfig) -> Result<Session<Box<dyn Stream>>, Problem> {
+pub(crate) fn connect(cfg: &AccountConfig, steps: &mut Steps) -> Result<Session<Box<dyn Stream>>, Problem> {
     let host = cfg.imap.host.trim();
     if cfg.imap.auth == AuthMethod::OAuth2 || transport::is_loopback(host) || host.is_empty() {
         return Err(Problem::Unavailable(tr!("Ce compte ne propose pas de réponse d'absence par Sieve.").into()));
     }
-    let unavailable = |_| Problem::Unavailable(tr!("Le serveur {host} ne propose pas de réponse d'absence (ManageSieve).", host = host));
-    let raw = transport::tcp(host, PORT).map_err(unavailable)?;
-    let (mut plain, caps) = Session::open(raw).map_err(unavailable)?;
+    let unavailable = || Problem::Unavailable(tr!("Le serveur {host} ne propose pas de réponse d'absence (ManageSieve).", host = host));
+    if known_without_sieve(host) {
+        steps.mark("déjà constaté depuis le lancement");
+        return Err(unavailable());
+    }
+    let raw = transport::tcp_within(host, PORT, CONNECT_TIMEOUT);
+    steps.mark(match raw.as_ref().ok().and_then(|r| r.peer_addr().ok()) {
+        Some(addr) if addr.is_ipv6() => "connexion (IPv6)",
+        Some(_) => "connexion (IPv4)",
+        None => "connexion (échouée)",
+    });
+    let raw = raw.map_err(|_| {
+        note_without_sieve(host);
+        unavailable()
+    })?;
+    let opened = Session::open(raw);
+    steps.mark("accueil");
+    let (mut plain, caps) = opened.map_err(|_| {
+        note_without_sieve(host);
+        unavailable()
+    })?;
     if !caps.starttls {
         return Err(Problem::Unavailable(tr!(
             "Le service d'absence de {host} ne propose pas de connexion chiffrée (STARTTLS) : le mot de passe n'y est pas envoyé.",
@@ -512,6 +553,7 @@ pub(crate) fn connect(cfg: &AccountConfig) -> Result<Session<Box<dyn Stream>>, P
     let tls = transport::tls_stream(host, plain.into_inner()).map_err(Problem::Failed)?;
     let boxed: Box<dyn Stream> = Box::new(tls);
     let (mut session, caps) = Session::open(boxed).map_err(Problem::Failed)?;
+    steps.mark("STARTTLS et chiffrement");
     if !caps.sieve.iter().any(|e| e == "vacation") {
         return Err(Problem::Unavailable(tr!("Le serveur {host} ne propose pas l'extension « vacation » de Sieve.", host = host)));
     }
@@ -522,8 +564,48 @@ pub(crate) fn connect(cfg: &AccountConfig) -> Result<Session<Box<dyn Stream>>, P
         )));
     }
     let password = transport::password(&cfg.imap).map_err(Problem::Failed)?;
+    steps.mark("mot de passe");
     session.authenticate_plain(cfg.imap.username.trim(), &password).map_err(Problem::Failed)?;
+    steps.mark("identification");
     Ok(session)
+}
+
+/// Durée de chaque étape d'un échange avec le service d'absence (lot AL1,
+/// constat de Fabrice du 13 décembre 2026 : « Lecture sur le serveur… »
+/// long à l'ouverture de Paramètres › Absence). Journal détaillé seulement :
+/// des durées et des noms d'étapes, jamais d'identifiant ni de mot de passe.
+#[derive(Debug)]
+pub(crate) struct Steps {
+    started: std::time::Instant,
+    last: std::time::Instant,
+    parts: Vec<(&'static str, u128)>,
+}
+
+impl Default for Steps {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Steps {
+    pub(crate) fn new() -> Self {
+        let now = std::time::Instant::now();
+        Self { started: now, last: now, parts: Vec::new() }
+    }
+
+    /// Fin de l'étape `name` : sa durée depuis la précédente.
+    fn mark(&mut self, name: &'static str) {
+        let now = std::time::Instant::now();
+        self.parts.push((name, now.duration_since(self.last).as_millis()));
+        self.last = now;
+    }
+
+    /// Ligne du journal détaillé : `what` (« lue », « indisponible »…), durée
+    /// totale et durée de chaque étape franchie.
+    fn report(&self, account: &str, host: &str, what: &str) {
+        let parts = self.parts.iter().map(|(name, ms)| format!("{name} {ms} ms")).collect::<Vec<_>>().join(", ");
+        crate::diag::detail(&format_args!("absence de {account} ({host}) : {what} en {} ms ({parts})", self.started.elapsed().as_millis()));
+    }
 }
 
 // ---------------------------------------------------------------- lecture et écriture
@@ -598,13 +680,23 @@ fn read_state<S: Read + Write>(s: &mut Session<S>) -> Result<AbsenceState, Strin
 ///
 /// Refus du mot de passe, connexion coupée, réponse illisible.
 pub(crate) fn get(cfg: &AccountConfig) -> Result<AbsenceState, String> {
-    let mut s = match connect(cfg) {
+    let mut steps = Steps::new();
+    let host = cfg.imap.host.trim();
+    let mut s = match connect(cfg, &mut steps) {
         Ok(s) => s,
-        Err(Problem::Unavailable(reason)) => return Ok(AbsenceState { reason, ..AbsenceState::default() }),
-        Err(Problem::Failed(e)) => return Err(e),
+        Err(Problem::Unavailable(reason)) => {
+            steps.report(&cfg.id, host, "indisponible");
+            return Ok(AbsenceState { reason, ..AbsenceState::default() });
+        }
+        Err(Problem::Failed(e)) => {
+            steps.report(&cfg.id, host, "échec");
+            return Err(e);
+        }
     };
     let state = read_state(&mut s);
+    steps.mark("lecture des scripts");
     s.logout();
+    steps.report(&cfg.id, host, if state.is_ok() { "lue" } else { "échec de lecture" });
     state
 }
 
@@ -657,10 +749,20 @@ pub(crate) fn apply<S: Read + Write>(
 /// répond alors lui-même, lot AC) ; [`Problem::Failed`] : refus du serveur
 /// (script refusé, mot de passe), réglages invalides.
 pub(crate) fn set(cfg: &AccountConfig, wanted: Absence, mode: Mode, contacts: &[String]) -> Result<AbsenceState, Problem> {
-    let mut s = connect(cfg)?;
+    let mut steps = Steps::new();
+    let host = cfg.imap.host.trim();
+    let mut s = match connect(cfg, &mut steps) {
+        Ok(s) => s,
+        Err(e) => {
+            steps.report(&cfg.id, host, "écriture impossible");
+            return Err(e);
+        }
+    };
     let own = [cfg.email.clone()];
     let state = apply(&mut s, wanted, mode, &own, contacts);
+    steps.mark("écriture du script");
     s.logout();
+    steps.report(&cfg.id, host, if state.is_ok() { "écrite" } else { "échec d'écriture" });
     state.map_err(Problem::Failed)
 }
 
@@ -709,6 +811,14 @@ mod tests {
             days: 7,
             previous: String::new(),
         }
+    }
+
+    #[test]
+    fn rc3_serveur_sans_service_d_absence_retenu() {
+        assert!(!known_without_sieve("rc3-mail.exemple.test"));
+        note_without_sieve("RC3-Mail.Exemple.test");
+        assert!(known_without_sieve("rc3-mail.exemple.test"), "nom de serveur sans casse");
+        assert!(!known_without_sieve("rc3-autre.exemple.test"), "les autres serveurs sont essayés");
     }
 
     #[test]

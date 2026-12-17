@@ -7,6 +7,7 @@ import { RulesSection } from "./RulesSection";
 import { SecuritySection } from "./SecuritySection";
 import { TemplatesSection } from "./TemplatesSection";
 import { LabelsSection } from "./LabelsSection";
+import { JunkSettings } from "./JunkSettings";
 import type { Rule } from "../rules";
 import {
   Button,
@@ -55,7 +56,7 @@ import { cleanSignature } from "../signature-html";
 import { FormatToolbar } from "./FormatToolbar";
 import type { ThemeMode } from "../theme";
 import type { ThemeName } from "../theme-names";
-import type { Account, AccountConfig, AuthMethod, Security, ServerConfig, TestReport } from "../types";
+import type { Account, AccountConfig, AuthMethod, OAuthStatus, Security, ServerConfig, TestReport } from "../types";
 import { requiredFields } from "../required";
 import { useUnsaved, useUnsavedGuard, type UnsavedGuard } from "./UnsavedChanges";
 import { ActionButtons } from "./ActionButtons";
@@ -68,6 +69,11 @@ const COLORS = ["#0f6cbd", "#c4314b", "#107c10", "#8764b8", "#ca5010", "#038387"
 type ProviderNote = { intent: "info" | "warning"; title: string; body: string; link?: [string, string] };
 
 /** Particularités des grands fournisseurs, affichées sous l'adresse. */
+/** ID d'application abrégé pour l'affichage : début et fin (lot MS2). */
+function shortClientId(id: string): string {
+  return id.length > 16 ? `${id.slice(0, 8)}…${id.slice(-4)}` : id;
+}
+
 function providerNote(domain: string): ProviderNote | null {
   if (domain === "gmail.com" || domain === "googlemail.com") {
     return {
@@ -609,6 +615,17 @@ function MailSection({ accounts, guard }: { accounts: Account[]; guard: UnsavedG
             <AttachmentWords value={settings.attachmentWords} onSave={(w) => update({ attachmentWords: w })} />
           )}
         </fieldset>
+        <JunkSettings accounts={accounts} settings={settings} update={update} />
+        <fieldset className="account-fieldset">
+          <legend>{t("Émoticônes")}</legend>
+          {/* Lot EM2 : conversion dans le corps seulement ; liste dans l'aide de la rédaction (F1). */}
+          <Checkbox
+            checked={settings.emojiTyping}
+            onChange={(_, d) => update({ emojiTyping: d.checked === true })}
+            label={t("Convertir les émoticônes tapées en texte, par exemple :) en 🙂")}
+          />
+          <p className="muted settings-hint">{t("Dans le corps du message ; la liste est dans l'aide de la rédaction (F1).")}</p>
+        </fieldset>
         <fieldset className="account-fieldset">
           <legend>{t("Envoi")}</legend>
           {/* Lot W1 : le message attend ce délai avant de partir, annulable depuis l'avis « Envoi dans … ». */}
@@ -894,9 +911,11 @@ function AccountForm({
   const [busy, setBusy] = useState<"test" | "save" | "oauth" | null>(null);
   const [error, setError] = useState<string | null>(null);
   /** Connexion Outlook.com et ID d'application présents dans le trousseau (comptes OAuth2). */
-  const [oauthState, setOauthState] = useState<{ signedIn: boolean; hasClientId: boolean } | null>(null);
+  const [oauthState, setOauthState] = useState<OAuthStatus | null>(null);
   const signedIn = oauthState?.signedIn ?? null;
-  const hasClientId = oauthState?.hasClientId ?? false;
+  /** « Remplacer » : l'ID connu est mis de côté, un autre est saisi (lot MS2). */
+  const [replacingId, setReplacingId] = useState(false);
+  const hasClientId = (oauthState?.hasClientId ?? false) && !replacingId;
   const oauthUser = (form.imap.username || form.email).trim();
   /** Agenda et contacts Gmail : connexion Google (jeton et application dans le trousseau). */
   const gmail = /(^|\.)(gmail|googlemail)\.com$/i.test(form.imap.host.trim());
@@ -978,7 +997,8 @@ function AccountForm({
     setReport(null);
     try {
       const report = await api.oauthSignIn(oauthUser, form.oauthClientId);
-      setOauthState({ signedIn: true, hasClientId: true });
+      setReplacingId(false);
+      setOauthState(await api.oauthStatus(oauthUser).catch(() => ({ signedIn: true, hasClientId: true, clientId: "", clientOrigin: "account" as const })));
       if (report.calendar) window.dispatchEvent(new Event("librix:pim-sync"));
       // L'ID est maintenant dans le trousseau : il ne reste pas affiché.
       update({ oauthClientId: "" });
@@ -992,6 +1012,17 @@ function AccountForm({
       setError(String(e));
     } finally {
       setBusy(null);
+    }
+  };
+
+  /** Oublie l'ID proposé aux nouveaux comptes ; celui d'un compte connecté reste (lot MS2). */
+  const forgetClientId = async () => {
+    setError(null);
+    try {
+      setOauthState(await api.oauthForgetClientId(oauthUser));
+      notify(t("ID d'application oublié"), t("Il ne sera plus proposé aux nouveaux comptes Outlook.com."));
+    } catch (e) {
+      setError(String(e));
     }
   };
 
@@ -1104,6 +1135,36 @@ function AccountForm({
         {signedIn === false && <span className="oauth-status">{t("Non connecté")}</span>}
       </>
     );
+    // ID d'application connu : montré abrégé, à remplacer ou oublier (lot MS2).
+    const knownId = oauthState?.clientId ?? "";
+    const clientInfo = oauthState?.hasClientId && knownId !== "" && (
+      <div className="oauth-client">
+        {replacingId ? (
+          <>
+            <span>{t("Saisissez le nouvel ID d'application, puis reconnectez-vous.")}</span>
+            <Button appearance="subtle" size="small" onClick={() => { setReplacingId(false); update({ oauthClientId: "" }); }}>
+              {t("Annuler")}
+            </Button>
+          </>
+        ) : (
+          <>
+            <span title={knownId}>
+              {oauthState.clientOrigin === "account"
+                ? t("ID d'application de ce compte : {id}", { id: shortClientId(knownId) })
+                : t("ID d'application proposé (le dernier utilisé) : {id}", { id: shortClientId(knownId) })}
+            </span>
+            <Button appearance="subtle" size="small" disabled={busy !== null} onClick={() => setReplacingId(true)}>
+              {t("Remplacer")}
+            </Button>
+            {oauthState.clientOrigin === "lastUsed" && (
+              <Button appearance="subtle" size="small" disabled={busy !== null} onClick={() => void forgetClientId()}>
+                {t("Oublier")}
+              </Button>
+            )}
+          </>
+        )}
+      </div>
+    );
     // Gmail en OAuth2 : même disposition que pour Outlook.com (bouton dans le cadre IMAP).
     const googleControls = (
       <>
@@ -1184,6 +1245,7 @@ function AccountForm({
           </div>
         )}
         {showCredentials && kind === "imap" && oauth && !hasClientId && <div className="oauth-row">{oauthControls}</div>}
+        {showCredentials && kind === "imap" && oauth && clientInfo}
         {showCredentials && kind === "imap" && googleNeedsClient && (
           <>
             <div className="form-row">

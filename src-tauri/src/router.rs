@@ -20,13 +20,43 @@ use crate::cache::{self, BodyExtra, Cache, Header, ImapRef, PendingAction, Pendi
 use crate::config::AccountConfig;
 use crate::mimeparse;
 use crate::smime;
-use crate::transport::{self, Session};
+use crate::transport::{self, SendFate, Session};
 use mail_core::compose::{self, Draft, OutgoingAttachment};
 use mail_core::search::SearchQuery;
 use serde::Deserialize;
 
 /// Messages récents téléchargés à la première synchronisation d'un dossier.
 const LIST_LIMIT: u32 = 200;
+
+/// De quoi annuler un signalement d'indésirable (lot SP1). Le déplacement
+/// change l'identifiant du message : il est retrouvé par son `Message-ID`
+/// dans le dossier où il a été rangé.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct JunkUndo {
+    /// Identifiant du message avant le signalement.
+    pub id: MessageId,
+    pub account: String,
+    /// Clé du message dans le modèle du filtre.
+    pub key: String,
+    pub message_id: Option<String>,
+    /// Dossier d'où il venait.
+    pub from: FolderId,
+    /// Dossier où il a été rangé ; `None` s'il n'a pas bougé.
+    pub to: Option<FolderId>,
+    /// Signalé comme indésirable (sinon comme légitime) : seul le mot-clé
+    /// posé est retiré à l'annulation, en une commande.
+    pub junk: bool,
+}
+
+/// Ajoute à `into` les messages déplacés, en échec ou en attente de `other`.
+fn absorb(into: &mut MoveReport, other: MoveReport) {
+    into.moved.extend(other.moved);
+    into.failed.extend(other.failed);
+    into.same_account += other.same_account;
+    into.cross_account += other.cross_account;
+    into.queued += other.queued;
+}
 
 /// Octets du début du texte lus pour l'aperçu (`BODY.PEEK[TEXT]<0.2048>`).
 const PREVIEW_BYTES: usize = 2048;
@@ -141,6 +171,9 @@ pub(crate) struct ImapAccount {
     /// Dossiers dont la présence des messages en cache a été vérifiée depuis
     /// le lancement (lot R) : voir [`checks_presence`].
     verified: Mutex<HashSet<String>>,
+    /// Compteur d'UID commun à tous les dossiers du compte (lot VS6), constaté
+    /// à la dernière lecture groupée des `STATUS` : voir [`uid_counter`].
+    shared_uids: std::sync::atomic::AtomicBool,
 }
 
 /// Verrou tolérant : une panique dans une opération ne bloque pas les suivantes.
@@ -162,6 +195,7 @@ impl ImapAccount {
             user: Mutex::new(None),
             state: Mutex::new(AccountState::default()),
             verified: Mutex::new(HashSet::new()),
+            shared_uids: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
@@ -258,6 +292,24 @@ impl ImapAccount {
 
     fn is_gmail_all(&self, mailbox: &str) -> bool {
         guard(&self.state).gmail_all.as_deref() == Some(mailbox)
+    }
+
+    /// Compteur d'UID du compte, tel que constaté à la dernière lecture
+    /// groupée des `STATUS` (lot VS6) ; propre à chaque dossier par défaut.
+    fn uid_counter(&self) -> UidCounter {
+        if self.shared_uids.load(std::sync::atomic::Ordering::Relaxed) {
+            UidCounter::Shared
+        } else {
+            UidCounter::PerFolder
+        }
+    }
+
+    /// Retient la sorte de compteur d'UID d'après les `STATUS` de plusieurs
+    /// dossiers du compte (lot VS6) ; trop peu de dossiers : rien ne change.
+    fn note_uid_counter<'a>(&self, statuses: impl IntoIterator<Item = &'a MailboxStatus>) {
+        if let Some(counter) = uid_counter(statuses) {
+            self.shared_uids.store(counter == UidCounter::Shared, std::sync::atomic::Ordering::Relaxed);
+        }
     }
 }
 
@@ -377,6 +429,10 @@ fn move_once(s: &mut Session, attempts: &mut u32, mailbox: &str, known: Option<u
     Ok(())
 }
 
+/// Pause avant de refaire une action refusée alors que tous ses messages sont
+/// encore sur le serveur (lot RC4).
+const REFUSAL_PAUSE: std::time::Duration = std::time::Duration::from_millis(300);
+
 /// Messages encore sur le serveur parmi `uids` (`UID SEARCH UID …`, par paquets),
 /// dans le dossier sélectionné.
 fn present_uids(s: &mut Session, uids: &[u32]) -> imap_lite::Result<HashSet<u32>> {
@@ -393,8 +449,12 @@ fn present_uids(s: &mut Session, uids: &[u32]) -> imap_lite::Result<HashSet<u32>
 /// disparaître du serveur (supprimés ailleurs, ou restés à tort dans le cache) :
 /// certains serveurs refusent alors toute la commande (« Message set not
 /// found », lot R). Après un refus, l'action est refaite sur les seuls messages
-/// encore présents. Renvoie les UID disparus, à retirer du cache. Un refus qui
-/// ne s'explique pas par un message disparu reste une erreur, et un dossier
+/// encore présents. Renvoie les UID disparus, à retirer du cache. Un refus
+/// alors que tous les messages sont là est refait une fois, sur une
+/// sélection neuve du dossier, après une courte pause (lot RC4 : Netcourrier
+/// répond parfois « Error » ou « Message set not found » à un déplacement
+/// qui passe à l'essai suivant) ; s'il est refusé de nouveau, c'est une
+/// erreur. Un dossier
 /// cible absent (`NO [TRYCREATE]`, [`imap_lite::Error::NoMailbox`]) en est une
 /// d'emblée, sans vérification (lot S1).
 fn on_present(
@@ -416,9 +476,25 @@ fn on_present(
     })?;
     let (rest, gone): (Vec<u32>, Vec<u32>) = uids.iter().copied().partition(|u| present.contains(u));
     if gone.is_empty() {
-        // Journal (lot RC2) : refus alors que tous les messages sont encore là.
-        crate::diag::report(&format_args!("{mailbox} : refus « {refusal} » ; {} message(s) pourtant présents sur le serveur", rest.len()));
-        return Err(imap_lite::Error::No(refusal));
+        // Tous encore là : refus passager du serveur, refait une fois (lot RC4).
+        std::thread::sleep(REFUSAL_PAUSE);
+        s.select(mailbox)?;
+        ensure_selected(s, mailbox, known)?;
+        return match op(s, &rest) {
+            Ok(()) => {
+                crate::diag::report(&format_args!("{mailbox} : refus « {refusal} », action réussie au second essai"));
+                Ok(Vec::new())
+            }
+            Err(imap_lite::Error::No(again)) => {
+                // Journal (lot RC2) : refus alors que tous les messages sont encore là.
+                crate::diag::report(&format_args!(
+                    "{mailbox} : refus « {refusal} » puis « {again} » ; {} message(s) pourtant présents sur le serveur",
+                    rest.len()
+                ));
+                Err(imap_lite::Error::No(again))
+            }
+            Err(e) => Err(e),
+        };
     }
     if !rest.is_empty() {
         op(s, &rest)?;
@@ -515,6 +591,202 @@ fn flags_from(item: &FetchItem) -> Flags {
 
 fn now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+}
+
+/// Empreinte `STATUS` d'un dossier (lot VS1) : nombre de messages, non lus,
+/// prochain UID, UIDVALIDITY et, chez un serveur CONDSTORE, HIGHESTMODSEQ.
+/// Deux empreintes égales : ni arrivée, ni suppression, ni changement du
+/// nombre de non-lus entre-temps (et, avec HIGHESTMODSEQ, aucun changement du
+/// tout). `None` sans UIDNEXT ni UIDVALIDITY : l'empreinte ne prouverait rien.
+///
+/// Compteur d'UID commun à tout le compte (lot VS6, constat du 14 décembre
+/// 2026 chez Netcourrier : chaque nouveau message, où qu'il arrive, faisait
+/// avancer l'UIDNEXT des 110 dossiers) : l'UIDNEXT ne dit rien du dossier,
+/// il est remplacé par `*`. Une arrivée suivie d'une suppression dans le même
+/// dossier entre deux vérifications, sans changer ni le nombre de messages
+/// ni les non-lus, n'y est alors vue qu'à l'ouverture du dossier.
+fn status_mark(st: &MailboxStatus, counter: UidCounter) -> Option<String> {
+    let (next, validity) = (st.uid_next?, st.uid_validity?);
+    let next = match counter {
+        UidCounter::PerFolder => next.to_string(),
+        UidCounter::Shared => "*".to_string(),
+    };
+    let modseq = st.highest_modseq.map_or_else(|| "-".to_string(), |m| m.to_string());
+    Some(format!("{}/{}/{next}/{validity}/{modseq}", st.messages, st.unseen))
+}
+
+/// Sorte de compteur d'UID d'un compte (lot VS6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum UidCounter {
+    /// Chaque dossier a le sien (cas ordinaire, RFC 3501).
+    PerFolder,
+    /// Un seul pour tout le compte : tous les dossiers annoncent le même UIDNEXT.
+    Shared,
+}
+
+/// Dossiers qu'il faut au moins pour conclure à un compteur d'UID commun :
+/// deux dossiers au même UIDNEXT peuvent être un hasard, pas tous ceux d'un compte.
+const SHARED_UIDS_MIN_FOLDERS: usize = 3;
+
+/// Sorte de compteur d'UID d'après les `STATUS` de plusieurs dossiers d'un
+/// même compte (lot VS6) : commun si tous annoncent le même UIDNEXT, ce
+/// qu'aucun serveur à compteurs par dossier ne fait sur tous ses dossiers.
+/// `None` avec moins de [`SHARED_UIDS_MIN_FOLDERS`] UIDNEXT tous égaux.
+fn uid_counter<'a>(statuses: impl IntoIterator<Item = &'a MailboxStatus>) -> Option<UidCounter> {
+    let mut next = statuses.into_iter().filter_map(|st| st.uid_next);
+    let first = next.next()?;
+    let mut same = 1;
+    for n in next {
+        if n != first {
+            return Some(UidCounter::PerFolder);
+        }
+        same += 1;
+    }
+    (same >= SHARED_UIDS_MIN_FOLDERS).then_some(UidCounter::Shared)
+}
+
+/// Le passage de fond doit-il relire ce dossier (lot VS1) ? Seulement s'il
+/// n'a jamais été relu ainsi, ou si son empreinte a changé (décision de
+/// Fabrice du 13 décembre 2026 : pas de relecture « de sécurité »). Sans
+/// CONDSTORE, une marque changée ailleurs (suivi, étiquette) sans arrivée,
+/// suppression ni changement des non-lus n'est donc vue qu'à l'ouverture du
+/// dossier, toujours relu en entier.
+fn needs_resync(fresh: &str, stored: Option<&str>) -> bool {
+    stored != Some(fresh)
+}
+
+/// Empreintes `STATUS` des dossiers `names` d'un compte (lot VS1), en un
+/// seul aller-retour, avec leur nombre de messages. L'archive Gmail n'en a
+/// pas : sa liste dépend des autres dossiers, elle est toujours relue.
+/// `STATUS` n'est pas fiable sur le dossier sélectionné (RFC 3501 §6.3.10) :
+/// il est d'abord fermé par `UNSELECT` si le serveur l'offre (le dernier
+/// dossier du tour précédent l'est encore), sinon laissé de côté et relu.
+/// Compte injoignable : rien (tout sera relu).
+fn account_marks(account: &ImapAccount, names: Vec<String>) -> Vec<(FolderId, (String, u32))> {
+    let names: Vec<String> = names.into_iter().filter(|m| !account.is_gmail_all(m)).collect();
+    if names.is_empty() {
+        return Vec::new();
+    }
+    let found = account.run(Lane::Sync, |s| {
+        if s.selected().is_some_and(|m| names.iter().any(|n| n == m)) {
+            s.unselect()?;
+        }
+        let asked: Vec<String> = names.iter().filter(|m| s.selected() != Some(m.as_str())).cloned().collect();
+        let statuses = s.status_many(&asked)?;
+        Ok(asked.into_iter().zip(statuses).collect::<Vec<_>>())
+    });
+    match found {
+        Ok(found) => {
+            let asked = found.len();
+            account.note_uid_counter(found.iter().filter_map(|(_, st)| st.as_ref()));
+            let counter = account.uid_counter();
+            let marks: Vec<(FolderId, (String, u32))> = found
+                .into_iter()
+                .filter_map(|(mailbox, st)| {
+                    let st = st?;
+                    Some((format!("{}:{mailbox}", account.config.id), (status_mark(&st, counter)?, st.messages)))
+                })
+                .collect();
+            // Mesure (lot VS5) : réponse refusée, absente, ou sans UIDNEXT ni UIDVALIDITY.
+            if marks.len() < asked {
+                crate::diag::detail(&format_args!(
+                    "passage de fond, STATUS de {} : {} dossier(s) sans réponse complète sur {asked}",
+                    account.config.id,
+                    asked - marks.len()
+                ));
+            }
+            marks
+        }
+        Err(e) => {
+            crate::diag::report(&format_args!("passage de fond, STATUS de {} : {e}", account.config.id));
+            Vec::new()
+        }
+    }
+}
+
+/// Durée des étapes de la vérification d'un dossier par `STATUS` (mesure du
+/// lot VS5, journal détaillé) : attente de la connexion, `UNSELECT` s'il
+/// était sélectionné, puis `STATUS`.
+#[derive(Debug, Default, Clone, Copy)]
+struct StatusTiming {
+    wait: std::time::Duration,
+    unselect: Option<std::time::Duration>,
+    status: std::time::Duration,
+}
+
+impl std::fmt::Display for StatusTiming {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "attente {} ms, ", self.wait.as_millis())?;
+        match self.unselect {
+            Some(d) => write!(f, "UNSELECT {} ms, ", d.as_millis())?,
+            None => f.write_str("sans UNSELECT, ")?,
+        }
+        write!(f, "STATUS {} ms", self.status.as_millis())
+    }
+}
+
+/// Profondeur d'une synchronisation demandée par l'interface (lot VS4).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SyncDepth {
+    /// Tout relire (ouverture d'un dossier, « Tout synchroniser »).
+    #[default]
+    Full,
+    /// D'abord un `STATUS` : relu en entier seulement si son empreinte a
+    /// changé depuis la dernière relecture complète (cycle de synchronisation,
+    /// règles des boîtes de réception).
+    IfChanged,
+}
+
+/// Synchronise `mailbox` seulement si son empreinte `STATUS` a changé depuis
+/// sa dernière relecture complète (lot VS4, même règle que le passage de fond
+/// du lot VS1). Le dossier, souvent encore sélectionné sur la connexion, est
+/// d'abord fermé par `UNSELECT` ; sans `UNSELECT`, ou sans empreinte complète,
+/// il est relu en entier comme avant. L'archive Gmail l'est toujours.
+fn sync_if_changed(account: &ImapAccount, cache: &Mutex<Cache>, mailbox: &str) -> Result<(), MailError> {
+    if account.is_gmail_all(mailbox) {
+        return sync_mailbox(account, cache, mailbox);
+    }
+    let started = std::time::Instant::now();
+    let (status, timing) = account
+        .run(Lane::Sync, |s| {
+            let mut timing = StatusTiming { wait: started.elapsed(), ..StatusTiming::default() };
+            if s.selected() == Some(mailbox) {
+                let step = std::time::Instant::now();
+                let closed = s.unselect()?;
+                timing.unselect = Some(step.elapsed());
+                if !closed {
+                    return Ok((None, timing));
+                }
+            }
+            let step = std::time::Instant::now();
+            let status = s.status_many(&[mailbox.to_string()])?.into_iter().next().flatten();
+            timing.status = step.elapsed();
+            Ok((status, timing))
+        })
+        .map_err(backend)?;
+    let account_id = account.config.id.as_str();
+    let Some(mark) = status.as_ref().and_then(|st| status_mark(st, account.uid_counter())) else {
+        crate::diag::detail(&format_args!("synchronisation de {account_id}:{mailbox} : sans empreinte, relu en entier ({timing})"));
+        return sync_mailbox(account, cache, mailbox);
+    };
+    let stored = lock_cache(cache).status_mark(account_id, mailbox).map_err(backend)?;
+    if !needs_resync(&mark, stored.as_deref()) {
+        crate::diag::detail(&format_args!(
+            "synchronisation de {account_id}:{mailbox} : inchangé ({} ms : {timing})",
+            started.elapsed().as_millis()
+        ));
+        return Ok(());
+    }
+    crate::diag::detail(&format_args!(
+        "synchronisation de {account_id}:{mailbox} : empreinte {} → {mark}, relu en entier ({timing})",
+        stored.as_deref().unwrap_or("absente")
+    ));
+    sync_mailbox(account, cache, mailbox)?;
+    if let Err(e) = lock_cache(cache).set_status_mark(account_id, mailbox, &mark) {
+        crate::diag::report(&e);
+    }
+    Ok(())
 }
 
 /// Comment rafraîchir les messages déjà en cache (RFC 7162).
@@ -751,6 +1023,7 @@ fn backfill_thread_headers(account: &ImapAccount, cache: &Mutex<Cache>, account_
 fn sync_gmail_archive(account: &ImapAccount, cache: &Mutex<Cache>, mailbox: &str) -> Result<(), MailError> {
     const ARCHIVED: &str = "X-GM-RAW \"-in:inbox -in:sent -in:drafts -in:chats\"";
     const FLAGS_LIMIT: usize = 2000;
+    let started = std::time::Instant::now();
     let account_id = account.config.id.clone();
     let account_id = account_id.as_str();
     let (cached_validity, cached) = {
@@ -802,7 +1075,14 @@ fn sync_gmail_archive(account: &ImapAccount, cache: &Mutex<Cache>, mailbox: &str
             // Liste recalculée à chaque passage : pas de synchronisation incrémentale ici.
             c.set_modseq_state(account_id, mailbox, None, info.exists)
         })
-        .map_err(backend)
+        .map_err(backend)?;
+    // Même ligne que `sync_mailbox` (lot VS1 : l'archive, toujours relue, n'en avait pas).
+    crate::diag::detail(&format_args!(
+        "synchronisation de {account_id}:{mailbox} (archive Gmail) : {} nouveau(x) message(s) en {} ms",
+        headers.len(),
+        started.elapsed().as_millis()
+    ));
+    Ok(())
 }
 
 /// Arborescence d'un compte relue sur le serveur et enregistrée dans le cache.
@@ -831,6 +1111,8 @@ fn refresh_account_folders(account: &ImapAccount, cache: &Mutex<Cache>) -> Optio
     });
     match result {
         Ok((entries, subscribed, gmail)) => {
+            // Lot VS6 : les compteurs de tous les dossiers disent si l'UIDNEXT est commun au compte.
+            account.note_uid_counter(entries.iter().filter_map(|(_, st)| st.as_ref()));
             let gmail_all = gmail.then(|| entries.iter().find(|(e, _)| e.has_attribute("\\All")).map(|(e, _)| e.name.clone())).flatten();
             let mut folders = build_folders(&id, entries);
             if let Some(all) = &gmail_all {
@@ -1184,6 +1466,31 @@ pub struct SendReport {
     pub warning: Option<String>,
 }
 
+/// Échec d'un envoi (lot BE2) : l'erreur affichée, et ce qu'elle dit du
+/// message, pour la boîte d'envoi qui décide d'un nouvel essai.
+#[derive(Debug)]
+pub struct SendError {
+    pub fate: SendFate,
+    pub error: MailError,
+}
+
+impl std::fmt::Display for SendError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(&self.error, f)
+    }
+}
+
+impl std::error::Error for SendError {}
+
+/// Échec survenu avant que rien ne parte : une panne réseau (une pièce
+/// jointe à relire sur le serveur, par exemple) vaut un nouvel essai, le reste non.
+impl From<MailError> for SendError {
+    fn from(error: MailError) -> Self {
+        let fate = if matches!(error, MailError::Network(_)) { SendFate::Retry } else { SendFate::Refused };
+        Self { fate, error }
+    }
+}
+
 /// Partagé entre toutes les commandes sans verrou global : la liste des
 /// comptes n'est verrouillée que le temps d'en copier les références, et
 /// chaque compte porte ses propres verrous (voir `ImapAccount`).
@@ -1194,6 +1501,10 @@ pub struct Router {
     prefetch: Mutex<Option<Prefetch>>,
     /// Dernier message entier lu sur le serveur (audit P5).
     last_raw: Mutex<Option<LastRaw>>,
+    /// Un tour de resynchronisation complet a déjà été mené à son terme
+    /// depuis le lancement (lot VS1) : les suivants ne relisent que les
+    /// dossiers dont l'empreinte `STATUS` a changé.
+    full_pass_done: std::sync::atomic::AtomicBool,
 }
 
 /// Plus gros message gardé en mémoire après sa lecture (audit P5).
@@ -1229,11 +1540,23 @@ impl std::fmt::Debug for Router {
 struct Prefetch {
     queue: std::collections::VecDeque<FolderId>,
     synced: std::collections::HashSet<FolderId>,
+    /// Empreintes `STATUS` lues au début du tour pour les dossiers à relire,
+    /// enregistrées une fois leur relecture réussie (lot VS1).
+    marks: std::collections::HashMap<FolderId, String>,
     backfilled: std::collections::HashSet<FolderId>,
     resync: bool,
     /// Messages sans corps par dossier : comptés au début du tour, puis
     /// recomptés seulement pour le dossier de chaque étape (audit P2).
     counts: std::collections::HashMap<FolderId, u32>,
+}
+
+/// Dossiers qu'un tour de resynchronisation peut sauter (lot VS1), et
+/// empreintes à enregistrer pour les autres.
+#[derive(Debug, Default)]
+struct Skip {
+    synced: std::collections::HashSet<FolderId>,
+    backfilled: std::collections::HashSet<FolderId>,
+    marks: std::collections::HashMap<FolderId, String>,
 }
 
 impl Prefetch {
@@ -1298,6 +1621,10 @@ pub struct SearchReport {
     /// Dossiers non parcourus : la recherche s'est arrêtée au bout de
     /// [`SEARCH_BUDGET`] (lot J14), les résultats peuvent être incomplets.
     pub unfinished: usize,
+    /// Parmi eux, ceux des comptes qui ne gardent pas le contenu des
+    /// messages sur cet ordinateur (lot VT3) : seuls ceux-là peuvent cacher
+    /// des résultats, la recherche dans le cache parcourant tout le reste.
+    pub unfinished_uncached: usize,
 }
 
 /// Durée d'une recherche sur les serveurs, au plus (lot J14, décision du
@@ -1320,13 +1647,30 @@ fn search_rank(role: FolderRole) -> u8 {
 /// Étape de la recherche d'un compte, envoyée à [`Router::search`].
 enum SearchStep {
     /// Dossiers à parcourir pour ce compte.
-    Planned(usize),
-    /// Un dossier parcouru : ses messages trouvés (compte, dossier, rôle), s'il y en a.
-    Searched(Option<(String, String, FolderRole, Vec<FetchItem>)>),
+    Planned { account_id: String, folders: usize },
+    /// Un dossier parcouru (par ce compte) : ses messages trouvés (compte,
+    /// dossier, rôle), s'il y en a.
+    Searched { account_id: String, hit: Option<(String, String, FolderRole, Vec<FetchItem>)> },
     /// Compte injoignable : ses dossiers restants ne sont pas comptés comme non parcourus.
     Failed { account_id: String, message: String, remaining: usize },
     /// Ce compte a fini (ou le temps est écoulé).
     Done,
+}
+
+/// Dossiers d'une recherche sur les serveurs : prévus, parcourus, et
+/// abandonnés avec un compte injoignable (lot J14).
+#[derive(Debug, Default, Clone, Copy)]
+struct FolderTally {
+    planned: usize,
+    searched: usize,
+    abandoned: usize,
+}
+
+impl FolderTally {
+    /// Dossiers ni parcourus ni abandonnés : temps écoulé avant eux.
+    fn unfinished(self) -> usize {
+        self.planned.saturating_sub(self.searched + self.abandoned)
+    }
 }
 
 /// Bilan d'un import de messages (lot E8a).
@@ -1474,7 +1818,13 @@ impl Router {
     /// Les arborescences sont reprises du cache : affichage immédiat au démarrage.
     pub fn new(configs: Vec<AccountConfig>, cache: Arc<Mutex<Cache>>) -> Self {
         let accounts = configs.into_iter().map(|c| Arc::new(ImapAccount::new(c))).collect();
-        let router = Self { accounts: RwLock::new(accounts), cache, prefetch: Mutex::new(None), last_raw: Mutex::new(None) };
+        let router = Self {
+            accounts: RwLock::new(accounts),
+            cache,
+            prefetch: Mutex::new(None),
+            last_raw: Mutex::new(None),
+            full_pass_done: std::sync::atomic::AtomicBool::new(false),
+        };
         router.reload_folders();
         router.publish_accounts();
         router
@@ -1491,6 +1841,22 @@ impl Router {
                 st.gmail_all = gmail_archive(&a.config, &folders);
             }
             st.folders = folders;
+        }
+    }
+
+    /// Après une relecture des arborescences par le routeur d'arrière-plan
+    /// (lot VS2 : sur sa propre connexion, pour que le dossier affiché
+    /// n'attende plus derrière le `LIST` et les `STATUS` de tous les
+    /// dossiers) : arborescences relues dans le cache, et sorte de compteur
+    /// d'UID de chaque compte reprise de `other` (lot VS6).
+    pub fn adopt_folders_from(&self, other: &Router) {
+        self.reload_folders();
+        let theirs = other.all_accounts();
+        for mine in self.all_accounts() {
+            if let Some(found) = theirs.iter().find(|a| a.config.id == mine.config.id) {
+                let shared = found.shared_uids.load(std::sync::atomic::Ordering::Relaxed);
+                mine.shared_uids.store(shared, std::sync::atomic::Ordering::Relaxed);
+            }
         }
     }
 
@@ -1655,7 +2021,8 @@ impl Router {
 
     /// Synchronise plusieurs dossiers (vue unifiée) : un fil par compte, les
     /// comptes en parallèle. Résultats dans l'ordre des dossiers demandés.
-    pub fn sync_many(&self, folder_ids: &[String]) -> Vec<Result<(), MailError>> {
+    /// `depth` : tout relire, ou seulement les dossiers changés (lot VS4).
+    pub fn sync_many(&self, folder_ids: &[String], depth: SyncDepth) -> Vec<Result<(), MailError>> {
         let cache = Arc::clone(&self.cache);
         let mut results: Vec<Option<Result<(), MailError>>> = folder_ids.iter().map(|_| None).collect();
         let mut wanted: Vec<(usize, String, String)> = Vec::new();
@@ -1676,7 +2043,17 @@ impl Router {
                         return None;
                     }
                     let cache = Arc::clone(&cache);
-                    Some(scope.spawn(move || mine.into_iter().map(|(i, m)| (i, sync_mailbox(account, &cache, &m))).collect::<Vec<_>>()))
+                    Some(scope.spawn(move || {
+                        mine.into_iter()
+                            .map(|(i, m)| {
+                                let result = match depth {
+                                    SyncDepth::Full => sync_mailbox(account, &cache, &m),
+                                    SyncDepth::IfChanged => sync_if_changed(account, &cache, &m),
+                                };
+                                (i, result)
+                            })
+                            .collect::<Vec<_>>()
+                    }))
                 })
                 .collect();
             handles.into_iter().flat_map(|h| h.join().unwrap_or_default()).collect()
@@ -1954,6 +2331,102 @@ impl Router {
         Ok(start > 1)
     }
 
+    /// Dossiers du tour que le passage de fond n'a pas besoin de relire (lot
+    /// VS1) : leur empreinte `STATUS` n'a pas bougé depuis leur dernière
+    /// relecture complète. Un `STATUS` groupé
+    /// par compte (un aller-retour), comptes en parallèle. Un compte
+    /// injoignable ou un dossier refusé est relu comme avant.
+    fn unchanged_folders(&self, queue: &std::collections::VecDeque<FolderId>) -> Skip {
+        let started = std::time::Instant::now();
+        let fresh = self.status_marks(queue);
+        // Premier tour depuis le lancement : tout est relu (ce qui a changé
+        // pendant la fermeture, marques comprises sans CONDSTORE), et les
+        // empreintes de chaque dossier sont enregistrées pour les tours suivants.
+        let first = !self.full_pass_done.load(std::sync::atomic::Ordering::Relaxed);
+        let mut skip = Skip::default();
+        // Mesure (lot VS5) : pourquoi un dossier est à relire.
+        let (mut absent, mut never, mut changed) = (0usize, 0usize, 0usize);
+        let mut examples: Vec<String> = Vec::new();
+        let c = self.cache();
+        for id in queue {
+            let Some((mark, messages)) = fresh.get(id) else {
+                absent += 1;
+                continue;
+            };
+            let Ok((account, mailbox)) = Self::split_folder(id) else { continue };
+            let stored = c.status_mark(&account, &mailbox).unwrap_or_else(|e| {
+                crate::diag::report(&e);
+                None
+            });
+            if first || needs_resync(mark, stored.as_deref()) {
+                match stored.as_deref() {
+                    _ if first => {}
+                    None => never += 1,
+                    Some(old) => {
+                        changed += 1;
+                        if examples.len() < 3 {
+                            examples.push(format!("{id} : {old} → {mark}"));
+                        }
+                    }
+                }
+                skip.marks.insert(id.clone(), mark.clone());
+                continue;
+            }
+            skip.synced.insert(id.clone());
+            // Tous les messages du dossier déjà en cache : rien de plus ancien à compléter.
+            let cached = c.cached_uids(&account, &mailbox).as_deref().map_or(0, <[u32]>::len);
+            if u32::try_from(cached).unwrap_or(u32::MAX) >= *messages {
+                skip.backfilled.insert(id.clone());
+            }
+        }
+        drop(c);
+        crate::diag::detail(&format_args!(
+            "passage de fond{} : {} dossier(s) inchangé(s) sur {}, {} à relire ({} ms)",
+            if first { " (premier depuis le lancement, tout est relu)" } else { "" },
+            skip.synced.len(),
+            queue.len(),
+            queue.len().saturating_sub(skip.synced.len()),
+            started.elapsed().as_millis()
+        ));
+        if !first && absent + never + changed > 0 {
+            let examples = if examples.is_empty() { String::new() } else { format!(" ; par exemple {}", examples.join(" ; ")) };
+            crate::diag::detail(&format_args!(
+                "passage de fond, à relire : {absent} sans empreinte du serveur (dont l'archive Gmail), {never} jamais relu(s) ainsi, {changed} empreinte(s) changée(s){examples}"
+            ));
+        }
+        skip
+    }
+
+    /// Empreintes `STATUS` des dossiers donnés, avec leur nombre de messages
+    /// (lot VS1) : un aller-retour par compte, comptes en parallèle (un seul
+    /// compte : sans fil de plus).
+    fn status_marks(&self, folders: &std::collections::VecDeque<FolderId>) -> HashMap<FolderId, (String, u32)> {
+        let jobs: Vec<(Arc<ImapAccount>, Vec<String>)> = self
+            .all_accounts()
+            .into_iter()
+            .filter_map(|account| {
+                let prefix = format!("{}:", account.config.id);
+                let names: Vec<String> = folders.iter().filter_map(|id| id.strip_prefix(&prefix)).map(str::to_string).collect();
+                (!names.is_empty()).then_some((account, names))
+            })
+            .collect();
+        if jobs.len() <= 1 {
+            return jobs.into_iter().flat_map(|(account, names)| account_marks(&account, names)).collect();
+        }
+        std::thread::scope(|scope| {
+            let handles: Vec<_> = jobs.into_iter().map(|(account, names)| scope.spawn(move || account_marks(&account, names))).collect();
+            handles.into_iter().flat_map(|h| h.join().unwrap_or_default()).collect()
+        })
+    }
+
+    /// Enregistre l'empreinte d'un dossier relu en entier (lot VS1).
+    fn store_status_mark(&self, folder_id: &str, mark: &str) {
+        let Ok((account, mailbox)) = Self::split_folder(folder_id) else { return };
+        if let Err(e) = self.cache().set_status_mark(&account, &mailbox, mark) {
+            crate::diag::report(&e);
+        }
+    }
+
     /// Une étape du téléchargement hors connexion : au plus une opération réseau
     /// (synchroniser un dossier, compléter ses en-têtes, ou récupérer quelques corps).
     /// `resync` : resynchroniser chaque dossier pendant ce tour.
@@ -1964,11 +2437,15 @@ impl Router {
             self.reload_folders();
             let queue: std::collections::VecDeque<FolderId> = self.offline_folders().into_iter().map(|f| f.id).collect();
             let counts = queue.iter().map(|id| (id.clone(), self.count_without_body(id))).collect();
-            *tour = Some(Prefetch { queue, synced: HashSet::default(), backfilled: HashSet::default(), resync, counts });
+            let skip = if resync { self.unchanged_folders(&queue) } else { Skip::default() };
+            *tour = Some(Prefetch { queue, synced: skip.synced, marks: skip.marks, backfilled: skip.backfilled, resync, counts });
         }
         loop {
             let st = tour.as_mut().expect("tour en cours");
             let Some(folder_id) = st.queue.front().cloned() else {
+                if st.resync {
+                    self.full_pass_done.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
                 let remaining = st.remaining();
                 *tour = None;
                 return Ok(PrefetchReport { fetched: 0, remaining, done: true });
@@ -1977,9 +2454,16 @@ impl Router {
             let do_backfill = st.resync && !do_sync && !st.backfilled.contains(&folder_id);
             if do_sync {
                 st.synced.insert(folder_id.clone());
-                if let Err(e) = self.sync_folder(&folder_id) {
-                    crate::diag::report(&format_args!("hors connexion, {folder_id} : {e}"));
-                    st.queue.pop_front();
+                match self.sync_folder(&folder_id) {
+                    Ok(()) => {
+                        if let Some(mark) = st.marks.remove(&folder_id) {
+                            self.store_status_mark(&folder_id, &mark);
+                        }
+                    }
+                    Err(e) => {
+                        crate::diag::report(&format_args!("hors connexion, {folder_id} : {e}"));
+                        st.queue.pop_front();
+                    }
                 }
                 return Ok(PrefetchReport { fetched: 0, remaining: self.remaining_after(st, &folder_id), done: false });
             }
@@ -2491,6 +2975,10 @@ impl Router {
     ///
     /// `draft` et `attachments` sont seulement lus : en cas d'échec, l'appelant
     /// les rend tels quels à la rédaction, sans en avoir gardé de copie (lot E5).
+    ///
+    /// # Errors
+    ///
+    /// L'échec, avec ce qu'il dit du message ([`SendFate`], lot BE2).
     pub fn send(
         &self,
         account_id: &str,
@@ -2498,7 +2986,7 @@ impl Router {
         answered: Option<MessageId>,
         attachments: &[AttachmentInput],
         draft_id: Option<MessageId>,
-    ) -> Result<SendReport, MailError> {
+    ) -> Result<SendReport, SendError> {
         let mut draft = draft.clone();
         if let Some(id) = draft_id {
             self.ensure_draft(id)?;
@@ -2520,7 +3008,8 @@ impl Router {
                 "Pièces jointes trop volumineuses : {size} Mo (limite {limit} Mo).",
                 size = total.div_ceil(1024 * 1024),
                 limit = MAX_ATTACHMENTS / (1024 * 1024)
-            )));
+            ))
+            .into());
         }
 
         // Même clé d'envoi (nouvel essai depuis la même fenêtre) : même
@@ -2559,12 +3048,17 @@ impl Router {
         // (le service s'en sert comme destinataires et ne les transmet pas).
         let by_api = match transport::send_smtp(&smtp, &config.email, &recipients, &compose::smtp_data(&raw)) {
             Ok(_) => false,
-            Err(e) if transport::smtp_disabled_by_service(&smtp, &e) => {
+            Err(e) if transport::smtp_disabled_by_service(&smtp, e.message()) => {
                 let token = crate::oauth::send_token(smtp.username.trim()).map_err(backend)?;
-                crate::o365::send_mime(&token, &kept).map_err(backend)?;
+                // Requête coupée : Outlook.com a pu la recevoir ; sa copie dans
+                // « Éléments envoyés » le dira (lot BE2).
+                crate::o365::send_mime(&token, &kept).map_err(|e| {
+                    let fate = if is_network_error(&e) { SendFate::Uncertain } else { SendFate::Refused };
+                    SendError { fate, error: backend(e) }
+                })?;
                 true
             }
-            Err(e) => return Err(backend(e)),
+            Err(e) => return Err(SendError { fate: e.fate, error: backend(e.to_string()) }),
         };
 
         let mut report = SendReport { recipients: u32::try_from(recipients.len()).unwrap_or(u32::MAX), saved_in: None, warning: None };
@@ -2576,37 +3070,7 @@ impl Router {
         // son API comme par son serveur SMTP : une copie de plus ferait doublon
         // (relecture complète n° 28).
         let service_keeps_copy = by_api || transport::is_microsoft_host(&smtp.host);
-        // Boîte sans « Éléments envoyés » (boîte OVH neuve) : le dossier est
-        // créé au premier envoi, comme le fait Thunderbird (lot RC1).
-        let sent = if service_keeps_copy {
-            Ok(self.folder_by_role(account_id, FolderRole::Sent))
-        } else {
-            self.special_folder(account_id, FolderRole::Sent).map(Some)
-        };
-        match sent {
-            Ok(Some(folder)) if service_keeps_copy => report.saved_in = self.folder(&folder).map(|f| f.name),
-            Ok(Some(folder)) => {
-                let (_, mailbox) = Self::split_folder(&folder)?;
-                let saved = self.deposit_sent(account_id, &mailbox, date, &kept, Attempt::First);
-                match saved {
-                    Ok(()) => report.saved_in = self.folder(&folder).map(|f| f.name),
-                    // Serveur IMAP injoignable : la copie attend le retour du réseau
-                    // au lieu d'être perdue (relecture complète n° 11).
-                    Err(e) if is_network_error(&e) => {
-                        let copy = PendingSent { id: 0, account: account_id.to_string(), mailbox, date, raw: kept };
-                        report.warning = Some(match self.cache().sent_push(&copy) {
-                            Ok(()) => tr!("Envoyé ; la copie dans « Éléments envoyés » sera déposée au retour du réseau.").into(),
-                            Err(e) => tr!("Envoyé, mais copie dans « Éléments envoyés » impossible : {e}", e = e),
-                        });
-                    }
-                    Err(e) => report.warning = Some(tr!("Envoyé, mais copie dans « Éléments envoyés » impossible : {e}", e = e)),
-                }
-            }
-            Ok(None) => {
-                report.warning = Some(tr!("Envoyé ; aucun dossier « Éléments envoyés » trouvé pour la copie.").into());
-            }
-            Err(e) => report.warning = Some(tr!("Envoyé, mais copie dans « Éléments envoyés » impossible : {e}", e = e)),
-        }
+        self.keep_sent_copy(account_id, service_keeps_copy, date, kept, &mut report);
         self.note_follow_ups(account_id, &draft, &message_id, date, &mut report);
         if let Some(id) = answered {
             // Marqueur « répondu », ou « transféré » (`$Forwarded`, RFC 5788)
@@ -2621,6 +3085,85 @@ impl Router {
             }
         }
         Ok(report)
+    }
+
+    /// Copie d'un message parti dans « Éléments envoyés » (lot RC1), ou son
+    /// dossier seulement si le service la range lui-même. Le message est
+    /// parti : un échec ici n'est qu'un avertissement du compte rendu, jamais
+    /// une erreur qui le ferait renvoyer (lot BE2).
+    fn keep_sent_copy(&self, account_id: &str, service_keeps_copy: bool, date: i64, kept: Vec<u8>, report: &mut SendReport) {
+        // Boîte sans « Éléments envoyés » (boîte OVH neuve) : le dossier est
+        // créé au premier envoi, comme le fait Thunderbird (lot RC1).
+        let sent = if service_keeps_copy {
+            Ok(self.folder_by_role(account_id, FolderRole::Sent))
+        } else {
+            self.special_folder(account_id, FolderRole::Sent).map(Some)
+        };
+        match sent {
+            Ok(Some(folder)) if service_keeps_copy => report.saved_in = self.folder(&folder).map(|f| f.name),
+            Ok(Some(folder)) => {
+                // Le message est parti : plus aucune erreur ne doit le faire passer
+                // pour un échec, qui le ferait renvoyer (lot BE2).
+                let (saved, mailbox) = match Self::split_folder(&folder) {
+                    Ok((_, mailbox)) => (self.deposit_sent(account_id, &mailbox, date, &kept, Attempt::First), mailbox),
+                    Err(e) => (Err(e.to_string()), String::new()),
+                };
+                match saved {
+                    Ok(()) => report.saved_in = self.folder(&folder).map(|f| f.name),
+                    // Serveur IMAP injoignable : la copie attend le retour du réseau
+                    // au lieu d'être perdue (relecture complète n° 11).
+                    Err(e) if is_network_error(&e) && !mailbox.is_empty() => {
+                        let copy = PendingSent { id: 0, account: account_id.to_string(), mailbox, date, raw: kept };
+                        report.warning = Some(match self.cache().sent_push(&copy) {
+                            Ok(()) => tr!("Envoyé ; la copie dans « Éléments envoyés » sera déposée au retour du réseau.").into(),
+                            Err(e) => tr!("Envoyé, mais copie dans « Éléments envoyés » impossible : {e}", e = e),
+                        });
+                    }
+                    Err(e) => report.warning = Some(tr!("Envoyé, mais copie dans « Éléments envoyés » impossible : {e}", e = e)),
+                }
+            }
+            Ok(None) => {
+                report.warning = Some(tr!("Envoyé ; aucun dossier « Éléments envoyés » trouvé pour la copie.").into());
+            }
+            Err(e) => report.warning = Some(tr!("Envoyé, mais copie dans « Éléments envoyés » impossible : {e}", e = e)),
+        }
+    }
+
+    /// `Message-ID` que porte `draft` envoyé depuis ce compte (lot BE2) : le
+    /// même à chaque essai, tiré de sa clé d'envoi ; `None` sans clé d'envoi
+    /// valide (chaque essai en tirerait un nouveau).
+    pub fn message_id_for(&self, account_id: &str, draft: &Draft) -> Option<String> {
+        let key = compose::send_key_bytes(&draft.send_key)?;
+        let config = self.config(account_id)?;
+        Some(compose::new_message_id(&config.email, &key))
+    }
+
+    /// Le service range-t-il lui-même une copie de ce qui part, dans
+    /// « Éléments envoyés » (Gmail, Outlook.com) ? Chez lui, un message
+    /// introuvable dans ce dossier n'est pas parti (lot BE2).
+    pub fn keeps_sent_copy(&self, account_id: &str) -> bool {
+        self.config(account_id).is_some_and(|config| {
+            let smtp = config.effective_smtp();
+            transport::is_microsoft_host(&smtp.host) || crate::google::is_google_host(&smtp.host)
+        })
+    }
+
+    /// Le message `message_id` est-il dans « Éléments envoyés » du compte ?
+    /// (lot BE2 : un envoi incertain ou repris se vérifie avant d'être refait.)
+    /// `false` si le compte n'a pas ce dossier.
+    ///
+    /// # Errors
+    ///
+    /// Compte inconnu, serveur injoignable ou recherche refusée : on ne sait pas.
+    pub fn sent_copy_exists(&self, account_id: &str, message_id: &str) -> Result<bool, String> {
+        let Some(folder) = self.folder_by_role(account_id, FolderRole::Sent) else { return Ok(false) };
+        let (_, mailbox) = Self::split_folder(&folder).map_err(|e| e.to_string())?;
+        let known = self.known_validity(account_id, &mailbox);
+        let account = self.imap_account(account_id).map_err(|e| e.to_string())?;
+        account.run(Lane::User, |s| {
+            ensure_selected(s, &mailbox, known)?;
+            Ok(!s.uid_search("HEADER Message-ID", message_id)?.is_empty())
+        })
     }
 
     // ------------------------------------------------------------ brouillons
@@ -2805,13 +3348,15 @@ impl Router {
     fn search_within(&self, query: &SearchQuery, budget: std::time::Duration) -> SearchReport {
         use std::sync::mpsc;
         use std::time::Instant;
-        let mut report = SearchReport { results: Vec::new(), errors: Vec::new(), unfinished: 0 };
+        let mut report = SearchReport { results: Vec::new(), errors: Vec::new(), unfinished: 0, unfinished_uncached: 0 };
         if query.is_empty() {
             return report;
         }
         let keys = Arc::new(imap_search_keys(query));
         let deadline = Instant::now() + budget;
         let accounts = self.all_accounts();
+        // Comptes sans le contenu des messages en cache (lot VT3).
+        let uncached: HashSet<String> = accounts.iter().filter(|a| !a.config.offline_bodies).map(|a| a.config.id.clone()).collect();
         let (tx, rx) = mpsc::channel::<SearchStep>();
         for account in &accounts {
             let (account, keys, tx) = (Arc::clone(account), Arc::clone(&keys), tx.clone());
@@ -2820,14 +3365,25 @@ impl Router {
         drop(tx);
         // (compte, dossier, rôle, en-tête, Message-ID)
         let mut found: Vec<(String, String, FolderRole, Header, String)> = Vec::new();
-        let (mut planned, mut searched, mut abandoned, mut running) = (0, 0, 0, accounts.len());
+        // Dossiers prévus, parcourus et abandonnés : de tous les comptes, puis
+        // des comptes sans contenu en cache.
+        let (mut all, mut without_bodies) = (FolderTally::default(), FolderTally::default());
+        let mut running = accounts.len();
         while running > 0 {
             // Temps écoulé : les dossiers en cours et suivants restent non parcourus.
             let Ok(step) = rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) else { break };
             match step {
-                SearchStep::Planned(n) => planned += n,
-                SearchStep::Searched(hit) => {
-                    searched += 1;
+                SearchStep::Planned { account_id, folders } => {
+                    all.planned += folders;
+                    if uncached.contains(&account_id) {
+                        without_bodies.planned += folders;
+                    }
+                }
+                SearchStep::Searched { account_id, hit } => {
+                    all.searched += 1;
+                    if uncached.contains(&account_id) {
+                        without_bodies.searched += 1;
+                    }
                     let Some((account_id, path, role, items)) = hit else { continue };
                     for item in &items {
                         let Some(header) = header_from(item) else { continue };
@@ -2840,13 +3396,17 @@ impl Router {
                     }
                 }
                 SearchStep::Failed { account_id, message, remaining } => {
-                    abandoned += remaining;
+                    all.abandoned += remaining;
+                    if uncached.contains(&account_id) {
+                        without_bodies.abandoned += remaining;
+                    }
                     report.errors.push(AccountError { account_id, message });
                 }
                 SearchStep::Done => running -= 1,
             }
         }
-        report.unfinished = planned.saturating_sub(searched + abandoned);
+        report.unfinished = all.unfinished();
+        report.unfinished_uncached = without_bodies.unfinished();
         // Un même message dans plusieurs dossiers (« Tous les messages » de Gmail) :
         // on garde son dossier le plus parlant.
         found.sort_by_key(|(_, _, role, _, _)| matches!(role, FolderRole::Archive));
@@ -2855,6 +3415,18 @@ impl Router {
         found.sort_by_key(|a| std::cmp::Reverse(a.3.date));
         found.truncate(SEARCH_MAX);
         let mut c = self.cache();
+        // Marques lues à l'instant sur le serveur (lot VS1) : le cache des
+        // dossiers trouvés les reprend, sans attendre leur ouverture.
+        let mut fresh: HashMap<(&str, &str), Vec<(u32, Flags)>> = HashMap::new();
+        for (account, path, _, header, _) in &found {
+            fresh.entry((account.as_str(), path.as_str())).or_default().push((header.uid, header.flags.clone()));
+        }
+        for ((account, path), flags) in &fresh {
+            if let Err(e) = c.update_flags(account, path, flags) {
+                crate::diag::report(&e);
+            }
+        }
+        drop(fresh);
         report.results = found.into_iter().map(|(account, path, _, header, _)| c.summary(&account, &path, header)).collect();
         report
     }
@@ -3199,6 +3771,214 @@ impl Router {
         self.set_flag(ids, keyword, on)
     }
 
+    /// Signale des messages comme indésirables (`junk`), ou comme légitimes
+    /// (lot SP1), et rend de quoi annuler chaque signalement : le filtre apprend chaque signalement (lot SP2), puis les
+    /// messages reçoivent `$Junk` ou `$NotJunk` (RFC 5788) et vont dans le
+    /// dossier des indésirables de leur compte, créé s'il manque, ou en
+    /// reviennent vers la boîte de réception. Aucun message n'est envoyé à
+    /// l'expéditeur. Un mot-clé que le serveur refuse n'empêche pas le
+    /// déplacement ; hors connexion, le déplacement attend le réseau.
+    ///
+    /// # Errors
+    ///
+    /// Message inconnu, ou déplacement impossible.
+    pub fn report_junk(&self, journal: &Mutex<Journal>, ids: &[MessageId], junk: bool) -> Result<(MoveReport, Vec<JunkUndo>), MailError> {
+        // Noté avant le déplacement : l'identifiant d'un message déplacé ne
+        // le désigne plus ensuite.
+        let mut undo = Vec::new();
+        for &id in ids {
+            let Ok(r) = self.imap_ref(id) else { continue };
+            if let Ok(Some((account, source))) = self.spam_source(id) {
+                undo.push(JunkUndo {
+                    id,
+                    from: format!("{account}:{}", r.mailbox),
+                    account,
+                    key: source.key,
+                    message_id: source.message_id,
+                    to: None,
+                    junk,
+                });
+            }
+            if let Err(e) = self.learn_junk(id, junk) {
+                crate::diag::report(&format_args!("filtre des indésirables : signalement non appris : {e}"));
+            }
+        }
+        let report = self.mark_junk(journal, ids, junk, false)?;
+        let role = if junk { FolderRole::Junk } else { FolderRole::Inbox };
+        for entry in &mut undo {
+            if report.moved.iter().any(|m| m.old_id == entry.id) {
+                entry.to = self.folder_by_role(&entry.account, role);
+            }
+        }
+        Ok((report, undo))
+    }
+
+    /// « Annuler » des signalements (lot SP1) : oubliés par le filtre,
+    /// mots-clés retirés, et chaque message déplacé rendu au dossier d'où il
+    /// venait. Un message déplacé est retrouvé dans le dossier où il a été
+    /// rangé par son `Message-ID` ; sans `Message-ID`, ou s'il n'y est plus,
+    /// il compte parmi les échecs, comme tout ce qui n'a pu être rendu.
+    pub fn undo_junk(&self, journal: &Mutex<Journal>, entries: &[JunkUndo]) -> MoveReport {
+        let mut report = MoveReport::default();
+        for entry in entries {
+            if let Err(e) = self.cache().spam_unlearn(&entry.account, &entry.key) {
+                crate::diag::report(&format_args!("filtre des indésirables : signalement non oublié : {e}"));
+            }
+            let current = match (&entry.to, &entry.message_id) {
+                (None, _) => Ok(Some(entry.id)),
+                (Some(to), Some(message_id)) => self.find_message(to, message_id),
+                (Some(_), None) => Ok(None),
+            };
+            let id = match current {
+                Ok(Some(id)) => id,
+                Ok(None) => {
+                    report
+                        .failed
+                        .push(FailedMove {
+                            id: entry.id, reason: tr!("Message introuvable dans le dossier où il a été rangé.").into()
+                        });
+                    continue;
+                }
+                Err(e) => {
+                    report.failed.push(FailedMove { id: entry.id, reason: e.to_string() });
+                    continue;
+                }
+            };
+            // Le signalement a posé l'un et retiré l'autre : seul le premier est à retirer.
+            let keyword = if entry.junk { crate::spam::JUNK_KEYWORD } else { crate::spam::NOT_JUNK_KEYWORD };
+            if let Err(e) = self.set_flag(&[id], keyword, false) {
+                crate::diag::report(&format_args!("mot-clé {keyword} non retiré : {e}"));
+            }
+            if entry.to.is_none() {
+                continue;
+            }
+            match self.move_or_queue(journal, &[id], Some(entry.from.as_str()), None) {
+                Ok(back) => absorb(&mut report, back),
+                Err(e) => report.failed.push(FailedMove { id: entry.id, reason: e.to_string() }),
+            }
+        }
+        report
+    }
+
+    /// Classe des messages indésirables sans rien apprendre (tri automatique,
+    /// lot SP3) : `$Junk` et `$LibrixJunk` (bandeau « Classé par Librix
+    /// Mail »), puis le dossier des indésirables.
+    ///
+    /// # Errors
+    ///
+    /// Message inconnu, ou déplacement impossible.
+    pub fn classify_junk(&self, journal: &Mutex<Journal>, ids: &[MessageId]) -> Result<MoveReport, MailError> {
+        self.mark_junk(journal, ids, true, true)
+    }
+
+    /// Ce que le filtre lit d'un message en cache (lots SP2, SP3), avec son
+    /// compte ; `None` s'il n'est pas en cache.
+    ///
+    /// # Errors
+    ///
+    /// Message inconnu, ou cache illisible.
+    pub fn spam_source(&self, id: MessageId) -> Result<Option<(String, cache::SpamSource)>, MailError> {
+        let r = self.imap_ref(id)?;
+        let source = self.cache().spam_source(&r.account, &r.mailbox, r.uid).map_err(MailError::Backend)?;
+        Ok(source.map(|s| (r.account, s)))
+    }
+
+    /// Démarrage du filtre à partir des dossiers existants, sur demande (lot
+    /// SP2) : les messages des dossiers d'indésirables comme indésirables, les
+    /// messages lus des boîtes de réception comme légitimes, les plus récents
+    /// d'abord, `limit` au plus par dossier. Un message déjà
+    /// appris (signalé par l'utilisateur) n'est jamais repris. Rien ne change
+    /// sur le serveur. Rend le nombre de messages appris de chaque côté.
+    ///
+    /// # Errors
+    ///
+    /// Cache illisible.
+    pub fn junk_bootstrap(&self, limit: usize) -> Result<(u32, u32), MailError> {
+        let (mut spam, mut ham) = (0u32, 0u32);
+        for account in self.all_accounts() {
+            let id = account.config.id.clone();
+            let folders = account.folders();
+            let sources = folders.iter().filter_map(|f| match f.role {
+                FolderRole::Junk => Some((f.path.clone(), true)),
+                FolderRole::Inbox => Some((f.path.clone(), false)),
+                _ => None,
+            });
+            for (path, junk) in sources {
+                let uids = self.cache().recent_uids(&id, &path, !junk, limit).map_err(MailError::Backend)?;
+                for uid in uids {
+                    let source = self.cache().spam_source(&id, &path, uid).map_err(MailError::Backend)?;
+                    let Some(source) = source else { continue };
+                    if self.cache().spam_known(&id, &source.key).map_err(MailError::Backend)? {
+                        continue;
+                    }
+                    let tokens = crate::spam::tokens_of(&source);
+                    if self.cache().spam_learn(&id, &source.key, junk, &tokens).map_err(MailError::Backend)? {
+                        if junk {
+                            spam += 1;
+                        } else {
+                            ham += 1;
+                        }
+                    }
+                }
+            }
+        }
+        Ok((spam, ham))
+    }
+
+    /// Apprend le signalement d'un message (lot SP2).
+    fn learn_junk(&self, id: MessageId, junk: bool) -> Result<(), MailError> {
+        let Some((account, source)) = self.spam_source(id)? else { return Ok(()) };
+        let tokens = crate::spam::tokens_of(&source);
+        self.cache().spam_learn(&account, &source.key, junk, &tokens).map_err(MailError::Backend)?;
+        Ok(())
+    }
+
+    /// Mots-clés puis dossier d'un signalement ou d'un classement (lots SP1, SP3).
+    fn mark_junk(&self, journal: &Mutex<Journal>, ids: &[MessageId], junk: bool, automatic: bool) -> Result<MoveReport, MailError> {
+        use crate::spam::{AUTO_KEYWORD, JUNK_KEYWORD, NOT_JUNK_KEYWORD};
+        let (on, off) = if junk { (JUNK_KEYWORD, NOT_JUNK_KEYWORD) } else { (NOT_JUNK_KEYWORD, JUNK_KEYWORD) };
+        let mut keywords = vec![(on, true), (off, false)];
+        // Le bandeau du tri automatique ne reste pas après un signalement.
+        keywords.push((AUTO_KEYWORD, automatic));
+        for (keyword, set) in keywords {
+            if let Err(e) = self.set_flag(ids, keyword, set) {
+                crate::diag::report(&format_args!("mot-clé {keyword} non {} : {e}", if set { "posé" } else { "retiré" }));
+            }
+        }
+        let target = if junk { FolderRole::Junk } else { FolderRole::Inbox };
+        // Seulement ceux qui ne sont pas déjà au bon endroit ; « Ce n'est pas
+        // un indésirable » ne sort que les messages du dossier des indésirables.
+        // Un message disparu entre-temps (supprimé ailleurs) compte parmi
+        // les échecs sans empêcher le reste de la sélection.
+        let mut movable = Vec::new();
+        let mut failed = Vec::new();
+        for &id in ids {
+            let located = self.imap_ref(id).and_then(|r| {
+                let role = self.imap_account(&r.account)?.find_folder(|f| f.path == r.mailbox).map(|f| f.role);
+                Ok((r, role))
+            });
+            let (r, role) = match located {
+                Ok(found) => found,
+                Err(e) => {
+                    failed.push(FailedMove { id, reason: e.to_string() });
+                    continue;
+                }
+            };
+            let moves = if junk { role != Some(FolderRole::Junk) } else { role == Some(FolderRole::Junk) };
+            if !moves {
+                continue;
+            }
+            if junk {
+                self.special_folder(&r.account, FolderRole::Junk)?;
+            }
+            movable.push(id);
+        }
+        let mut report =
+            if movable.is_empty() { MoveReport::default() } else { self.move_or_queue(journal, &movable, None, Some(target))? };
+        report.failed.extend(failed);
+        Ok(report)
+    }
+
     /// Pose ou retire un flag (`\Seen`, `\Flagged`, ou un mot-clé) sur le serveur, puis dans le cache.
     pub fn set_flag(&self, ids: &[MessageId], flag: &str, on: bool) -> Result<(), MailError> {
         let mut groups: Vec<(String, String, Vec<u32>)> = Vec::new();
@@ -3289,8 +4069,8 @@ impl Router {
         self.imap_account(account_id).ok()?.find_folder(|f| f.role == role).map(|f| f.id)
     }
 
-    /// Dossier « Éléments envoyés » ou « Brouillons » d'un compte, créé s'il
-    /// manque (lot RC1) : une boîte neuve n'a parfois que la réception et la
+    /// Dossier « Éléments envoyés », « Brouillons » ou « Courrier indésirable »
+    /// (lot SP1) d'un compte, créé s'il manque (lot RC1) : une boîte neuve n'a parfois que la réception et la
     /// corbeille. Nommé `Sent` ou `Drafts`, reconnus par leur nom, au même
     /// niveau que les dossiers spéciaux du compte (`INBOX.Trash` chez OVH
     /// donne `INBOX.Sent`), sinon à la racine.
@@ -3306,6 +4086,8 @@ impl Router {
         let (leaf, missing) = match role {
             FolderRole::Sent => ("Sent", tr!("Aucun dossier « Éléments envoyés » sur ce compte.")),
             FolderRole::Drafts => ("Drafts", tr!("Aucun dossier « Brouillons » sur ce compte.")),
+            // Lot SP1 : créé au premier signalement.
+            FolderRole::Junk => ("Junk", tr!("Aucun dossier « Courrier indésirable » sur ce compte.")),
             _ => return Err(MailError::NotFound(tr!("Dossier spécial inconnu.").into())),
         };
         let account = self.imap_account(account_id)?;
@@ -3588,7 +4370,7 @@ fn search_account(account: &ImapAccount, keys: &[SearchKey], deadline: std::time
         .collect();
     folders.sort_by(|a, b| search_rank(a.1).cmp(&search_rank(b.1)).then_with(|| a.0.cmp(&b.0)));
     // Appelant parti (temps écoulé) : les envois échouent, sans importance.
-    let _ = tx.send(SearchStep::Planned(folders.len()));
+    let _ = tx.send(SearchStep::Planned { account_id: account.config.id.clone(), folders: folders.len() });
     for (index, (path, role)) in folders.iter().enumerate() {
         if std::time::Instant::now() >= deadline {
             break;
@@ -3606,7 +4388,7 @@ fn search_account(account: &ImapAccount, keys: &[SearchKey], deadline: std::time
         match result {
             Ok(items) => {
                 let hit = items.map(|items| (account.config.id.clone(), path.clone(), *role, items));
-                let _ = tx.send(SearchStep::Searched(hit));
+                let _ = tx.send(SearchStep::Searched { account_id: account.config.id.clone(), hit });
             }
             // Arrêté par l'échéance : dossiers non parcourus, pas une erreur du compte.
             Err(_) if std::time::Instant::now() >= deadline => break,
@@ -3726,6 +4508,8 @@ mod tests {
         /// écoulé jusqu'à `stalled_until`, comme un socket à délai de lecture.
         tick: Option<std::time::Duration>,
         stalled_until: Option<std::time::Instant>,
+        /// Réponses `* STATUS …` (lot VS1) : chaque `STATUS` reçoit les lignes qui nomment son dossier.
+        status: String,
         received: Arc<Mutex<Vec<String>>>,
     }
 
@@ -3748,6 +4532,7 @@ mod tests {
                 slow_select: None,
                 tick: None,
                 stalled_until: None,
+                status: String::new(),
                 received: Arc::clone(received),
             };
             let stream: Box<dyn crate::transport::Stream> = Box::new(server);
@@ -3774,6 +4559,7 @@ mod tests {
                 slow_select: None,
                 tick: None,
                 stalled_until: None,
+                status: String::new(),
                 received: Arc::clone(received),
             };
             let stream: Box<dyn crate::transport::Stream> = Box::new(server);
@@ -3806,6 +4592,7 @@ mod tests {
                 slow_select: Some((folder.to_owned(), delay)),
                 tick,
                 stalled_until: None,
+                status: String::new(),
                 received: Arc::clone(&received),
             };
             let stream: Box<dyn crate::transport::Stream> = Box::new(server);
@@ -3837,6 +4624,28 @@ mod tests {
                 slow_select: None,
                 tick: None,
                 stalled_until: None,
+                status: String::new(),
+                received: Arc::clone(received),
+            };
+            let stream: Box<dyn crate::transport::Stream> = Box::new(server);
+            imap_lite::Client::connect(stream).expect("accueil du serveur joué")
+        }
+
+        /// Serveur sans `MOVE` ni CONDSTORE qui répond à `STATUS` par `status` (lot VS1).
+        fn with_status(status: &str, received: &Arc<Mutex<Vec<String>>>) -> Session {
+            let server = Scripted {
+                to_client: b"* OK [CAPABILITY IMAP4rev1 UIDPLUS] pret\r\n".iter().copied().collect(),
+                line: Vec::new(),
+                literal: 0,
+                pending: String::new(),
+                found: None,
+                refuse_move: false,
+                fetch: String::new(),
+                refused: Vec::new(),
+                slow_select: None,
+                tick: None,
+                stalled_until: None,
+                status: status.to_owned(),
                 received: Arc::clone(received),
             };
             let stream: Box<dyn crate::transport::Stream> = Box::new(server);
@@ -3874,6 +4683,11 @@ mod tests {
                     format!("* SEARCH{hit}\r\n{tag} OK ok\r\n")
                 }
                 ("APPEND", _) => format!("{tag} OK [APPENDUID 7 43] ok\r\n"),
+                ("STATUS", _) => {
+                    let mailbox = rest.split_whitespace().nth(1).unwrap_or_default();
+                    let lines: String = self.status.lines().filter(|l| l.contains(mailbox)).flat_map(|l| [l, "\r\n"]).collect();
+                    format!("{lines}{tag} OK ok\r\n")
+                }
                 ("UID", "MOVE") if self.refuse_move => format!("{tag} NO [TRYCREATE] dossier inexistant\r\n"),
                 ("UID", "FETCH") => format!("{}{tag} OK ok\r\n", self.fetch),
                 ("CAPABILITY", _) => format!("* CAPABILITY IMAP4rev1\r\n{tag} OK ok\r\n"),
@@ -4033,7 +4847,26 @@ mod tests {
         let mut s = Scripted::refusing_with(&["UID STORE"], Some(5), &received);
         let refused = on_present(&mut s, "INBOX", None, &[5], |s, uids| s.uid_store(uids, "+FLAGS.SILENT (\\Seen)"));
         assert!(matches!(refused, Err(imap_lite::Error::No(_))), "{refused:?}");
-        assert_eq!(commands(&received, "> UID STORE").len(), 1);
+        assert_eq!(commands(&received, "> UID STORE").len(), 2, "refait une fois (lot RC4), puis erreur");
+    }
+
+    #[test]
+    fn rc4_refus_passager_refait_une_fois() {
+        // Netcourrier : « Error » au premier essai, message toujours là, accepté au second.
+        let received = Arc::new(Mutex::new(Vec::new()));
+        let mut s = Scripted::refusing_with(&[], Some(5), &received);
+        let mut calls = 0;
+        let gone = on_present(&mut s, "INBOX", None, &[5], |s, uids| {
+            calls += 1;
+            if calls == 1 {
+                Err(imap_lite::Error::No("Error".into()))
+            } else {
+                s.uid_store(uids, "+FLAGS.SILENT (\\Seen)")
+            }
+        })
+        .expect("réussi au second essai");
+        assert_eq!((gone, calls), (Vec::<u32>::new(), 2));
+        assert_eq!(commands(&received, "> SELECT").len(), 2, "sélectionné pour la vérification, puis de nouveau avant le second essai");
     }
 
     #[test]
@@ -4232,6 +5065,7 @@ mod tests {
         let mut st = Prefetch {
             queue: std::collections::VecDeque::new(),
             synced: HashSet::default(),
+            marks: std::collections::HashMap::new(),
             backfilled: HashSet::default(),
             resync: false,
             counts: [("mailo:INBOX".to_string(), 0), ("mailo:Archive".to_string(), 7)].into_iter().collect(),
@@ -4247,6 +5081,159 @@ mod tests {
         let chunks = export_chunks(sizes, 16 << 20, 3);
         assert_eq!(chunks, vec![vec![1, 2], vec![3], vec![4, 5, 6], vec![7]], "16 Mo ou 3 messages au plus ; un gros message seul");
         assert_eq!(export_chunks(Vec::new(), 16 << 20, 3), Vec::<Vec<u32>>::new());
+    }
+
+    #[test]
+    fn vs6_compteur_d_uid_commun_au_compte() {
+        let st = |messages, next| MailboxStatus { messages, unseen: 0, uid_next: Some(next), uid_validity: Some(7), highest_modseq: None };
+        // Netcourrier (14 décembre 2026) : le même UIDNEXT dans tous les dossiers.
+        let shared = [st(1912, 348_089), st(8, 348_089), st(5, 348_089)];
+        assert_eq!(uid_counter(&shared), Some(UidCounter::Shared));
+        // Un serveur ordinaire : un compteur par dossier.
+        assert_eq!(uid_counter(&[st(1912, 2000), st(8, 9), st(5, 6)]), Some(UidCounter::PerFolder));
+        assert_eq!(uid_counter(&[st(1, 2), st(1, 2), st(1, 3)]), Some(UidCounter::PerFolder));
+        // Trop peu de dossiers pour conclure ; sans UIDNEXT, rien à comparer.
+        assert_eq!(uid_counter(&[st(1, 5), st(2, 5)]), None);
+        assert_eq!(uid_counter(&[MailboxStatus::default()]), None);
+
+        // Compteur commun : un message arrivé ailleurs ne change plus l'empreinte du dossier.
+        let before = status_mark(&st(8, 348_089), UidCounter::Shared);
+        assert_eq!(before.as_deref(), Some("8/0/*/7/-"));
+        assert_eq!(status_mark(&st(8, 348_090), UidCounter::Shared), before);
+        assert_ne!(status_mark(&st(9, 348_090), UidCounter::Shared), before, "un message de plus dans le dossier");
+
+        // Le compte retient la sorte de compteur ; une lecture trop courte n'y change rien.
+        let account = ImapAccount::new(config("netcourrier"));
+        assert_eq!(account.uid_counter(), UidCounter::PerFolder);
+        account.note_uid_counter(&shared);
+        assert_eq!(account.uid_counter(), UidCounter::Shared);
+        account.note_uid_counter(&[st(1, 2)]);
+        assert_eq!(account.uid_counter(), UidCounter::Shared);
+        account.note_uid_counter(&[st(1912, 2000), st(8, 9), st(5, 6)]);
+        assert_eq!(account.uid_counter(), UidCounter::PerFolder);
+    }
+
+    #[test]
+    fn vs1_empreinte_et_age() {
+        let st = MailboxStatus { messages: 12, unseen: 2, uid_next: Some(40), uid_validity: Some(7), highest_modseq: None };
+        assert_eq!(status_mark(&st, UidCounter::PerFolder).as_deref(), Some("12/2/40/7/-"));
+        let modseq = MailboxStatus { highest_modseq: Some(90_000_000_000), ..st };
+        assert_eq!(status_mark(&modseq, UidCounter::PerFolder).as_deref(), Some("12/2/40/7/90000000000"));
+        // Sans UIDNEXT : une arrivée suivie d'une suppression passerait inaperçue.
+        assert_eq!(status_mark(&MailboxStatus { uid_next: None, ..st }, UidCounter::PerFolder), None);
+
+        assert!(needs_resync("12/2/40/7/-", None), "jamais relu");
+        assert!(!needs_resync("12/2/40/7/-", Some("12/2/40/7/-")), "inchangé : jamais relu, même longtemps après");
+        assert!(needs_resync("12/3/40/7/-", Some("12/2/40/7/-")), "un non-lu de plus");
+    }
+
+    /// Lot VS1 : tour de resynchronisation d'un compte à deux dossiers. INBOX
+    /// a la même empreinte que le serveur ; un message est arrivé dans
+    /// Archives depuis sa dernière relecture.
+    fn vs1_tour(after_full_pass: bool) -> (Vec<String>, Arc<Mutex<Cache>>) {
+        let cache = Arc::new(Mutex::new(Cache::in_memory().unwrap()));
+        let tree = build_folders("mailo", vec![entry("INBOX", &[]), entry("Archives", &[])]);
+        lock_cache(&cache).save_folders("mailo", &tree).unwrap();
+        let header = |uid: u32| Header {
+            uid,
+            from_name: String::new(),
+            from_email: "a@example.com".into(),
+            subject: format!("n° {uid}"),
+            preview: String::new(),
+            date: i64::from(uid),
+            flags: Flags::default(),
+            has_attachments: false,
+            thread: None,
+        };
+        {
+            let mut c = lock_cache(&cache);
+            for mailbox in ["INBOX", "Archives"] {
+                c.set_uid_validity("mailo", mailbox, 7).unwrap();
+                c.upsert_headers("mailo", mailbox, &[header(1), header(2)]).unwrap();
+            }
+            c.set_status_mark("mailo", "INBOX", "2/0/3/7/-").unwrap();
+            c.set_status_mark("mailo", "Archives", "2/0/3/7/-").unwrap();
+        }
+        let router = Router::new(vec![AccountConfig { offline_bodies: false, ..config("mailo") }], Arc::clone(&cache));
+        router.full_pass_done.store(after_full_pass, std::sync::atomic::Ordering::Relaxed);
+        let received = Arc::new(Mutex::new(Vec::new()));
+        let log = Arc::clone(&received);
+        let status = "* STATUS \"INBOX\" (MESSAGES 2 UNSEEN 0 UIDNEXT 3 UIDVALIDITY 7)\n\
+                      * STATUS \"Archives\" (MESSAGES 3 UNSEEN 1 UIDNEXT 4 UIDVALIDITY 7)";
+        TEST_SERVER.with(|s| *s.borrow_mut() = Some(Box::new(move || Scripted::with_status(status, &log))));
+        let mut done = false;
+        for _ in 0..20 {
+            match router.prefetch_step(true) {
+                Ok(report) if report.done => {
+                    done = true;
+                    break;
+                }
+                Ok(_) => {}
+                Err(e) => panic!("étape en erreur : {e}"),
+            }
+        }
+        TEST_SERVER.with(|s| *s.borrow_mut() = None);
+        assert!(done, "tour terminé");
+        assert!(router.full_pass_done.load(std::sync::atomic::Ordering::Relaxed), "tour complet noté");
+        let log = received.lock().unwrap().clone();
+        (log, cache)
+    }
+
+    #[test]
+    fn vs1_dossier_inchange_pas_relu() {
+        let (log, cache) = vs1_tour(true);
+        let has = |command: &str| log.iter().any(|c| c == command);
+        assert!(has("STATUS \"INBOX\"") && has("STATUS \"ARCHIVES\""), "un STATUS par dossier : {log:?}");
+        assert!(!has("SELECT \"INBOX\""), "INBOX inchangé, ni relu ni complété : {log:?}");
+        assert!(has("SELECT \"ARCHIVES\""), "Archives a changé : relu ({log:?})");
+        let archives = lock_cache(&cache).status_mark("mailo", "Archives").unwrap();
+        assert_eq!(archives.as_deref(), Some("3/1/4/7/-"), "empreinte du dossier relu enregistrée");
+        let inbox = lock_cache(&cache).status_mark("mailo", "INBOX").unwrap();
+        assert_eq!(inbox.as_deref(), Some("2/0/3/7/-"), "INBOX non relu : empreinte inchangée");
+    }
+
+    /// Lot VS4 : boîte affichée, synchronisée seulement si son empreinte a changé.
+    fn vs4_sync(stored: &str) -> (Vec<String>, Arc<Mutex<Cache>>) {
+        let cache = Arc::new(Mutex::new(Cache::in_memory().unwrap()));
+        {
+            let mut c = lock_cache(&cache);
+            c.set_uid_validity("mailo", "INBOX", 7).unwrap();
+            c.set_status_mark("mailo", "INBOX", stored).unwrap();
+        }
+        let router = Router::new(vec![config("mailo")], Arc::clone(&cache));
+        let received = Arc::new(Mutex::new(Vec::new()));
+        let log = Arc::clone(&received);
+        let status = "* STATUS \"INBOX\" (MESSAGES 2 UNSEEN 0 UIDNEXT 3 UIDVALIDITY 7)";
+        TEST_SERVER.with(|s| *s.borrow_mut() = Some(Box::new(move || Scripted::with_status(status, &log))));
+        let account = router.imap_account("mailo").unwrap();
+        let result = sync_if_changed(&account, &cache, "INBOX");
+        TEST_SERVER.with(|s| *s.borrow_mut() = None);
+        result.expect("synchronisation sans erreur");
+        let log = received.lock().unwrap().clone();
+        (log, cache)
+    }
+
+    #[test]
+    fn vs4_boite_affichee_inchangee_pas_relue() {
+        let (log, _) = vs4_sync("2/0/3/7/-");
+        assert!(log.iter().any(|c| c == "STATUS \"INBOX\""), "{log:?}");
+        assert!(!log.iter().any(|c| c.starts_with("SELECT")), "inchangée : pas de relecture ({log:?})");
+    }
+
+    #[test]
+    fn vs4_boite_affichee_changee_relue_et_empreinte_gardee() {
+        let (log, cache) = vs4_sync("1/0/2/7/-");
+        assert!(log.iter().any(|c| c == "SELECT \"INBOX\""), "changée : relue ({log:?})");
+        assert_eq!(lock_cache(&cache).status_mark("mailo", "INBOX").unwrap().as_deref(), Some("2/0/3/7/-"));
+    }
+
+    #[test]
+    fn vs1_premier_tour_relit_tout() {
+        // Premier tour depuis le lancement : INBOX, pourtant inchangé, est relu.
+        let (log, cache) = vs1_tour(false);
+        assert!(log.iter().any(|c| c == "SELECT \"INBOX\""), "tout est relu au premier tour : {log:?}");
+        let inbox = lock_cache(&cache).status_mark("mailo", "INBOX").unwrap();
+        assert_eq!(inbox.as_deref(), Some("2/0/3/7/-"), "empreinte enregistrée pour les tours suivants");
     }
 
     #[test]
@@ -4277,6 +5264,7 @@ mod tests {
         *guard(&router.prefetch) = Some(Prefetch {
             queue: ["mailo:INBOX".to_string()].into_iter().collect(),
             synced: HashSet::default(),
+            marks: std::collections::HashMap::new(),
             backfilled: HashSet::default(),
             resync: false,
             counts: std::collections::HashMap::new(),
@@ -4656,6 +5644,7 @@ mod tests {
         assert!(selected.get(1).is_some_and(|l| l.contains("Factures")), "puis par nom : {selected:?}");
         assert_eq!(report.results.len(), 1, "même Message-ID dans deux dossiers : un seul résultat");
         assert_eq!(report.unfinished, 1, "« Lent » non parcouru");
+        assert_eq!(report.unfinished_uncached, 0, "contenus gardés ici : la recherche dans le cache l'a parcouru");
         assert_eq!(report.errors.len(), 0, "{:?}", report.errors);
         // Le dossier lent fini, la connexion de synchronisation est rendue.
         std::thread::sleep(delay + std::time::Duration::from_millis(300));
@@ -4683,6 +5672,24 @@ mod tests {
         let sync = account.sync.try_lock().expect("connexion de synchronisation libre bien avant la fin du dossier lent");
         assert!(sync.is_none(), "connexion abandonnée : la réponse est restée à moitié lue");
         assert!(started.elapsed() < delay, "{:?}", started.elapsed());
+    }
+
+    #[test]
+    fn vt3_dossier_non_parcouru_signale_si_contenus_absents_d_ici() {
+        let cache = Arc::new(Mutex::new(Cache::in_memory().unwrap()));
+        let router = Router::new(vec![AccountConfig { offline_bodies: false, ..config("mailo") }], Arc::clone(&cache));
+        let account = Arc::clone(&router.all_accounts()[0]);
+        guard(&account.state).folders = build_folders("mailo", vec![entry("INBOX", &[]), entry("Lent", &[]), entry("Factures", &[])]);
+        let header = "Message-ID: <devis@x>\r\nSubject: Devis\r\n\r\n";
+        let fetch = format!("* 1 FETCH (UID 5 BODY[HEADER.FIELDS (MESSAGE-ID SUBJECT)] {{{}}}\r\n{header})\r\n", header.len());
+        let delay = std::time::Duration::from_millis(900);
+        let (session, _received) = Scripted::slow(Some(5), fetch, "Lent", delay);
+        *account.sync.lock().unwrap() = Some(session);
+
+        let report = router.search_within(&SearchQuery::parse("devis").unwrap(), std::time::Duration::from_millis(250));
+        assert_eq!(report.unfinished, 1, "« Lent » non parcouru");
+        assert_eq!(report.unfinished_uncached, 1, "contenus absents d'ici : seul le serveur pouvait le trouver");
+        std::thread::sleep(delay + std::time::Duration::from_millis(300));
     }
 
     #[test]
@@ -4918,5 +5925,37 @@ mod tests {
         assert_eq!(c.folders("a").unwrap().len(), 0);
         assert!(c.imap_ref(id).is_none());
         assert_eq!(c.accounts().unwrap().iter().map(|a| a.id.as_str()).collect::<Vec<_>>(), ["b"]);
+    }
+
+    #[test]
+    fn sp1_annuler_retrouve_le_message_par_son_message_id() {
+        // Constat de Fabrice (17 décembre 2026, Flatpak) : après le déplacement,
+        // l'identifiant d'avant ne désignait plus rien et « Annuler » échouait.
+        let cache = Arc::new(Mutex::new(Cache::in_memory().unwrap()));
+        let tree = build_folders("mailo", vec![entry("INBOX", &[]), entry("Junk", &["\\Junk"])]);
+        lock_cache(&cache).save_folders("mailo", &tree).unwrap();
+        let router = Router::new(vec![config("mailo")], Arc::clone(&cache));
+        let received = Arc::new(Mutex::new(Vec::new()));
+        let log = Arc::clone(&received);
+        TEST_SERVER.with(|s| *s.borrow_mut() = Some(Box::new(move || Scripted::open(Some(12), false, String::new(), &log))));
+        let moved = JunkUndo {
+            id: 999,
+            account: "mailo".into(),
+            key: "<sp1@example.com>".into(),
+            message_id: Some("<sp1@example.com>".into()),
+            from: "mailo:INBOX".into(),
+            to: Some("mailo:Junk".into()),
+            junk: true,
+        };
+        let without_id = JunkUndo { id: 998, message_id: None, ..moved.clone() };
+        let report = router.undo_junk(&Mutex::new(Journal::default()), &[moved, without_id]);
+        TEST_SERVER.with(|s| *s.borrow_mut() = None);
+
+        assert_eq!(report.failed.iter().map(|f| f.id).collect::<Vec<_>>(), [998], "sans Message-ID : introuvable ; {report:?}");
+        let received = received.lock().unwrap().clone();
+        assert!(received.iter().any(|c| c.starts_with("> UID SEARCH") && c.contains("sp1@example.com")), "cherché : {received:?}");
+        assert!(received.iter().any(|c| c.starts_with("> UID MOVE 12 ") && c.contains("INBOX")), "rendu : {received:?}");
+        let stores: Vec<&String> = received.iter().filter(|c| c.starts_with("> UID STORE")).collect();
+        assert!(stores.len() == 1 && stores[0].contains("-FLAGS.SILENT ($Junk)"), "un seul mot-clé retiré, en une commande : {stores:?}");
     }
 }

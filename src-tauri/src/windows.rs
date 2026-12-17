@@ -143,6 +143,10 @@ pub(crate) struct HeldSend {
     send_key: String,
     /// Délai en secondes.
     delay: u32,
+    /// Heure d'envoi réelle (millisecondes Unix), rendue par `send_message` :
+    /// le décompte de l'avis s'y cale (essai de BE1 du 14 décembre 2026).
+    #[serde(default)]
+    until: Option<i64>,
 }
 
 /// Compte rendu d'envoi relayé à la fenêtre principale (textes bornés).
@@ -156,6 +160,9 @@ pub(crate) struct SentReport {
 
 const MAX_EVENT_TEXT: usize = 500;
 const MAX_EVENT_IDS: usize = 10_000;
+/// Marge sur l'heure d'envoi annoncée : la boîte d'envoi arrondit à la
+/// seconde supérieure.
+const UNTIL_MARGIN_MS: i64 = 2_000;
 
 fn valid_event(event: &WindowEvent) -> bool {
     let short = |s: &Option<String>| s.as_ref().is_none_or(|s| s.chars().count() <= MAX_EVENT_TEXT);
@@ -170,7 +177,11 @@ fn valid_event(event: &WindowEvent) -> bool {
             // d'une fenêtre de rédaction ne reste pas affiché des heures.
             account_id.chars().count() <= MAX_EVENT_TEXT
                 && held.as_ref().is_none_or(|h| {
-                    h.send_key.chars().count() <= MAX_EVENT_TEXT && u64::from(h.delay) <= crate::outbox::MAX_DELAY.as_secs()
+                    h.send_key.chars().count() <= MAX_EVENT_TEXT
+                        && u64::from(h.delay) <= crate::outbox::MAX_DELAY.as_secs()
+                        && h.until.is_none_or(|until| {
+                            until <= crate::outbox::held_until_ms(crate::outbox::MAX_DELAY).saturating_add(UNTIL_MARGIN_MS)
+                        })
                 })
         }
     }
@@ -183,8 +194,9 @@ impl From<&crate::router::SendReport> for SentReport {
 }
 
 /// Message confié à l'envoi en arrière-plan et rendu à la rédaction, faute
-/// d'être parti (échec, ou annulation pendant son délai) ; aussi la forme
-/// d'un message programmé dans le cache (lot W2).
+/// d'être parti (échec, ou annulation pendant son délai). Ses numéros de
+/// message ne valent que pour la session en cours : la boîte d'envoi le garde
+/// sous une autre forme (`outbox::Queued`, lot BE1).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Returned {
@@ -241,6 +253,35 @@ pub(crate) fn scheduled_changed(app: &AppHandle, send_at: Option<i64>) {
         send_at: Option<i64>,
     }
     if let Err(e) = app.emit_to(MAIN, WINDOW_EVENT, ScheduledChanged { send_at }) {
+        crate::diag::report(&e);
+    }
+}
+
+/// Envoi différé après un échec passager (lot BE2), pour la fenêtre
+/// principale : avis « nouvel essai à … » et liste « À envoyer » relue.
+pub(crate) fn send_deferred(app: &AppHandle, account_id: &str, retry_at: i64, error: &str) {
+    #[derive(Debug, Clone, Serialize)]
+    #[serde(tag = "type", rename = "sendDeferred", rename_all = "camelCase")]
+    struct SendDeferred<'a> {
+        account_id: &'a str,
+        /// Heure du nouvel essai, en secondes Unix.
+        retry_at: i64,
+        error: &'a str,
+    }
+    if let Err(e) = app.emit_to(MAIN, WINDOW_EVENT, SendDeferred { account_id, retry_at, error }) {
+        crate::diag::report(&e);
+    }
+}
+
+/// Envoi en échec définitif gardé par la boîte d'envoi (lot BE2) : la
+/// fenêtre principale le reprend (`take_failed_sends`) et rouvre la rédaction.
+/// Un avis perdu (fenêtre pas encore prête) n'égare rien : elle les reprend
+/// aussi à son ouverture.
+pub(crate) fn outbox_failed(app: &AppHandle) {
+    #[derive(Debug, Clone, Serialize)]
+    #[serde(tag = "type", rename = "outboxFailed")]
+    struct OutboxFailed {}
+    if let Err(e) = app.emit_to(MAIN, WINDOW_EVENT, OutboxFailed {}) {
         crate::diag::report(&e);
     }
 }
@@ -555,6 +596,7 @@ mod tests {
         allowed_window, boot_settings, forget, grant, granted_sources, may_open, may_reuse, preview_label, preview_target, remember_boot,
         take_boot, valid_event, WindowBoot, WindowEvent,
     };
+    use std::time::Duration;
 
     #[test]
     fn fenetre_de_message_ne_confie_que_son_message() {
@@ -625,6 +667,11 @@ mod tests {
         let held = |delay: u32| format!(r#"{{"type":"sending","accountId":"a","held":{{"sendKey":"k","delay":{delay}}}}}"#);
         assert!(valid_event(&serde_json::from_str(&held(30)).unwrap()), "30 s acceptées");
         assert!(!valid_event(&serde_json::from_str(&held(31)).unwrap()), "au-delà, refusé");
+        // Heure d'envoi réelle (essai de BE1) : au plus 30 s plus tard, à la marge d'arrondi près.
+        let until = |ms: i64| format!(r#"{{"type":"sending","accountId":"a","held":{{"sendKey":"k","delay":10,"until":{ms}}}}}"#);
+        let soon = crate::outbox::held_until_ms(Duration::from_secs(10));
+        assert!(valid_event(&serde_json::from_str(&until(soon)).unwrap()), "dans 10 s : accepté");
+        assert!(!valid_event(&serde_json::from_str(&until(soon + 3_600_000)).unwrap()), "dans une heure : refusé");
         assert!(valid_event(&serde_json::from_str(r#"{"type":"sending","accountId":"a"}"#).unwrap()), "envoi immédiat, sans délai");
         // Lot AG : agenda changé dans la fenêtre d'un message.
         assert_eq!(serde_json::from_str::<WindowEvent>(r#"{"type":"pim"}"#).unwrap(), WindowEvent::Pim);

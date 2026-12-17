@@ -162,6 +162,16 @@ export function ContextMenu({ x, y, items, onClose }: Props) {
       }
       return;
     }
+    // Lettre tapée alors qu'un sous-menu à champ de saisie est ouvert (Déplacer) :
+    // elle va dans ce champ, sans avoir à cliquer dedans d'abord.
+    if (openItem?.panel && e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      const field = panelRef.current?.querySelector<HTMLInputElement | HTMLTextAreaElement>("input:not([disabled]), textarea:not([disabled])");
+      if (field) {
+        // Focus déplacé avant la saisie : le caractère entre dans le champ.
+        field.focus();
+        return;
+      }
+    }
     const list = enabledItems();
     const at = list.indexOf(target as HTMLButtonElement);
     const go = (i: number) => {

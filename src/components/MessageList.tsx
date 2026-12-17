@@ -12,7 +12,8 @@ import {
   ToolbarButton,
 } from "@fluentui/react-components";
 import { Icon } from "../icons";
-import { memo, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { defaultRangeExtractor, useVirtualizer, type Range } from "@tanstack/react-virtual";
 import { groupByDate, listDate } from "../format";
 import { useGeneral } from "../general";
 import { shortcut } from "../shortcuts";
@@ -78,6 +79,10 @@ interface Props {
   onMenuFlag: (m: MessageSummary) => void;
   /** Clic droit › Supprimer (ce message, ou la sélection qui le contient). */
   onMenuDelete: (m: MessageSummary) => void;
+  /** Clic droit › Signaler comme indésirable, ou Ce n'est pas un indésirable (lot SP1). */
+  onMenuJunk: (m: MessageSummary) => void;
+  /** Le message (ou la sélection qui le contient) est dans le dossier des indésirables. */
+  junkShown: (m: MessageSummary) => boolean;
   /**
    * Clic droit › Déplacer vers… : sous-menu de choix du dossier, pour le
    * message ou la sélection qui le contient (lot Q) ; `close` ferme le menu.
@@ -103,8 +108,14 @@ interface Props {
   onExport: (m: MessageSummary) => void;
   /** Entrée dans la recherche : recherche dans tous les dossiers de tous les comptes. */
   onSearchSubmit: (query: string) => void;
-  /** Résultats de recherche affichés à la place du dossier. */
-  searchMode: { query: string; searching: boolean } | null;
+  /**
+   * Résultats de recherche affichés à la place du dossier : `more`, la
+   * recherche dans le cache a une suite ; `withoutBody`, messages sans leur
+   * contenu sur cet ordinateur (lot VT3).
+   */
+  searchMode: { query: string; searching: boolean; more?: boolean; withoutBody?: number } | null;
+  /** Bout de la liste atteint : suite des résultats de recherche (lot VT3). */
+  onEndReached?: () => void;
   onCloseSearch: () => void;
   /** Nom de la recherche enregistrée affichée (lot DR), à la place de la recherche. */
   savedSearchName?: string;
@@ -128,7 +139,31 @@ function setDragGhost(dt: DataTransfer, label: string) {
   setTimeout(() => ghost.remove(), 0);
 }
 
-const PAGE = 150;
+/**
+ * Liste dessinée par fenêtre (lot VT1) : seules les lignes visibles, et
+ * quelques-unes autour, sont dans la page. Hauteurs estimées avant d'être
+ * mesurées : une ligne de message (trois lignes de texte), un intertitre de date.
+ */
+const ROW_ESTIMATE = 78;
+const LABEL_ESTIMATE = 30;
+/** Lignes dessinées au-delà de la partie visible, de chaque côté. */
+const OVERSCAN = 12;
+/** Lignes restantes sous la vue quand la suite d'une recherche est demandée (lot VT3). */
+const END_MARGIN = 20;
+
+/** Élément de la liste : un intertitre de date, ou un message. */
+type ListItem = { kind: "label"; label: string } | { kind: "row"; m: MessageSummary };
+
+/** Première ligne de chaque année, dans l'ordre de la liste (réglette des années, lot VT1). */
+function yearStarts(items: ListItem[]): { year: number; index: number }[] {
+  const out: { year: number; index: number }[] = [];
+  items.forEach((item, index) => {
+    if (item.kind !== "row") return;
+    const year = new Date(item.m.date * 1000).getFullYear();
+    if (out[out.length - 1]?.year !== year) out.push({ year, index });
+  });
+  return out;
+}
 
 /** Rend le focus à la liste qui porte la ligne (`aria-activedescendant`). */
 function focusList(row: HTMLElement) {
@@ -346,14 +381,30 @@ export function MessageList(p: Props) {
   const general = useGeneral();
   const stamp = `${general.timeFormat}|${general.dateFormat}`;
   const grouped = p.sort === "date-desc";
-  // Affichage progressif : les premières lignes tout de suite, la suite en défilant.
-  const [limit, setLimit] = useState(PAGE);
-  const listKey = `${p.folder?.id ?? ""}|${p.searchMode?.query ?? ""}`;
-  useEffect(() => setLimit(PAGE), [listKey]);
-  const shown = useMemo(() => p.messages.slice(0, limit), [p.messages, limit]);
+  // Lot VT1 : toute la liste est connue, seule la partie visible est dessinée.
   const groups = useMemo(
-    () => (grouped ? groupByDate(shown) : [{ label: "", items: shown }]),
-    [grouped, shown],
+    () => (grouped ? groupByDate(p.messages) : [{ label: "", items: p.messages }]),
+    [grouped, p.messages],
+  );
+  const items = useMemo<ListItem[]>(
+    () => groups.flatMap((g): ListItem[] => [...(g.label ? [{ kind: "label" as const, label: g.label }] : []), ...g.items.map((m) => ({ kind: "row" as const, m }))]),
+    [groups],
+  );
+  /** Rang de chaque message dans `items`. */
+  const itemIndex = useMemo(() => {
+    const map = new Map<number, number>();
+    items.forEach((item, i) => {
+      if (item.kind === "row") map.set(item.m.id, i);
+    });
+    return map;
+  }, [items]);
+  // Réglette des années (lot VT1) : dans un dossier créé par l'utilisateur seulement
+  // (jamais la réception, les envoyés, une vue unifiée ou une recherche : choix de
+  // Fabrice), triée par date, sur plusieurs années.
+  const railable = p.folder?.role === "custom" && !isUnified(p.folder.id) && p.searchMode === null;
+  const years = useMemo(
+    () => (railable && (p.sort === "date-desc" || p.sort === "date-asc") ? yearStarts(items) : []),
+    [items, p.sort, railable],
   );
   const selectedSet = useMemo(() => new Set(p.selectedIds), [p.selectedIds]);
   /**
@@ -365,6 +416,52 @@ export function MessageList(p: Props) {
   const [activeId, setActiveId] = useState<number | null>(null);
   const active = activeId !== null && p.messages.some((m) => m.id === activeId) ? activeId : (p.selectedIds[p.selectedIds.length - 1] ?? null);
   const order = useMemo(() => groups.flatMap((g) => g.items), [groups]);
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const activeIndex = active === null ? undefined : itemIndex.get(active);
+  // La ligne active reste dessinée même hors de vue : `aria-activedescendant` la désigne.
+  const rangeExtractor = useCallback(
+    (range: Range) => {
+      const indexes = defaultRangeExtractor(range);
+      return activeIndex === undefined || indexes.includes(activeIndex) ? indexes : [...indexes, activeIndex].sort((a, b) => a - b);
+    },
+    [activeIndex],
+  );
+  const virtualizer = useVirtualizer({
+    count: items.length,
+    getScrollElement: () => scrollRef.current,
+    estimateSize: (i) => (items[i]?.kind === "label" ? LABEL_ESTIMATE : ROW_ESTIMATE),
+    getItemKey: (i) => {
+      const item = items[i];
+      return item?.kind === "row" ? item.m.id : `label-${item?.label ?? i}`;
+    },
+    overscan: OVERSCAN,
+    rangeExtractor,
+  });
+  // Bout de la liste en vue : suite des résultats demandée (lot VT3).
+  const lastShown = virtualizer.range?.endIndex ?? -1;
+  const { onEndReached } = p;
+  useEffect(() => {
+    if (onEndReached && items.length > 0 && lastShown >= items.length - END_MARGIN) onEndReached();
+  }, [onEndReached, lastShown, items.length]);
+  // Année de la première ligne visible, mise en avant dans la réglette.
+  const firstVisible = virtualizer.getVirtualItems().find((v) => items[v.index]?.kind === "row" && v.end > (virtualizer.scrollOffset ?? 0));
+  const firstItem = firstVisible ? items[firstVisible.index] : undefined;
+  const currentYear = firstItem?.kind === "row" ? new Date(firstItem.m.date * 1000).getFullYear() : undefined;
+  // Réglette montrée au survol, et pendant un moment après chaque défilement.
+  const wrapRef = useRef<HTMLDivElement>(null);
+  const railTimer = useRef<number | undefined>(undefined);
+  const showRail = () => {
+    const wrap = wrapRef.current;
+    if (!wrap || years.length < 2) return;
+    wrap.classList.add("scrolling");
+    window.clearTimeout(railTimer.current);
+    railTimer.current = window.setTimeout(() => wrap.classList.remove("scrolling"), 1500);
+  };
+  /** Amène le message `id` dans la partie visible de la liste. */
+  const reveal = (id: number) => {
+    const i = itemIndex.get(id);
+    if (i !== undefined) virtualizer.scrollToIndex(i, { align: "auto" });
+  };
   // Gestionnaires stables : une ligne ne se redessine que si son message ou sa sélection change.
   const live = useRef(p);
   live.current = p;
@@ -424,6 +521,11 @@ export function MessageList(p: Props) {
         ? [{ label: t("Me prévenir si pas de réponse"), icon: <Icon name="later-due" size={16} />, panel: (close: () => void) => p.followUpPanel?.(m, close) }]
         : []),
       { label: t("Enregistrer (.eml)"), icon: <Icon name="save" size={16} />, onClick: () => p.onExport(m) },
+      p.junkShown(m)
+        ? { label: t("Ce n'est pas un indésirable"), icon: <Icon name="not-junk" size={16} />, keys: shortcut("junk")?.keys(),
+            ariaKeys: shortcut("junk")?.aria, onClick: () => p.onMenuJunk(m) }
+        : { label: t("Signaler comme indésirable"), icon: <Icon name="junk" size={16} />, keys: shortcut("junk")?.keys(),
+            ariaKeys: shortcut("junk")?.aria, onClick: () => p.onMenuJunk(m) },
       ...(p.restorable(m) ? [{ label: t("Restaurer"), icon: <Icon name="undo" size={16} />, onClick: () => p.onMenuRestore(m) }] : []),
       { label: t("Supprimer"), icon: <Icon name="delete" size={16} />, danger: true, keys: shortcut("delete")?.keys(),
         ariaKeys: shortcut("delete")?.aria, onClick: () => p.onMenuDelete(m) },
@@ -515,6 +617,7 @@ export function MessageList(p: Props) {
       </div>
 
       {p.searchMode ? (
+        <>
         <div className="list-header search-header">
           <Text weight="semibold" size={400} truncate wrap={false} title={p.searchMode.query}>
             {p.savedSearchName ?? t("Résultats pour « {query} »", { query: p.searchMode.query })}
@@ -522,9 +625,11 @@ export function MessageList(p: Props) {
           <span className="list-account">
             {p.searchMode.searching
               ? t("Recherche sur les serveurs…")
-              : p.messages.length > 1
-                ? t("{n} trouvés", { n: p.messages.length })
-                : t("{n} trouvé", { n: p.messages.length })}
+              : p.searchMode.more
+                ? t("Plus de {n} trouvés", { n: p.messages.length })
+                : p.messages.length > 1
+                  ? t("{n} trouvés", { n: p.messages.length })
+                  : t("{n} trouvé", { n: p.messages.length })}
           </span>
           {p.searchMode.searching && <LibrixSpinner className="list-sync" size={14} aria-label={t("Recherche")} />}
           {p.onSaveSearch && (
@@ -536,6 +641,16 @@ export function MessageList(p: Props) {
             <Icon name="close" size={16} />
           </button>
         </div>
+        {(p.searchMode.withoutBody ?? 0) > 0 && (
+          <div className="search-note" role="note">
+            {p.searchMode.withoutBody === 1
+              ? t("Un message n'a pas son contenu sur cet ordinateur : ici, seuls son objet, son expéditeur et ses destinataires sont parcourus.")
+              : t("{n} messages n'ont pas leur contenu sur cet ordinateur : ici, seuls leur objet, leur expéditeur et leurs destinataires sont parcourus.", {
+                  n: (p.searchMode.withoutBody ?? 0).toLocaleString(),
+                })}
+          </div>
+        )}
+        </>
       ) : (
       <div className="list-header">
         <Text weight="semibold" size={400} truncate wrap={false}>
@@ -560,6 +675,7 @@ export function MessageList(p: Props) {
       </div>
       )}
 
+      <div className="list-scroll-wrap" ref={wrapRef}>
       <div
         className="list-scroll"
         role="listbox"
@@ -574,9 +690,7 @@ export function MessageList(p: Props) {
             if (!m) return;
             e.preventDefault();
             actions.select(m.id, e.shiftKey ? "range" : "single");
-            document.getElementById(rowId(m.id))?.scrollIntoView({ block: "nearest" });
-            // Fin des lignes affichées : la suite est ajoutée.
-            if (i >= order.length - 5 && limit < p.messages.length) setLimit((l) => l + PAGE);
+            reveal(m.id);
           };
           const current = index >= 0 ? order[index] : undefined;
           switch (e.key) {
@@ -626,12 +740,8 @@ export function MessageList(p: Props) {
               break;
           }
         }}
-        onScroll={(e) => {
-          const el = e.currentTarget;
-          if (limit < p.messages.length && el.scrollTop + el.clientHeight > el.scrollHeight - 1500) {
-            setLimit((l) => l + PAGE);
-          }
-        }}
+        ref={scrollRef}
+        onScroll={showRail}
       >
         {!searching && p.loading && p.messages.length === 0 && (
           <LibrixSpinner className="list-loading" size={22} label={t("Synchronisation…")} />
@@ -645,27 +755,60 @@ export function MessageList(p: Props) {
           </div>
         )}
 
-        {groups.map((g) => (
-          <div key={g.label || "all"} role="group" aria-label={g.label || undefined}>
-            {g.label && <div className="group-label">{g.label}</div>}
-            {g.items.map((m) => (
-              <Row
-                key={m.id}
-                m={m}
-                selected={selectedSet.has(m.id)}
-                active={m.id === active}
-                selectionSize={p.selectedIds.length}
-                ownerColor={unified ? accountById.get(m.accountId)?.color : undefined}
-                ownerName={unified ? accountById.get(m.accountId)?.name : undefined}
-                folderText={searching ? p.folderLabel(m.folderId) : undefined}
-                thread={p.threads?.get(m.id)}
-                labels={p.labelViews}
-                actions={actions}
-                stamp={stamp}
-              />
-            ))}
+        {/* Lot VT1 : seules les lignes visibles sont dessinées, à leur place dans toute la hauteur de la liste. */}
+        {items.length > 0 && (
+          <div className="list-window" style={{ height: virtualizer.getTotalSize() }}>
+            {virtualizer.getVirtualItems().map((v) => {
+              const item = items[v.index];
+              if (!item) return null;
+              return (
+                <div key={v.key} data-index={v.index} ref={virtualizer.measureElement} className="list-slot" style={{ transform: `translateY(${v.start}px)` }}>
+                  {item.kind === "label" ? (
+                    <div className="group-label">{item.label}</div>
+                  ) : (
+                    <Row
+                      m={item.m}
+                      selected={selectedSet.has(item.m.id)}
+                      active={item.m.id === active}
+                      selectionSize={p.selectedIds.length}
+                      ownerColor={unified ? accountById.get(item.m.accountId)?.color : undefined}
+                      ownerName={unified ? accountById.get(item.m.accountId)?.name : undefined}
+                      folderText={searching ? p.folderLabel(item.m.folderId) : undefined}
+                      thread={p.threads?.get(item.m.id)}
+                      labels={p.labelViews}
+                      actions={actions}
+                      stamp={stamp}
+                    />
+                  )}
+                </div>
+              );
+            })}
           </div>
-        ))}
+        )}
+      </div>
+      {years.length > 1 && (
+        <nav className="year-rail" aria-label={t("Aller à une année")}>
+          {years.map((y) => (
+            <button
+              key={y.year}
+              type="button"
+              aria-current={y.year === currentYear ? "true" : undefined}
+              onClick={() => virtualizer.scrollToIndex(y.index, { align: "start" })}
+            >
+              {y.year}
+            </button>
+          ))}
+          <button
+            type="button"
+            className="year-rail-end"
+            aria-label={p.sort === "date-asc" ? t("Le plus récent") : t("Le plus ancien")}
+            title={p.sort === "date-asc" ? t("Le plus récent") : t("Le plus ancien")}
+            onClick={() => virtualizer.scrollToIndex(items.length - 1, { align: "end" })}
+          >
+            <Icon name="chevron-down" size={20} />
+          </button>
+        </nav>
+      )}
       </div>
       {menu && <ContextMenu x={menu.x} y={menu.y} items={menuItems(menu.m)} onClose={() => setMenu(null)} />}
     </section>

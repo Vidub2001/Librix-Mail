@@ -56,13 +56,12 @@ Les versions sont construites à partir de ce dépôt par GitHub Actions. Chacun
 
 Les fichiers Windows ne sont pas encore signés : Windows peut afficher un avertissement à la première installation.
 
-Flatpak : `flatpak install --user ./Librix.Mail_x86_64.flatpak`. Snap : connecter ensuite le trousseau et l'instance unique,
-`sudo snap connect librixmail:password-manager-service` et
-`sudo snap connect librixmail:single-instance-plug librixmail:single-instance`.
+Flatpak : `flatpak install --user ./Librix.Mail_x86_64.flatpak`. Snap : connecter ensuite le trousseau,
+`sudo snap connect librixmail:password-manager-service`.
 Les données du Flatpak et du Snap sont séparées de celles du `.deb` : pour passer de l'un à l'autre,
 exportez une sauvegarde (Paramètres › Sauvegarde) puis importez-la dans la nouvelle installation.
 
-> **État :** version 0.7.2, utilisée tous les jours par son auteur. Les retours et signalements sont les bienvenus.
+> **État :** version 0.8.0, utilisée tous les jours par son auteur. Les retours et signalements sont les bienvenus.
 
 ## Fonctionnalités
 
@@ -132,7 +131,17 @@ exportez une sauvegarde (Paramètres › Sauvegarde) puis importez-la dans la no
   dossier dans le compte choisi.
 - Import et export des messages : un message en `.eml`, un dossier en `.mbox` (Téléchargements) ; import de `.eml` et `.mbox` (y compris ceux exportés par d'autres logiciels de messagerie) dans le dossier choisi.
 - Import et export des agendas (`.ics`) et des carnets d'adresses (`.vcf`), sans doublon à un second import.
-- Recherche dans tous les dossiers de tous les comptes, contenu compris, avec critères : `de:`, `à:`, `objet:`, `avant:16/11/2026`, `après:`, `est:nonlu`, `est:indicateur`, `avec:pj`, `"phrase exacte"`, `-mot` pour exclure.
+- Recherche dans tous les dossiers de tous les comptes, contenu compris, avec critères : `de:`, `à:`, `objet:`, `avant:16/11/2026`, `après:`, `est:nonlu`, `est:indicateur`, `avec:pj`, `"phrase exacte"`, `-mot` pour exclure. Le contenu des messages gardés sur l'ordinateur est indexé dans le cache chiffré ; les résultats arrivent par pages, sans limite.
+- **Grands dossiers** : la liste ne dessine que ce qui se voit ; un dossier de plusieurs dizaines
+  de milliers de messages s'ouvre et défile aussitôt, avec une réglette des années pour aller à
+  une année. Sélection, Ctrl+A et déplacement en masse marchent sur tout le dossier.
+- **Courrier indésirable** : « Signaler comme indésirable » et « Ce n'est pas un indésirable »
+  (Maj+J), avec « Annuler ». Un filtre local apprend de vos signalements (ou de vos dossiers, sur
+  demande), sans IA ni requête vers un tiers, et range les nouveaux indésirables après 20
+  signalements dans chaque sens ; jamais un contact, une adresse à qui vous avez écrit, ni un
+  message à signature vérifiée. Vos règles passent avant.
+- **Émoticônes** dans la rédaction : sélecteur (Ctrl+Maj+E) avec recherche, récentes et couleur
+  de peau ; `:)`, `<3` ou `lol` tapés dans le corps deviennent des émoticônes.
 - Nouveaux messages en temps réel (IMAP IDLE) et notifications du bureau ; synchronisation
   automatique réglable, incrémentale sur les serveurs CONDSTORE / QRESYNC (rapide sur les grands
   dossiers).

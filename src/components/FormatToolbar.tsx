@@ -13,6 +13,7 @@ import {
   PopoverTrigger,
 } from "@fluentui/react-components";
 import { Icon } from "../icons";
+import { EmojiPicker } from "./EmojiPicker";
 import { useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { QUOTE_STYLE } from "../compose";
 import { colorName } from "../colors";
@@ -44,6 +45,12 @@ interface Props {
   templates?: { id: string; label: string }[];
   /** Insère le modèle choisi, à l'endroit du curseur. */
   onTemplate?: (templateId: string) => void;
+  /** Champ de l'objet : une émoticône y va s'il était le dernier champ utilisé (lot EM1). */
+  subject?: RefObject<HTMLInputElement>;
+  /** Nouvel objet, émoticône insérée. */
+  onSubjectChange?: (value: string) => void;
+  /** Ctrl+Maj+E ouvre le sélecteur d'émoticônes (fenêtre de rédaction). */
+  emojiShortcut?: boolean;
 }
 
 /**
@@ -65,6 +72,9 @@ export function FormatToolbar({
   onSignature,
   templates = [],
   onTemplate,
+  subject,
+  onSubjectChange,
+  emojiShortcut = false,
 }: Props) {
   /** Dernière sélection dans l'éditeur : les menus prennent le focus, on la restaure. */
   const saved = useRef<Range | null>(null);
@@ -75,6 +85,9 @@ export function FormatToolbar({
   const [linkOpen, setLinkOpen] = useState(false);
   const [linkUrl, setLinkUrl] = useState("https://");
   const [insertOpen, setInsertOpen] = useState(false);
+  const [emojiOpen, setEmojiOpen] = useState(false);
+  /** Dernier champ utilisé : l'émoticône y est insérée (lot EM1). */
+  const lastField = useRef<"body" | "subject">("body");
 
   const inEditor = (node: Node | null) => !!node && !!editor.current && editor.current.contains(node);
 
@@ -112,6 +125,31 @@ export function FormatToolbar({
       sel.addRange(saved.current);
     }
   };
+
+  // Suit le dernier champ utilisé, corps ou objet.
+  useEffect(() => {
+    const onFocus = (e: FocusEvent) => {
+      const target = e.target instanceof Node ? e.target : null;
+      if (target && subject?.current === target) lastField.current = "subject";
+      else if (inEditor(target)) lastField.current = "body";
+    };
+    document.addEventListener("focusin", onFocus);
+    return () => document.removeEventListener("focusin", onFocus);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [subject]);
+
+  // Ctrl+Maj+E : sélecteur d'émoticônes (fenêtre de rédaction seulement).
+  useEffect(() => {
+    if (!emojiShortcut) return;
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "e") {
+        e.preventDefault();
+        setEmojiOpen(true);
+      }
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [emojiShortcut]);
 
   const exec = (command: string, value?: string) => {
     restore();
@@ -188,6 +226,61 @@ export function FormatToolbar({
   };
 
   const keep = (e: React.MouseEvent) => e.preventDefault();
+
+  /** Rend le focus au dernier champ utilisé, objet ou corps. */
+  const backToField = () => {
+    const input = subject?.current;
+    if (lastField.current === "subject" && input) input.focus();
+    else restore();
+  };
+
+  /** Émoticône insérée au curseur du dernier champ utilisé (lot EM1). */
+  const insertEmoji = (emoji: string) => {
+    setEmojiOpen(false);
+    const input = subject?.current;
+    if (lastField.current === "subject" && input && onSubjectChange) {
+      const start = input.selectionStart ?? input.value.length;
+      const end = input.selectionEnd ?? start;
+      onSubjectChange(input.value.slice(0, start) + emoji + input.value.slice(end));
+      const caret = start + emoji.length;
+      requestAnimationFrame(() => {
+        input.focus();
+        input.setSelectionRange(caret, caret);
+      });
+      return;
+    }
+    exec("insertText", emoji);
+  };
+
+  const emojiTool = (
+    <Popover
+      open={emojiOpen}
+      onOpenChange={(_, d) => {
+        setEmojiOpen(d.open);
+        if (!d.open) backToField();
+      }}
+      positioning="below-start"
+      trapFocus
+    >
+      <PopoverTrigger disableButtonEnhancement>
+        <button
+          type="button"
+          className="fmt-btn"
+          title={t("Insérer une émoticône (Ctrl+Maj+E)")}
+          aria-label={t("Insérer une émoticône")}
+          aria-keyshortcuts={emojiShortcut ? "Control+Shift+E" : undefined}
+          disabled={disabled}
+          onMouseDown={keep}
+        >
+          <Icon name="emoji" />
+          <span className="fmt-label">{t("Émoticônes")}</span>
+        </button>
+      </PopoverTrigger>
+      <PopoverSurface className="fmt-emoji">
+        <EmojiPicker onPick={insertEmoji} />
+      </PopoverSurface>
+    </Popover>
+  );
 
   /** Bouton icône + libellé, qui ne prend pas le focus (la sélection reste en place). */
   const tool = (id: string, icon: ReactNode, label: string, onClick: () => void, title = label) => (
@@ -301,13 +394,12 @@ export function FormatToolbar({
   if (plain) {
     return (
       <div className="fmt-bar" role="toolbar" aria-label={t("Mise en forme")}>
-        {(onAttach || signatureTool || templateTool) && (
-          <div className="fmt-group">
-            {onAttach && tool("attach", <Icon name="attachment" />, t("Pièce jointe"), onAttach, t("Joindre des fichiers"))}
-            {signatureTool}
-            {templateTool}
-          </div>
-        )}
+        <div className="fmt-group">
+          {onAttach && tool("attach", <Icon name="attachment" />, t("Pièce jointe"), onAttach, t("Joindre des fichiers"))}
+          {signatureTool}
+          {templateTool}
+          {emojiTool}
+        </div>
         {formatSwitch}
       </div>
     );
@@ -437,6 +529,7 @@ export function FormatToolbar({
         {onAttach && tool("attach", <Icon name="attachment" />, t("Pièce jointe"), onAttach, t("Joindre des fichiers"))}
         {signatureTool}
         {templateTool}
+        {emojiTool}
         {tool("quote", <Icon name="quote" />, t("Citation"), toggleQuote)}
         {tool("clear", <Icon name="clear-format" />, t("Effacer"), clearFormatting, t("Effacer la mise en forme"))}
       </div>

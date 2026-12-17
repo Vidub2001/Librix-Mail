@@ -148,6 +148,10 @@ pub struct MailboxStatus {
     pub uid_next: Option<u32>,
     /// Validité des UID (`UIDVALIDITY`) : s'il change, les UID connus ne valent plus.
     pub uid_validity: Option<u32>,
+    /// Plus grand MODSEQ du dossier (`HIGHESTMODSEQ`, RFC 7162), demandé
+    /// seulement aux serveurs CONDSTORE ; `None` aussi pour un dossier sans
+    /// MODSEQ (le serveur répond 0).
+    pub highest_modseq: Option<u64>,
 }
 
 /// Réponse à `SELECT` : état du dossier sélectionné.
@@ -434,6 +438,10 @@ fn parse_status(r: &Response) -> Option<(String, MailboxStatus)> {
         let (Some(k), Some(v)) = (pair[0].text(), pair.get(1).and_then(Token::number)) else {
             continue;
         };
+        if k.eq_ignore_ascii_case("HIGHESTMODSEQ") {
+            st.highest_modseq = Some(v).filter(|m| *m > 0);
+            continue;
+        }
         let v = u32::try_from(v).unwrap_or(u32::MAX);
         match k.to_ascii_uppercase().as_str() {
             "MESSAGES" => st.messages = v,
@@ -1006,11 +1014,15 @@ impl<S: Read + Write> Client<S> {
         if mailboxes.is_empty() {
             return Ok(Vec::new());
         }
+        // HIGHESTMODSEQ : seulement si le serveur annonce CONDSTORE (RFC 7162 §3.1.6),
+        // sinon il refuserait la commande entière.
+        let items =
+            if self.condstore() { "MESSAGES UNSEEN UIDNEXT UIDVALIDITY HIGHESTMODSEQ" } else { "MESSAGES UNSEEN UIDNEXT UIDVALIDITY" };
         let mut tags = Vec::with_capacity(mailboxes.len());
         let mut batch = Vec::new();
         for mailbox in mailboxes {
             let tag = self.next_tag();
-            batch.extend_from_slice(format!("{tag} STATUS {} (MESSAGES UNSEEN UIDNEXT UIDVALIDITY)\r\n", quote(mailbox)).as_bytes());
+            batch.extend_from_slice(format!("{tag} STATUS {} ({items})\r\n", quote(mailbox)).as_bytes());
             tags.push(tag);
         }
         self.conn.write_all(&batch)?;
@@ -1042,6 +1054,25 @@ impl<S: Read + Write> Client<S> {
             .zip(&tags)
             .map(|(m, tag)| if refused.contains(tag) { None } else { Some(found.remove(m).unwrap_or_default()) })
             .collect())
+    }
+
+    /// Ferme le dossier sélectionné sans rien supprimer (`UNSELECT`, RFC 3691),
+    /// à la différence de `CLOSE` qui efface les messages marqués `\Deleted`.
+    /// Rend `false`, sans rien envoyer, si le serveur n'annonce pas `UNSELECT`.
+    ///
+    /// # Errors
+    ///
+    /// Connexion perdue ([`Error::Io`], [`Error::Bye`]), commande refusée par le
+    /// serveur ([`Error::No`], [`Error::Bad`]) ou réponse illisible ([`Error::Protocol`]).
+    pub fn unselect(&mut self) -> Result<bool> {
+        if !self.has_capability("UNSELECT") {
+            return Ok(false);
+        }
+        self.run("UNSELECT")?;
+        self.selected = None;
+        self.selected_validity = None;
+        self.selected_permanent = None;
+        Ok(true)
     }
 
     /// Sélectionne un dossier (`SELECT`) et rend ses compteurs.
@@ -1531,6 +1562,38 @@ mod tests {
         assert!(sent.starts_with("F0001 STATUS \"INBOX\""), "{sent}");
         // Les commandes suivantes reprennent la numérotation.
         assert_eq!(c.next_tag(), "F0004");
+        assert!(!sent.contains("HIGHESTMODSEQ"), "serveur sans CONDSTORE : {sent}");
+        assert_eq!(out[0].as_ref().and_then(|s| s.highest_modseq), None);
+    }
+
+    #[test]
+    fn vs1_unselect_only_when_announced() {
+        let (mut c, sent) = scripted("F0001 OK done\r\n");
+        assert!(!c.unselect().unwrap(), "sans UNSELECT annoncé : rien n'est envoyé");
+        assert!(sent.borrow().is_empty());
+        c.capabilities = vec!["IMAP4rev1".into(), "UNSELECT".into()];
+        c.selected = Some("INBOX".into());
+        assert!(c.unselect().unwrap());
+        assert_eq!(c.selected(), None);
+        assert_eq!(String::from_utf8_lossy(&sent.borrow()), "F0001 UNSELECT\r\n");
+    }
+
+    #[test]
+    fn vs1_status_asks_highestmodseq_of_a_condstore_server() {
+        let (mut c, sent) = scripted(
+            "* STATUS INBOX (MESSAGES 12 UNSEEN 2 UIDNEXT 40 UIDVALIDITY 7 HIGHESTMODSEQ 90000000000)\r\n\
+             F0001 OK done\r\n\
+             * STATUS Archives (MESSAGES 1 HIGHESTMODSEQ 0)\r\n\
+             F0002 OK done\r\n",
+        );
+        c.capabilities = vec!["IMAP4rev1".into(), "CONDSTORE".into()];
+        let out = c.status_many(&["INBOX".to_string(), "Archives".to_string()]).unwrap();
+        let sent = String::from_utf8(sent.borrow().clone()).unwrap();
+        assert!(sent.contains("UIDVALIDITY HIGHESTMODSEQ)"), "{sent}");
+        // Au-delà de u32 : gardé tel quel.
+        assert_eq!(out[0].as_ref().and_then(|s| s.highest_modseq), Some(90_000_000_000));
+        // Dossier sans MODSEQ (RFC 7162 : 0) : inconnu.
+        assert_eq!(out[1].as_ref().and_then(|s| s.highest_modseq), None);
     }
 
     #[test]

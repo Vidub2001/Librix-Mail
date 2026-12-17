@@ -32,6 +32,10 @@ interface Props {
   onReply: (mode: "reply" | "replyAll" | "forward") => void;
   onArchive: () => void;
   onDelete: () => void;
+  /** « Indésirable » ou « Pas indésirable » (lot SP1) ; absent : pas de bouton. */
+  onJunk?: () => void;
+  /** Toute la sélection est dans le dossier des indésirables : « Pas indésirable ». */
+  allJunk?: boolean;
   /** « Restaurer » : seulement pour une sélection d'« Éléments supprimés ». */
   onRestore?: () => void;
   onMove: (folderId: string) => void;
@@ -152,6 +156,13 @@ export function ActionBar(p: Props) {
     { id: "forward", label: t("Transférer"), icon: <Icon name="forward" />, disabled: !p.canReply, onClick: () => p.onReply("forward") },
     { id: "archive", label: t("Archiver"), icon: <Icon name="archive" />, disabled: none, onClick: p.onArchive, group: true },
     { id: "delete", label: t("Supprimer"), icon: <Icon name="delete" />, disabled: none, onClick: p.onDelete },
+    ...(p.onJunk
+      ? [
+          p.allJunk
+            ? { id: "junk", label: t("Pas indésirable"), icon: <Icon name="not-junk" />, disabled: none, onClick: p.onJunk }
+            : { id: "junk", label: t("Indésirable"), icon: <Icon name="junk" />, disabled: none, onClick: p.onJunk },
+        ]
+      : []),
     ...(p.onRestore ? [{ id: "restore", label: t("Restaurer"), icon: <Icon name="undo" />, disabled: none, onClick: p.onRestore }] : []),
     { id: "move", label: t("Déplacer"), icon: <Icon name="move" />, disabled: none, move: true },
     {

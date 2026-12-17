@@ -42,10 +42,11 @@ mod pimfmt;
 mod portable;
 mod router;
 pub mod sanitize;
-mod scheduled;
+mod search_index;
 mod secrets;
 mod sieve;
 mod smime;
+mod spam;
 mod threads;
 mod transport;
 mod tray;
@@ -346,7 +347,8 @@ pub struct AppState {
     pub files_dir: PathBuf,
     /// Destination de « Télécharger ».
     pub downloads_dir: PathBuf,
-    /// Envois retenus le temps de pouvoir les annuler (lot W1).
+    /// Envois à chiffrer retenus le temps de pouvoir les annuler (lot W1) ; les
+    /// autres attendent dans la boîte d'envoi (lot BE1).
     pub held_sends: Arc<outbox::HeldSends>,
 }
 
@@ -517,8 +519,13 @@ pub fn run() {
                 downloads_dir,
                 held_sends: Arc::default(),
             });
-            // Messages programmés (lot W2) : envoyés à leur heure ; en retard, au premier passage.
-            scheduled::start(app.handle().clone());
+            // Boîte d'envoi (lot BE1) : envois retenus et messages programmés, envoyés à
+            // leur heure ; en retard, au premier passage.
+            outbox::start(app.handle().clone());
+            // Index plein texte (lot VT2), tenu à jour en arrière-plan.
+            if let Some(state) = app.try_state::<AppState>() {
+                search_index::start(Arc::clone(&state.cache));
+            }
             // Fenêtre principale (stockage du moteur web dans `data` en mode portable).
             diag::step("surveillance des boîtes lancée");
             windows::create_main(app.handle())?;
@@ -565,8 +572,16 @@ pub fn run() {
             commands::task_save,
             commands::move_messages,
             commands::move_to_role,
+            commands::report_junk,
+            commands::undo_junk,
+            commands::junk_status,
+            commands::junk_forget,
+            commands::junk_bootstrap,
+            commands::junk_sort,
             commands::send_message,
             commands::cancel_send,
+            commands::take_failed_sends,
+            commands::retry_sends_now,
             commands::schedule_send,
             commands::scheduled_list,
             commands::unschedule,
@@ -621,6 +636,7 @@ pub fn run() {
             commands::delete_forever,
             commands::restore_messages,
             commands::oauth_status,
+            commands::oauth_forget_client_id,
             commands::google_sign_in,
             commands::google_status,
             commands::google_sign_out,
