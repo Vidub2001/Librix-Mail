@@ -125,6 +125,22 @@ for (const m of messages.values()) {
     m.unsubscribeTo = "mailto:sortir@ape.example.org?subject=unsubscribe";
   }
 }
+// Images distantes d'un expéditeur authentifié par le serveur (lot IM).
+for (const m of messages.values()) {
+  if (m.subject === "Votre commande a été expédiée") {
+    m.bodyHtml = `<p>Votre commande arrivera sous 48 h.</p><p><img src="https://livres.example.com/suivi.png" alt="Suivi"></p>`;
+    m.senderVerified = true;
+  }
+}
+// Plusieurs destinataires et une copie (lot DT) : tous montrés, repliés au-delà de trois.
+for (const m of messages.values()) {
+  if (m.subject === "Point d'avancement – migration CI/CD") {
+    m.toNames = [`Fabrice <${m.toList[0]}>`, "Sophie Bernard <s.bernard@client-a.example.com>", "Thomas Leroy <t.leroy@client-a.example.com>"];
+    m.ccNames = ["Claire Martin <claire.martin@client-b.example.com>", "Dupont, Paul <p.dupont@client-a.example.com>"];
+    m.toList = [m.toList[0], "s.bernard@client-a.example.com", "t.leroy@client-a.example.com"];
+    m.ccList = ["claire.martin@client-b.example.com", "p.dupont@client-a.example.com"];
+  }
+}
 // Pièces jointes montrées en aperçu (lot AP) : un PDF et une image.
 for (const m of messages.values()) {
   if (m.subject === "Devis pour l'audit d'architecture") {
@@ -260,6 +276,15 @@ export function getMessage(id: number): Promise<Message> {
 export function bodyViews(html: string): Promise<{ simple: string; text: string }> {
   const simple = withoutScripts(html);
   return delay({ simple, text: stripTags(simple) });
+}
+
+/** « Afficher les images » de la maquette : images remplacées par une image intégrée. */
+export async function showImages(id: number): Promise<Message> {
+  const m = messages.get(id);
+  if (!m) throw new MockError("Message absent du cache : rouvrez-le.");
+  m.bodyHtml = m.bodyHtml.replace(/src="https?:[^"]*"/g, 'src="data:image/gif;base64,R0lGODlhAQABAAAAACw="');
+  m.imagesAllowed = true;
+  return { ...m };
 }
 
 export async function setSeen(ids: number[], seen: boolean) {

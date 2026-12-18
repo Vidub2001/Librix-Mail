@@ -61,7 +61,7 @@ Flatpak: `flatpak install --user ./Librix.Mail_x86_64.flatpak`. Snap: then conne
 Flatpak and Snap data are kept apart from the `.deb` installation: to switch, export a backup
 (Settings › Backup) and import it into the new installation.
 
-> **Status:** version 0.8.0, used every day by its author. Feedback and bug reports are welcome.
+> **Status:** version 0.8.1, used every day by its author. Feedback and bug reports are welcome.
 
 ## Features
 
@@ -76,7 +76,7 @@ Flatpak and Snap data are kept apart from the `.deb` installation: to switch, ex
 - **Conversations**: messages from the same discussion grouped in the list (your replies
   included), expandable, and listed under the subject in the reading pane; flat if you prefer,
   everywhere or per folder.
-- Reading: sandboxed HTML with no scripts, remote images blocked by default, attachments (open,
+- Reading: sandboxed HTML with no scripts, remote images blocked by default (always shown for a trusted, authenticated sender), attachments (open,
   save), calendar invitations added, updated or
   removed (cancellation) in one click; reply to the organizer (Accept, Maybe, Decline), sent or
   not, as you choose.

@@ -65,6 +65,8 @@ export interface MailSettings {
   junkSensitivity: JunkSensitivity;
   /** Comptes dont les messages ne sont jamais triés. */
   junkExcluded: string[];
+  /** Expéditeurs dont les images distantes sont toujours affichées, s'ils sont authentifiés (lot IM). */
+  imagesTrusted: string[];
 }
 
 const KEY = "librix.mail";
@@ -98,6 +100,7 @@ const DEFAULTS: MailSettings = {
   junkAuto: null,
   junkSensitivity: "normal",
   junkExcluded: [],
+  imagesTrusted: [],
 };
 
 export function loadSettings(): MailSettings {

@@ -28,6 +28,7 @@ import { withViews } from "./body-views";
 import { useThemeMode } from "./theme";
 import type { Account, AttachmentInfo, AttachmentInput, Draft, Folder, FolderRole, Message } from "./types";
 import { closeThisWindow, notifyMain, openComposeWindow, openPreviewWindow, setThisWindowTitle, takeComposeInit } from "./windows";
+import { logShownError } from "./error-log";
 
 /** Raccourcis qui agissent dans chaque fenêtre secondaire, montrés par son aide (lot IF7). */
 const COMPOSE_HELP: readonly ShortcutId[] = ["send", "saveDraft", "emoji", "help"];
@@ -76,7 +77,9 @@ function useNotify() {
   const toasterId = useId("toaster");
   const { dispatchToast } = useToastController(toasterId);
   const notify = useCallback(
-    (title: string, body?: string, intent: "success" | "error" | "info" = "success") =>
+    (title: string, body?: string, intent: "success" | "error" | "info" = "success") => {
+      // Toute erreur montrée est aussi notée au journal (0.8.1).
+      if (intent === "error") logShownError(title, body);
       dispatchToast(
         <Toast>
           <ToastTitle>{title}</ToastTitle>
@@ -84,7 +87,8 @@ function useNotify() {
         </Toast>,
         // Erreurs affichées plus longtemps : elles demandent souvent une action.
         { intent, timeout: intent === "error" ? 8000 : 6000 },
-      ),
+      );
+    },
     [dispatchToast],
   );
   return { toaster: <Toaster toasterId={toasterId} position="bottom-end" />, notify };

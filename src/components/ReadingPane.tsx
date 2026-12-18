@@ -28,6 +28,8 @@ import { preparedPage } from "../safe-html";
 import { LINK_FOCUS_STYLE, linkAddress, messageLinks, nextLinkIndex } from "../link-nav";
 import { isZoneKey } from "../zones";
 import { addPrintHead } from "../print";
+import { FOLDED_RECIPIENTS, recipients, type Person } from "../recipients";
+import type { ImagesTrust } from "../images-trust";
 import { isWindowKey, shortcutFor } from "../shortcuts";
 import { onLinkRequest, openComposeWindow } from "../windows";
 import { canPreview } from "../preview";
@@ -65,6 +67,10 @@ interface Props {
   onSaveAttachments: (message: Message, list: AttachmentInfo[]) => Promise<void>;
   /** « Afficher les images » : téléchargées, intégrées et mémorisées pour ce message. */
   onShowImages: (message: Message) => Promise<void>;
+  /** Images d'un expéditeur de confiance (lot IM) : voir `images-trust.ts`. */
+  imagesTrust?: ImagesTrust;
+  /** « Toujours pour cet expéditeur » : ajouté aux expéditeurs de confiance, images affichées. */
+  onTrustSender?: (message: Message) => Promise<void>;
   /** Invitation (.ics) : l'appliquer à l'agenda (ajout, mise à jour ou retrait). */
   onAddInvitation?: (message: Message, a: AttachmentInfo) => Promise<void>;
   /**
@@ -287,6 +293,66 @@ function organizerWarning(o: { theirs: string; ours: string }): string {
   );
 }
 
+/** Un destinataire : son nom, l'adresse au survol et pour les lecteurs d'écran. */
+function PersonName({ p }: { p: Person }) {
+  return (
+    <span className="recipient" title={p.email}>
+      {p.name}
+      {p.name !== p.email && <span className="lx-sr-only"> &lt;{p.email}&gt;</span>}
+    </span>
+  );
+}
+
+/**
+ * « À » et « Cc » du message (lot DT) : tous les destinataires, repliés en
+ * « et n autres » au-delà de quelques noms. Avant, seul le premier « À »
+ * était montré : on pouvait croire répondre à une personne et écrire à tous.
+ */
+function RecipientLines({ message }: { message: Message }) {
+  const [open, setOpen] = useState(false);
+  const { to, cc } = recipients(message);
+  const total = to.length + cc.length;
+  const foldable = total > FOLDED_RECIPIENTS + 1;
+  let room = foldable && !open ? FOLDED_RECIPIENTS : total;
+  const take = (list: Person[]) => {
+    const shown = list.slice(0, Math.max(0, room));
+    room -= shown.length;
+    return shown;
+  };
+  const shownTo = take(to);
+  const shownCc = take(cc);
+  const hidden = total - shownTo.length - shownCc.length;
+  const names = (list: Person[]) =>
+    list.map((p, i) => (
+      <span key={`${p.email}-${i}`}>
+        {i > 0 && ", "}
+        <PersonName p={p} />
+      </span>
+    ));
+  const toggle = foldable && (
+    <Button size="small" appearance="transparent" className="recipients-toggle" aria-expanded={open} onClick={() => setOpen(!open)}>
+      {open ? t("Moins de destinataires") : t("et {n} autres", { n: hidden })}
+    </Button>
+  );
+  return (
+    <div className="muted reading-recipients">
+      {shownTo.length > 0 && (
+        <div>
+          {t("À :")} {names(shownTo)}
+          {shownCc.length === 0 && toggle}
+        </div>
+      )}
+      {shownCc.length > 0 && (
+        <div>
+          {t("Cc :")} {names(shownCc)}
+          {toggle}
+        </div>
+      )}
+      {shownTo.length === 0 && shownCc.length === 0 && toggle}
+    </div>
+  );
+}
+
 export function ReadingPane({
   message,
   loading,
@@ -302,6 +368,8 @@ export function ReadingPane({
   onPreviewAttachment,
   onSaveAttachments,
   onShowImages,
+  imagesTrust = "none",
+  onTrustSender,
   onAddInvitation,
   onAnswerInvitation,
   onCheckSignature,
@@ -476,6 +544,16 @@ export function ReadingPane({
     }
   };
 
+  // Expéditeur de confiance authentifié (lot IM) : images affichées d'office,
+  // une fois par message, seulement dans l'affichage d'origine.
+  const autoImages = useRef<number | null>(null);
+  useEffect(() => {
+    if (!message || imagesTrust !== "auto" || bodyMode !== "original" || message.imagesAllowed) return;
+    if (!hasRemoteImages(message.bodyHtml) || autoImages.current === message.id) return;
+    autoImages.current = message.id;
+    void onShowImages(message);
+  }, [message, imagesTrust, bodyMode, onShowImages]);
+
   const empty = (content: ReactNode) => (
     <section className="pane reading" aria-label={t("Volet de lecture")}>
       {toolbar}
@@ -524,7 +602,7 @@ export function ReadingPane({
             <strong>{message.fromName}</strong>{" "}
             <span className="muted">&lt;{message.fromEmail}&gt;</span>
           </div>
-          <div className="muted">{t("À : {to}", { to: message.to })}</div>
+          <RecipientLines key={message.id} message={message} />
         </div>
         <div className="reading-actions">
           <div className="muted reading-date">{longDate(message.date)}</div>
@@ -694,16 +772,33 @@ export function ReadingPane({
       {bodyMode === "original" && !message.imagesAllowed && !message.encryption && hasRemoteImages(message.bodyHtml) && (
         <div className="images-banner" role="status">
           <Icon name="images-blocked" />
-          <span>{t("Pour protéger votre vie privée, les images distantes de ce message ne sont pas affichées.")}</span>
+          <span>
+            {imagesTrust === "unverified"
+              ? t("Expéditeur de confiance, mais votre serveur ne l'a pas authentifié pour ce message : images distantes non affichées.")
+              : t("Pour protéger votre vie privée, les images distantes de ce message ne sont pas affichées.")}
+          </span>
           <Button
             size="small"
             appearance="secondary"
             icon={busy.includes(-2) ? <LibrixSpinner size={16} /> : undefined}
-            disabled={busy.includes(-2)}
+            disabled={busy.includes(-2) || busy.includes(-3)}
             onClick={() => run(-2, () => onShowImages(message))}
           >
             {busy.includes(-2) ? t("Téléchargement…") : t("Afficher les images")}
           </Button>
+          {imagesTrust === "offer" && onTrustSender && (
+            <Button
+              size="small"
+              appearance="subtle"
+              title={t("Images de {email} toujours affichées, tant que votre serveur l'authentifie (Paramètres › Sécurité pour revenir en arrière).", {
+                email: message.fromEmail,
+              })}
+              disabled={busy.includes(-2) || busy.includes(-3)}
+              onClick={() => run(-3, () => onTrustSender(message))}
+            >
+              {t("Toujours pour cet expéditeur")}
+            </Button>
+          )}
         </div>
       )}
 

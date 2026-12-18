@@ -4,6 +4,7 @@
 // rien du message n'y est interprété comme du HTML.
 import { longDate } from "./format";
 import { t } from "./i18n";
+import { personText, recipients } from "./recipients";
 import type { Message } from "./types";
 
 export interface PrintLine {
@@ -16,9 +17,10 @@ export function printLines(m: Message): PrintLine[] {
   const from = m.fromName && m.fromName !== m.fromEmail ? `${m.fromName} <${m.fromEmail}>` : m.fromEmail;
   const lines: PrintLine[] = [
     { label: t("De"), value: from },
-    { label: t("À"), value: m.to },
+    { label: t("À"), value: recipients(m).to.map(personText).join(", ") },
   ];
-  if (m.ccList.length > 0) lines.push({ label: t("Cc"), value: m.ccList.join(", ") });
+  const cc = recipients(m).cc;
+  if (cc.length > 0) lines.push({ label: t("Cc"), value: cc.map(personText).join(", ") });
   lines.push({ label: t("Date"), value: longDate(m.date) });
   if (m.attachments.length > 0) {
     lines.push({ label: t("Pièces jointes"), value: m.attachments.map((a) => a.name).join(", ") });

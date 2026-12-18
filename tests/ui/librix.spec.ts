@@ -1783,3 +1783,47 @@ test("EM2 : :) tapé dans le corps devient 🙂, Retour arrière rend le texte, 
   await expect(body).toContainText("rdv 12:30 a:) ");
   await expect(compose.getByLabel("Objet")).toHaveValue("Bravo :) ");
 });
+
+test("DT : tous les destinataires et la copie, repliés au-delà de trois puis dépliés", async ({ page }) => {
+  await page.getByRole("listbox", { name: "Messages" }).getByText("Point d'avancement – migration CI/CD").click();
+  const recipients = page.getByRole("region", { name: "Volet de lecture" }).locator(".reading-recipients");
+  // Nom affiché, adresse au survol.
+  await expect(recipients.getByTitle("s.bernard@client-a.example.com")).toContainText("Sophie Bernard");
+  await expect(recipients.getByTitle("t.leroy@client-a.example.com")).toContainText("Thomas Leroy");
+  const more = recipients.getByRole("button", { name: "et 2 autres" });
+  await expect(more).toHaveAttribute("aria-expanded", "false");
+  await expect(recipients.getByTitle("claire.martin@client-b.example.com")).toHaveCount(0);
+  await more.click();
+  await expect(recipients.getByText(/^Cc :/)).toBeVisible();
+  await expect(recipients.getByTitle("claire.martin@client-b.example.com")).toContainText("Claire Martin");
+  await expect(recipients.getByTitle("p.dupont@client-a.example.com")).toContainText("Dupont, Paul");
+  await recipients.getByRole("button", { name: "Moins de destinataires" }).click();
+  await expect(recipients.getByTitle("claire.martin@client-b.example.com")).toHaveCount(0);
+});
+
+test("CE : pas de compteur sur les éléments supprimés, même après une suppression", async ({ page }) => {
+  const list = page.getByRole("listbox", { name: "Messages" });
+  await list.getByText("Repas de dimanche").click();
+  await page.keyboard.press("Delete");
+  await expect(list.getByText("Repas de dimanche")).toHaveCount(0);
+  const trash = page.getByRole("treeitem").filter({ hasText: "Éléments supprimés" });
+  await expect(trash.first()).toBeVisible();
+  await expect(trash.locator(".folder-count")).toHaveCount(0);
+  // Message supprimé non lu : pas mis en avant non plus.
+  await expect(trash.and(page.locator(".has-unread"))).toHaveCount(0);
+});
+
+test("IM : « Toujours pour cet expéditeur », images affichées, puis retiré dans Paramètres › Sécurité", async ({ page }) => {
+  await page.getByRole("listbox", { name: "Messages" }).getByText("Votre commande a été expédiée").click();
+  const banner = page.locator(".images-banner");
+  await expect(banner).toContainText("les images distantes de ce message ne sont pas affichées");
+  await banner.getByRole("button", { name: "Toujours pour cet expéditeur" }).click();
+  await expect(banner).toHaveCount(0);
+  await page.getByRole("button", { name: "Comptes et paramètres" }).click();
+  const settings = page.getByRole("dialog", { name: "Paramètres" });
+  await settings.getByRole("button", { name: "Sécurité", exact: true }).click();
+  const list = settings.getByRole("list", { name: "Images distantes toujours affichées" });
+  await expect(list.getByText("commandes@livres.example.com")).toBeVisible();
+  await list.getByRole("button", { name: "Retirer commandes@livres.example.com" }).click();
+  await expect(settings.getByText(/Aucun expéditeur pour l'instant/)).toBeVisible();
+});

@@ -80,11 +80,14 @@ function loadCollapsed(): Set<string> {
   }
 }
 
-/** Compteur affiché : total des brouillons, non-lus ailleurs, rien pour les envoyés. */
+/**
+ * Compteur affiché : total des brouillons, non-lus ailleurs, rien pour les
+ * envoyés ni pour les éléments supprimés (lot CE : leur total était lu comme
+ * des non-lus, et lu ou non n'importe plus une fois un message supprimé).
+ */
 function count(f: Folder): number | null {
-  // Brouillons et éléments supprimés : nombre total de messages.
-  if (f.role === "drafts" || f.role === "trash") return f.total > 0 ? f.total : null;
-  if (f.role === "sent") return null;
+  if (f.role === "drafts") return f.total > 0 ? f.total : null;
+  if (f.role === "sent" || f.role === "trash") return null;
   return f.unread > 0 ? f.unread : null;
 }
 
@@ -300,7 +303,7 @@ export function FolderPane(p: Props) {
     const classes = [
       "folder-row",
       selected && "selected",
-      f.unread > 0 && f.role !== "sent" && "has-unread",
+      f.unread > 0 && f.role !== "sent" && f.role !== "trash" && "has-unread",
       !f.subscribed && "unsubscribed",
       dropTarget === opts.key && "drop-target",
     ]

@@ -465,6 +465,9 @@ pub struct Client<S> {
     selected_validity: Option<u32>,
     /// `PERMANENTFLAGS` du dossier sélectionné (voir [`SelectInfo::permanent_flags`]).
     selected_permanent: Option<Vec<String>>,
+    /// Dernier relevé de la vue du dossier sélectionné (`SELECT` ou `NOOP`) :
+    /// voir [`Client::view_age`].
+    refreshed: Option<Instant>,
     /// Extensions activées par `ENABLE` (en majuscules).
     enabled: Vec<String>,
     /// `ENABLE` déjà tenté (une seule fois par session).
@@ -522,6 +525,7 @@ impl<S: Read + Write> Client<S> {
             selected: None,
             selected_validity: None,
             selected_permanent: None,
+            refreshed: None,
             enabled: Vec::new(),
             enable_tried: false,
             has_selected: false,
@@ -636,6 +640,18 @@ impl<S: Read + Write> Client<S> {
     #[must_use]
     pub fn selected_uid_validity(&self) -> Option<u32> {
         self.selected_validity
+    }
+
+    /// Temps écoulé depuis le dernier relevé de la vue du dossier sélectionné
+    /// (`SELECT` ou `NOOP`) ; `None` sans dossier sélectionné.
+    ///
+    /// Certains serveurs ne montrent les messages arrivés depuis qu'après un
+    /// `NOOP` : un `UID FETCH` sur l'UID d'un nouveau message ne rend rien
+    /// tant que la vue n'a pas été relevée (constat du 18 décembre 2026).
+    #[must_use]
+    pub fn view_age(&self) -> Option<Duration> {
+        self.selected.as_ref()?;
+        self.refreshed.as_ref().map(Instant::elapsed)
     }
 
     /// Le serveur garde-t-il `flag` sur le dossier sélectionné
@@ -1116,6 +1132,7 @@ impl<S: Read + Write> Client<S> {
         self.selected = Some(mailbox.to_string());
         self.selected_validity = info.uid_validity;
         self.selected_permanent.clone_from(&info.permanent_flags);
+        self.refreshed = Some(Instant::now());
         self.has_selected = true;
         Ok(info)
     }
@@ -1396,7 +1413,11 @@ impl<S: Read + Write> Client<S> {
     /// Connexion perdue ([`Error::Io`], [`Error::Bye`]), commande refusée par le
     /// serveur ([`Error::No`], [`Error::Bad`]) ou réponse illisible ([`Error::Protocol`]).
     pub fn noop(&mut self) -> Result<()> {
-        self.run("NOOP").map(|_| ())
+        self.run("NOOP")?;
+        if self.selected.is_some() {
+            self.refreshed = Some(Instant::now());
+        }
+        Ok(())
     }
 
     /// Ferme la session (`LOGOUT`) ; un `BYE` du serveur n'est pas une erreur.

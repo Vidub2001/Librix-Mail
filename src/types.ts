@@ -53,6 +53,9 @@ export interface Message extends MessageSummary {
   /** Adresses seules, pour Répondre / Répondre à tous. */
   toList: string[];
   ccList: string[];
+  /** Tous les destinataires « À » et « Cc », « Nom <adresse> » (lot DT) ; vides pour un corps gardé avant la 0.8.1. */
+  toNames?: string[];
+  ccNames?: string[];
   replyTo: string[];
   messageId: string;
   references: string;
@@ -81,6 +84,8 @@ export interface Message extends MessageSummary {
    * non autorisé, sans signature valide).
    */
   senderCheck?: string;
+  /** Expéditeur authentifié par le serveur de réception (lot IM). */
+  senderVerified?: boolean;
   /** Accusé de lecture demandé (lot AR) : adresse où l'envoyer, vide sinon. */
   receiptTo?: string;
   /** Prudence pour cet accusé : vide, « return-path », « several » ou « unverified » (voir `mdn.rs`). */

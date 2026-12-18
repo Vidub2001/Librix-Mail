@@ -379,6 +379,21 @@ fn has_8bit_headers(raw: &[u8]) -> bool {
 /// glisser avant lui une réponse de drapeaux seuls (changement venu d'un autre
 /// appareil, QRESYNC) ou rendre `BODY[] NIL` : un message vide déposé ailleurs
 /// remplacerait l'original, qui serait ensuite supprimé (audit B5).
+/// `UID FETCH` d'un seul message ; s'il ne revient pas, le dossier est
+/// sélectionné de nouveau et la demande refaite une fois, pour un serveur dont
+/// la vue reste en arrière même après `NOOP`. Un message vraiment supprimé ne
+/// revient pas davantage : [`complete_item`] le dit alors.
+fn fetch_one(s: &mut Session, mailbox: &str, known: Option<u32>, uid: u32, query: &str) -> imap_lite::Result<Vec<FetchItem>> {
+    ensure_selected(s, mailbox, known)?;
+    let items = s.uid_fetch(&[uid], query)?;
+    if items.iter().any(|i| i.uid() == Some(uid)) {
+        return Ok(items);
+    }
+    s.select(mailbox)?;
+    ensure_selected(s, mailbox, known)?;
+    s.uid_fetch(&[uid], query)
+}
+
 fn complete_item(items: Vec<FetchItem>, uid: u32) -> Result<FetchItem, MailError> {
     let mut announced = false;
     for item in items {
@@ -571,9 +586,19 @@ fn cached_tail(s: &mut Session, exists: u32, cached: &[u32]) -> imap_lite::Resul
 /// dossier (`UIDVALIDITY` différente de `known`), une action par UID toucherait
 /// d'autres messages ; elle est refusée (RFC 3501 §2.3.1.1, relecture complète
 /// n° 2). `None` : rien de connu (recherche par `Message-ID`, dépôt).
+/// Âge au-delà duquel la vue d'un dossier déjà sélectionné est relevée par
+/// `NOOP` avant d'agir : certains serveurs (constat du 18 décembre 2026 chez
+/// Netcourrier) ne montrent pas à une connexion restée sur la boîte de
+/// réception les messages arrivés depuis, et un `UID FETCH` de leur UID ne
+/// rend rien. Les actions d'une même rafale (moins de deux secondes) n'en
+/// paient pas le prix.
+const VIEW_FRESH: std::time::Duration = std::time::Duration::from_secs(2);
+
 fn ensure_selected(s: &mut Session, mailbox: &str, known: Option<u32>) -> imap_lite::Result<()> {
     if s.selected() != Some(mailbox) {
         s.select(mailbox)?;
+    } else if s.view_age().is_some_and(|age| age > VIEW_FRESH) {
+        s.noop()?;
     }
     match (known, s.selected_uid_validity()) {
         (Some(known), Some(current)) if known != current => Err(imap_lite::Error::No(tr!(
@@ -1776,6 +1801,15 @@ fn body_record(raw: &[u8]) -> (mimeparse::Parsed, String, BodyExtra) {
     let encrypted = smime::is_encrypted(raw);
     let opened = if encrypted { None } else { smime::signed_content(raw) };
     let mut parsed = mimeparse::parse(opened.as_deref().unwrap_or(raw));
+    if opened.is_some() {
+        // Message signé : le contenu affiché vient de la partie signée, qui
+        // n'a en général pas les en-têtes du message ; les destinataires se
+        // lisent dans le message lui-même (lot DT, comme `to_list`).
+        let outer = mimeparse::parse(raw);
+        parsed.to = outer.to;
+        parsed.to_all = outer.to_all;
+        parsed.cc_all = outer.cc_all;
+    }
     let signature = if encrypted { cache::ENCRYPTED.to_string() } else { smime::column(raw, now()) };
     if encrypted {
         parsed.attachments.clear();
@@ -1793,6 +1827,8 @@ fn body_record(raw: &[u8]) -> (mimeparse::Parsed, String, BodyExtra) {
     let extra = BodyExtra {
         to_list: addresses("To"),
         cc_list: addresses("Cc"),
+        to_names: parsed.to_all.clone(),
+        cc_names: parsed.cc_all.clone(),
         reply_to: addresses("Reply-To"),
         message_id: compose::header_value(raw, "Message-ID").unwrap_or_default(),
         // Sans `References`, l'`In-Reply-To` du message tient lieu de fil
@@ -1806,6 +1842,7 @@ fn body_record(raw: &[u8]) -> (mimeparse::Parsed, String, BodyExtra) {
         signature,
         ciphertext: if encrypted { raw.to_vec() } else { Vec::new() },
         sender_check: crate::authres::verdict(raw).to_owned(),
+        sender_verified: crate::authres::authenticated(raw),
         receipt_to,
         receipt_check: receipt_check.to_owned(),
         unsubscribe,
@@ -2073,13 +2110,7 @@ impl Router {
     fn fetch_full(&self, r: &ImapRef) -> Result<FetchItem, MailError> {
         let (mailbox, uid) = (r.mailbox.clone(), r.uid);
         let known = self.known_validity(&r.account, &r.mailbox);
-        let items = self
-            .imap_account(&r.account)?
-            .run(Lane::User, |s| {
-                ensure_selected(s, &mailbox, known)?;
-                s.uid_fetch(&[uid], FULL_QUERY)
-            })
-            .map_err(backend)?;
+        let items = self.imap_account(&r.account)?.run(Lane::User, |s| fetch_one(s, &mailbox, known, uid, FULL_QUERY)).map_err(backend)?;
         complete_item(items, uid)
     }
 
@@ -2162,6 +2193,8 @@ impl Router {
             body_html: html,
             to_list: extra.to_list,
             cc_list: extra.cc_list,
+            to_names: extra.to_names,
+            cc_names: extra.cc_names,
             reply_to: extra.reply_to,
             message_id: extra.message_id,
             references: extra.references,
@@ -2172,6 +2205,7 @@ impl Router {
             signature: if extra.signature == cache::UNSIGNED { String::new() } else { extra.signature },
             encryption: String::new(),
             sender_check: extra.sender_check,
+            sender_verified: extra.sender_verified,
             receipt_to: extra.receipt_to,
             receipt_check: extra.receipt_check,
             unsubscribe: extra.unsubscribe,
@@ -2226,13 +2260,7 @@ impl Router {
         let r = self.imap_ref(id)?;
         let (mailbox, uid) = (r.mailbox.clone(), r.uid);
         let known = self.known_validity(&r.account, &r.mailbox);
-        let items = self
-            .imap_account(&r.account)?
-            .run(Lane::User, |s| {
-                ensure_selected(s, &mailbox, known)?;
-                s.uid_fetch(&[uid], TYPE_QUERY)
-            })
-            .map_err(backend)?;
+        let items = self.imap_account(&r.account)?.run(Lane::User, |s| fetch_one(s, &mailbox, known, uid, TYPE_QUERY)).map_err(backend)?;
         let item = items
             .iter()
             .find(|i| i.uid() == Some(uid))
@@ -4510,6 +4538,8 @@ mod tests {
         stalled_until: Option<std::time::Instant>,
         /// Réponses `* STATUS …` (lot VS1) : chaque `STATUS` reçoit les lignes qui nomment son dossier.
         status: String,
+        /// `UID FETCH` encore rendus vides (vue du dossier restée en arrière).
+        stale_fetches: u32,
         received: Arc<Mutex<Vec<String>>>,
     }
 
@@ -4520,6 +4550,11 @@ mod tests {
         }
 
         fn open(found: Option<u32>, refuse_move: bool, fetch: String, received: &Arc<Mutex<Vec<String>>>) -> Session {
+            Self::open_stale(found, refuse_move, fetch, 0, received)
+        }
+
+        /// Comme [`Scripted::open`], les `stale` premiers `UID FETCH` rendus vides.
+        fn open_stale(found: Option<u32>, refuse_move: bool, fetch: String, stale: u32, received: &Arc<Mutex<Vec<String>>>) -> Session {
             let server = Scripted {
                 to_client: b"* OK [CAPABILITY IMAP4rev1 MOVE UIDPLUS] pret\r\n".iter().copied().collect(),
                 line: Vec::new(),
@@ -4533,6 +4568,7 @@ mod tests {
                 tick: None,
                 stalled_until: None,
                 status: String::new(),
+                stale_fetches: stale,
                 received: Arc::clone(received),
             };
             let stream: Box<dyn crate::transport::Stream> = Box::new(server);
@@ -4560,6 +4596,7 @@ mod tests {
                 tick: None,
                 stalled_until: None,
                 status: String::new(),
+                stale_fetches: 0,
                 received: Arc::clone(received),
             };
             let stream: Box<dyn crate::transport::Stream> = Box::new(server);
@@ -4593,6 +4630,7 @@ mod tests {
                 tick,
                 stalled_until: None,
                 status: String::new(),
+                stale_fetches: 0,
                 received: Arc::clone(&received),
             };
             let stream: Box<dyn crate::transport::Stream> = Box::new(server);
@@ -4625,6 +4663,7 @@ mod tests {
                 tick: None,
                 stalled_until: None,
                 status: String::new(),
+                stale_fetches: 0,
                 received: Arc::clone(received),
             };
             let stream: Box<dyn crate::transport::Stream> = Box::new(server);
@@ -4646,6 +4685,7 @@ mod tests {
                 tick: None,
                 stalled_until: None,
                 status: status.to_owned(),
+                stale_fetches: 0,
                 received: Arc::clone(received),
             };
             let stream: Box<dyn crate::transport::Stream> = Box::new(server);
@@ -4689,6 +4729,10 @@ mod tests {
                     format!("{lines}{tag} OK ok\r\n")
                 }
                 ("UID", "MOVE") if self.refuse_move => format!("{tag} NO [TRYCREATE] dossier inexistant\r\n"),
+                ("UID", "FETCH") if self.stale_fetches > 0 => {
+                    self.stale_fetches -= 1;
+                    format!("{tag} OK ok\r\n")
+                }
                 ("UID", "FETCH") => format!("{}{tag} OK ok\r\n", self.fetch),
                 ("CAPABILITY", _) => format!("* CAPABILITY IMAP4rev1\r\n{tag} OK ok\r\n"),
                 _ => format!("{tag} OK ok\r\n"),
@@ -5008,6 +5052,28 @@ mod tests {
         let fetch = format!("* 1 FETCH (UID 5 FLAGS (\\Seen))\r\n* 1 FETCH (UID 5 FLAGS (\\Seen) BODY[] {{{}}}\r\n{body})\r\n", body.len());
         let raw = fetch_raw_with(&fetch).expect("corps reçu");
         assert_eq!(raw.bytes, body.as_bytes());
+    }
+
+    #[test]
+    fn vue_en_retard_dossier_selectionne_de_nouveau() {
+        // Netcourrier, 18 décembre 2026 : la connexion restée sur la boîte de
+        // réception ne voyait pas le message arrivé depuis.
+        let cache = Arc::new(Mutex::new(Cache::in_memory().unwrap()));
+        let tree = build_folders("mailo", vec![entry("INBOX", &[])]);
+        lock_cache(&cache).save_folders("mailo", &tree).unwrap();
+        let router = Router::new(vec![config("mailo")], Arc::clone(&cache));
+        let id = lock_cache(&cache).id_for(ImapRef { account: "mailo".into(), mailbox: "INBOX".into(), uid: 5 });
+        let body = "Subject: Arrivé\r\n\r\nCorps\r\n";
+        let fetch = format!("* 1 FETCH (UID 5 BODY[] {{{}}}\r\n{body})\r\n", body.len());
+        let received = Arc::new(Mutex::new(Vec::new()));
+        let log = Arc::clone(&received);
+        TEST_SERVER.with(|s| {
+            *s.borrow_mut() = Some(Box::new(move || Scripted::open_stale(None, false, fetch.clone(), 1, &log)));
+        });
+        let raw = router.fetch_raw(id);
+        TEST_SERVER.with(|s| *s.borrow_mut() = None);
+        assert_eq!(raw.expect("message relu après une nouvelle sélection").bytes, body.as_bytes());
+        assert_eq!(count(&received, "SELECT \"INBOX\""), 2, "{:?}", received.lock().unwrap());
     }
 
     #[test]

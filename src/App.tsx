@@ -19,6 +19,8 @@ import { listen } from "@tauri-apps/api/event";
 import { api, NOTIFICATION_OPENED, runningInTauri, type NotificationTarget } from "./api";
 import { backups, clearBackup } from "./drafts";
 import { loadLabels, loadSettings, saveSettings, useMailSettings } from "./settings";
+import { imagesTrust, withTrusted } from "./images-trust";
+import { logShownError } from "./error-log";
 import { labelSearch, labelsOf } from "./labels";
 import { LabelChips, LabelMenuList, LabelPanel, labelState } from "./components/Labels";
 import { conversationsIn, useGeneral } from "./general";
@@ -298,7 +300,9 @@ function Shell({ theme }: { theme: ReturnType<typeof useThemeMode> }) {
   foldersRef.current = folders;
 
   const notify = useCallback(
-    (title: string, body?: string, intent: "success" | "error" | "info" = "success") =>
+    (title: string, body?: string, intent: "success" | "error" | "info" = "success") => {
+      // Toute erreur montrée est aussi notée au journal (0.8.1).
+      if (intent === "error") logShownError(title, body);
       dispatchToast(
         <Toast>
           <ToastTitle>{title}</ToastTitle>
@@ -306,17 +310,12 @@ function Shell({ theme }: { theme: ReturnType<typeof useThemeMode> }) {
         </Toast>,
         // Erreurs affichées plus longtemps : elles demandent souvent une action.
         { intent, timeout: intent === "error" ? 8000 : 6000 },
-      ),
+      );
+    },
     [dispatchToast],
   );
 
-  const fail = useCallback(
-    (e: unknown) => {
-      api.logUiError(String(e)).catch(() => {});
-      notify(t("Erreur"), String(e), "error");
-    },
-    [notify],
-  );
+  const fail = useCallback((e: unknown) => notify(t("Erreur"), String(e), "error"), [notify]);
 
   /**
    * Avis à place fixe (lot RC2) : le nouveau remplace le précédent de même
@@ -346,7 +345,8 @@ function Shell({ theme }: { theme: ReturnType<typeof useThemeMode> }) {
     [dismissToast],
   );
   const replaceToast = useCallback(
-    (id: string, title: string, body: string, intent: "success" | "error" | "info") =>
+    (id: string, title: string, body: string, intent: "success" | "error" | "info") => {
+      if (intent === "error") logShownError(title, body);
       dispatchInSlot(
         id,
         <Toast>
@@ -354,7 +354,8 @@ function Shell({ theme }: { theme: ReturnType<typeof useThemeMode> }) {
           {body && <ToastBody>{body}</ToastBody>}
         </Toast>,
         { intent, timeout: intent === "error" ? 8000 : 6000 },
-      ),
+      );
+    },
     [dispatchInSlot],
   );
 
@@ -1092,7 +1093,6 @@ function Shell({ theme }: { theme: ReturnType<typeof useThemeMode> }) {
     try {
       await afterMove(await call(), where, ids);
     } catch (e) {
-      api.logUiError(String(e)).catch(() => {});
       replaceToast("move-error", t("Erreur"), String(e), "error");
     } finally {
       hide(ids, false);
@@ -2440,6 +2440,13 @@ function Shell({ theme }: { theme: ReturnType<typeof useThemeMode> }) {
     }
   };
 
+  /** « Toujours pour cet expéditeur » (lot IM) : ajouté aux expéditeurs de confiance, puis images affichées. */
+  const trustSender = async (m: Message) => {
+    const settings = loadSettings();
+    saveSettings({ ...settings, imagesTrusted: withTrusted(settings.imagesTrusted, m.fromEmail) });
+    await showImages(m);
+  };
+
   /** Signature S/MIME examinée de nouveau (lot D1). */
   const checkSignature = async (m: Message, quiet: boolean) => {
     try {
@@ -3150,6 +3157,8 @@ function Shell({ theme }: { theme: ReturnType<typeof useThemeMode> }) {
               onPreviewAttachment={previewAttachment}
               onSaveAttachments={saveAttachments}
               onShowImages={showImages}
+              imagesTrust={current ? imagesTrust(current, mailSettings.imagesTrusted, folderById.get(current.folderId)?.role) : "none"}
+              onTrustSender={trustSender}
               onCheckSignature={checkSignature}
               onAddInvitation={async (m, a) => {
                 try {

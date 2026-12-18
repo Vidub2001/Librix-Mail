@@ -108,6 +108,10 @@ pub(crate) struct Parsed {
     pub from_name: String,
     pub from_email: String,
     pub to: String,
+    /// Tous les destinataires « À », puis tous les « Cc » : « Nom <adresse> »,
+    /// ou l'adresse seule ; groupes dépliés (lot DT).
+    pub to_all: Vec<String>,
+    pub cc_all: Vec<String>,
     pub subject: String,
     pub date: Option<i64>,
     pub html: Option<String>,
@@ -122,6 +126,21 @@ pub(crate) fn parse(raw: &[u8]) -> Parsed {
         .unwrap_or_else(|| Parsed { subject: tr!("(message illisible)").into(), ..Default::default() })
 }
 
+/// Une adresse telle que montrée : « Nom <adresse> », ou ce qu'il y en a.
+fn shown_address(a: mail_parser::Mailbox<'_>) -> String {
+    match (a.name(), a.address()) {
+        (Some(n), Some(e)) => format!("{n} <{e}>"),
+        (None, Some(e)) => e.to_string(),
+        (Some(n), None) => n.to_string(),
+        (None, None) => String::new(),
+    }
+}
+
+/// Toutes les adresses d'un en-tête, groupes dépliés, telles que montrées.
+fn all_addresses(list: Option<mail_parser::AddressList<'_>>) -> Vec<String> {
+    list.map_or_default(|l| l.mailboxes().map(shown_address).filter(|a| !a.is_empty()).collect())
+}
+
 fn parse_unguarded(raw: &[u8]) -> Option<Parsed> {
     let m = parser().parse(raw)?;
 
@@ -131,12 +150,9 @@ fn parse_unguarded(raw: &[u8]) -> Option<Parsed> {
         (name, email)
     });
 
-    let to = m.to().and_then(|a| a.first()).map_or_default(|a| match (a.name(), a.address()) {
-        (Some(n), Some(e)) => format!("{n} <{e}>"),
-        (None, Some(e)) => e.to_string(),
-        (Some(n), None) => n.to_string(),
-        (None, None) => String::new(),
-    });
+    let to = m.to().and_then(|a| a.first()).map_or_default(shown_address);
+    let to_all = all_addresses(m.to());
+    let cc_all = all_addresses(m.cc());
 
     let mut html = m.body_html(0).map(std::borrow::Cow::into_owned);
     // Images intégrées au corps (`<img src="cid:…">`) : affichées, pas
@@ -197,6 +213,8 @@ fn parse_unguarded(raw: &[u8]) -> Option<Parsed> {
         from_name,
         from_email,
         to,
+        to_all,
+        cc_all,
         // Objet vide : l'interface affiche « (sans objet) » dans la langue choisie.
         subject: m.subject().unwrap_or("").to_string(),
         date: m.date().map(|d| d.to_timestamp()),
@@ -321,6 +339,21 @@ mod tests {
         assert_eq!(p.from_name, "René");
         assert_eq!(p.to, "élodie@x.fr");
         assert_eq!(p.subject, "Café");
+    }
+
+    #[test]
+    fn dt_tous_les_destinataires_et_la_copie() {
+        // Lot DT : seul le premier « À » était lu, la copie jamais.
+        let raw = "From: a@x.fr\r\n\
+                   To: Marie <marie@x.fr>, \"Dupont, Paul\" <paul@y.fr>, luc@z.fr\r\n\
+                   Cc: =?UTF-8?Q?=C3=89lodie?= <elodie@x.fr>, Equipe: anne@x.fr, bob@x.fr;\r\n\
+                   Subject: Repas\r\n\r\nBonjour\r\n";
+        let p = parse(raw.as_bytes());
+        assert_eq!(p.to, "Marie <marie@x.fr>", "premier destinataire, comme avant");
+        assert_eq!(p.to_all, ["Marie <marie@x.fr>", "Dupont, Paul <paul@y.fr>", "luc@z.fr"]);
+        assert_eq!(p.cc_all, ["Élodie <elodie@x.fr>", "anne@x.fr", "bob@x.fr"], "nom décodé, groupe déplié");
+        let none = parse(b"From: a@x.fr\r\nSubject: x\r\n\r\ny\r\n");
+        assert_eq!((none.to_all.len(), none.cc_all.len()), (0, 0));
     }
 
     #[test]

@@ -176,7 +176,7 @@ export const api = {
 
   /** Télécharge et mémorise les images distantes du message ; renvoie le message à jour. */
   showImages: (id: number): Promise<Message> =>
-    inTauri ? invoke("show_images", { id }) : desktopOnly(),
+    inTauri ? invoke("show_images", { id }) : mock.showImages(id),
 
   /** Signature S/MIME examinée de nouveau (lot D1) ; renvoie le message à jour. */
   checkSignature: (id: number): Promise<Message> =>

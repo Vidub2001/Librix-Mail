@@ -163,6 +163,13 @@ pub struct Message {
     pub to_list: Vec<String>,
     /// Adresses de l'en-tête `Cc`.
     pub cc_list: Vec<String>,
+    /// Tous les destinataires `To` tels que montrés (`Nom <adresse>`, groupes
+    /// dépliés) ; vide pour un corps gardé avant de les connaître (lot DT).
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub to_names: Vec<String>,
+    /// Tous les destinataires `Cc` tels que montrés (lot DT).
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub cc_names: Vec<String>,
     /// Adresses de l'en-tête `Reply-To`.
     pub reply_to: Vec<String>,
     /// `Message-ID` et `References`, pour rattacher la réponse au fil de discussion.
@@ -194,6 +201,11 @@ pub struct Message {
     /// vide, `dmarc` ou `spf` ; rempli par l'application.
     #[cfg_attr(feature = "serde", serde(default))]
     pub sender_check: String,
+    /// Expéditeur authentifié de façon positive par le serveur de réception
+    /// (`dmarc=pass`, ou DKIM aligné) : seule condition pour afficher d'office
+    /// les images d'un expéditeur de confiance (lot IM).
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub sender_verified: bool,
     /// Accusé de lecture demandé (lot AR) : adresse où l'envoyer
     /// (`Disposition-Notification-To`), vide sinon.
     #[cfg_attr(feature = "serde", serde(default))]

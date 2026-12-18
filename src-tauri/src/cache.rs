@@ -562,9 +562,15 @@ pub struct ImapRef {
 }
 
 /// Colonnes ajoutées à `bodies` après la première version (migration automatique).
-const BODY_EXTRA_COLUMNS: [&str; 12] = [
+const BODY_EXTRA_COLUMNS: [&str; 15] = [
     "to_list",
     "cc_list",
+    // Lot DT : destinataires avec leur nom, un par ligne (un nom peut contenir
+    // une virgule) ; vides pour un corps gardé avant la 0.8.1.
+    "to_names",
+    "cc_names",
+    // Lot IM : « 1 » si l'expéditeur est authentifié par le serveur de réception.
+    "sender_auth",
     "reply_to",
     "message_id",
     "refs",
@@ -765,6 +771,9 @@ pub struct IndexEntry {
 pub struct BodyExtra {
     pub to_list: Vec<String>,
     pub cc_list: Vec<String>,
+    /// Destinataires « À » et « Cc » tels que montrés (`Nom <adresse>`), lot DT.
+    pub to_names: Vec<String>,
+    pub cc_names: Vec<String>,
     pub reply_to: Vec<String>,
     pub message_id: String,
     pub references: String,
@@ -780,6 +789,8 @@ pub struct BodyExtra {
     /// Expéditeur non authentifié par le serveur de réception (lot G1) : vide,
     /// ou la raison (`authres::DMARC_FAIL`, `authres::SPF_FAIL`).
     pub sender_check: String,
+    /// Expéditeur authentifié de façon positive (`authres::authenticated`), lot IM.
+    pub sender_verified: bool,
     /// Accusé de lecture demandé (lot AR) : adresse, et raison d'être prudent
     /// (voir `mdn::request`).
     pub receipt_to: String,
@@ -795,6 +806,15 @@ fn join(list: &[String]) -> String {
 
 fn split(s: &str) -> Vec<String> {
     s.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect()
+}
+
+/// Liste gardée une entrée par ligne : un nom peut contenir une virgule.
+fn join_lines(list: &[String]) -> String {
+    list.iter().map(|x| x.replace(['\r', '\n'], " ")).collect::<Vec<_>>().join("\n")
+}
+
+fn split_lines(s: &str) -> Vec<String> {
+    s.lines().map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect()
 }
 
 /// En-tête d'un message tel que stocké dans le cache.
@@ -2685,6 +2705,8 @@ impl Cache {
             body_html: html,
             to_list: extra.to_list,
             cc_list: extra.cc_list,
+            to_names: extra.to_names,
+            cc_names: extra.cc_names,
             reply_to: extra.reply_to,
             message_id: if extra.message_id == "-" { String::new() } else { extra.message_id },
             references: extra.references,
@@ -2706,6 +2728,7 @@ impl Cache {
             },
             encryption: String::new(),
             sender_check: extra.sender_check,
+            sender_verified: extra.sender_verified,
             receipt_to: extra.receipt_to,
             receipt_check: extra.receipt_check,
             unsubscribe: extra.unsubscribe,
@@ -3697,7 +3720,7 @@ impl Cache {
         self.conn
             .query_row(
                 "SELECT to_list, cc_list, reply_to, message_id, refs, files, images, signature, sender_check, receipt_to, receipt_check,
-                        unsubscribe, unsubscribe_to
+                        unsubscribe, unsubscribe_to, to_names, cc_names, sender_auth
                  FROM bodies
                  WHERE account = ?1 AND path = ?2 AND uid = ?3",
                 params![account, path, uid],
@@ -3708,6 +3731,8 @@ impl Cache {
                     Ok(BodyExtra {
                         to_list: split(&to),
                         cc_list: split(&cc),
+                        to_names: split_lines(&r.get::<_, String>(13)?),
+                        cc_names: split_lines(&r.get::<_, String>(14)?),
                         reply_to: split(&reply),
                         // Liste des pièces jointes absente (ancienne version) : à relire.
                         message_id: if attachments.is_some() { r.get(3)? } else { String::new() },
@@ -3717,6 +3742,7 @@ impl Cache {
                         signature: r.get(7)?,
                         ciphertext: Vec::new(),
                         sender_check: r.get(8)?,
+                        sender_verified: r.get::<_, String>(15)? == "1",
                         receipt_to: r.get(9)?,
                         receipt_check: r.get(10)?,
                         unsubscribe: r.get(11)?,
@@ -3754,8 +3780,8 @@ impl Cache {
             .execute(
                 "INSERT OR REPLACE INTO bodies
                    (account, path, uid, to_addr, html, to_list, cc_list, reply_to, message_id, refs, files, signature, ciphertext, sender_check,
-                    receipt_to, receipt_check, unsubscribe, unsubscribe_to)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
+                    receipt_to, receipt_check, unsubscribe, unsubscribe_to, to_names, cc_names, sender_auth)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)",
                 params![
                     account,
                     path,
@@ -3774,7 +3800,10 @@ impl Cache {
                     extra.receipt_to,
                     extra.receipt_check,
                     extra.unsubscribe,
-                    extra.unsubscribe_to
+                    extra.unsubscribe_to,
+                    join_lines(&extra.to_names),
+                    join_lines(&extra.cc_names),
+                    if extra.sender_verified { "1" } else { "" }
                 ],
             )
             .map_err(sql)?;
@@ -4149,6 +4178,8 @@ mod tests {
         let extra = BodyExtra {
             to_list: vec!["moi@x.fr".into(), "toi@y.fr".into()],
             cc_list: vec!["lui@z.fr".into()],
+            to_names: vec!["Moi <moi@x.fr>".into(), "Dupont, Toi <toi@y.fr>".into()],
+            cc_names: vec!["lui@z.fr".into()],
             reply_to: vec![],
             message_id: "<m3@x.fr>".into(),
             references: "<m1@x.fr> <m2@x.fr>".into(),
@@ -4157,6 +4188,7 @@ mod tests {
             signature: UNSIGNED.into(),
             ciphertext: Vec::new(),
             sender_check: "dmarc".into(),
+            sender_verified: true,
             receipt_to: "marie@x.fr".into(),
             receipt_check: "return-path".into(),
             unsubscribe: "one-click".into(),
@@ -4164,6 +4196,7 @@ mod tests {
         };
         c.save_body("a", "INBOX", 3, "moi@x", "<p>corps</p>", &extra).unwrap();
         assert_eq!(c.message(id3).unwrap().unwrap().sender_check, "dmarc", "lot G1 : gardé avec le corps");
+        assert!(c.message(id3).unwrap().unwrap().sender_verified, "lot IM : authentification gardée avec le corps");
         let kept = c.message(id3).unwrap().unwrap();
         assert_eq!(
             (kept.receipt_to.as_str(), kept.receipt_check.as_str()),
@@ -4181,6 +4214,8 @@ mod tests {
         assert!(m.summary.flags.flagged);
         assert_eq!(m.to_list, extra.to_list);
         assert_eq!(m.cc_list, extra.cc_list);
+        assert_eq!(m.to_names, extra.to_names, "lot DT : tous les destinataires, nom à virgule compris");
+        assert_eq!(m.cc_names, extra.cc_names);
         assert_eq!(m.message_id, "<m3@x.fr>");
         assert_eq!(m.attachments, extra.attachments);
         assert!(!m.images_allowed);

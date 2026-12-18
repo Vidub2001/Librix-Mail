@@ -4,6 +4,7 @@ import { t } from "./i18n";
 import { signatureBlock } from "./settings";
 import { angleAddress } from "./text";
 import type { Account, AttachmentInput, Draft, DraftContent, FollowUp, Message } from "./types";
+import { personText, recipients } from "./recipients";
 
 /** Pièce jointe d'un brouillon. */
 export interface ComposeAttachment extends AttachmentInput {
@@ -168,7 +169,8 @@ function quote(m: Message, mode: "reply" | "replyAll" | "forward"): string {
     `<hr style="border:none;border-top:1px solid #e1e1e1;margin:8px 0">` +
     `<div class="quote-header"><b>${t("De :")}</b> ${from}<br>` +
     `<b>${t("Envoyé :")}</b> ${escape(longDate(m.date))}<br>` +
-    `<b>${t("À :")}</b> ${escape(m.to)}<br>` +
+    `<b>${t("À :")}</b> ${escape(recipients(m).to.map(personText).join(", "))}<br>` +
+    (recipients(m).cc.length > 0 ? `<b>${t("Cc :")}</b> ${escape(recipients(m).cc.map(personText).join(", "))}<br>` : "") +
     `<b>${t("Objet :")}</b> ${escape(m.subject)}</div><br>` +
     `<div class="quoted-body">${m.bodySimple}</div>`
   );

@@ -65,6 +65,7 @@ fn droits_exacts_des_fenetres_secondaires() {
             "get_message",
             "list_accounts",
             "list_folders",
+            "log_ui_error",
             "move_messages",
             "move_to_role",
             "notify_main",
@@ -82,7 +83,7 @@ fn droits_exacts_des_fenetres_secondaires() {
             "unsubscribe",
             "window_bootstrap",
         ],
-        "fenêtre de message : 23 commandes (lot ET : étiquettes ; lot DS : désabonnement)"
+        "fenêtre de message : 24 commandes (lot ET : étiquettes ; lot DS : désabonnement ; 0.8.1 : erreurs au journal)"
     );
     let compose: Vec<String> = granted(include_str!("../capabilities/compose.json")).into_iter().collect();
     assert_eq!(

@@ -10,6 +10,7 @@
     "core:event:allow-unlisten",
     "core:window:allow-close",
     "core:window:allow-destroy",
+    "allow-log-ui-error",
     "core:window:allow-set-title",
     "core:window:allow-set-focus",
     "allow-get-message",

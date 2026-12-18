@@ -122,6 +122,13 @@
 
   <!-- Une entrée par version, la plus récente en tête (à compléter à chaque étiquette). -->
   <releases>
+    <release version="0.8.1" date="2026-12-18">
+      <description>
+        <p>Fixes for 0.8.0: a message now shows all its recipients and the people in copy (Cc), not just the first one, and the deleted items no longer show a counter. Remote images can always be shown for a trusted sender, only when your server has authenticated them. Errors shown on screen are now written to the log, and opening a new message from its notification works on more servers.</p>
+        <p xml:lang="fr">Corrections de la 0.8.0 : un message montre maintenant tous ses destinataires et les personnes en copie (Cc), pas seulement le premier, et les éléments supprimés n'affichent plus de compteur. Les images distantes peuvent être toujours affichées pour un expéditeur de confiance, seulement quand votre serveur l'a authentifié. Les erreurs affichées à l'écran sont notées au journal, et un nouveau message s'ouvre depuis sa notification sur plus de serveurs.</p>
+        <p xml:lang="es">Correcciones de la 0.8.0: un mensaje muestra ahora todos sus destinatarios y las personas en copia (CC), no solo el primero, y los elementos eliminados ya no muestran contador. Las imágenes remotas pueden mostrarse siempre para un remitente de confianza, solo cuando su servidor lo ha autenticado. Los errores mostrados en pantalla se anotan en el registro, y un mensaje nuevo se abre desde su notificación en más servidores.</p>
+      </description>
+    </release>
     <release version="0.8.0" date="2026-12-17">
       <description>
         <p>Sturdier and faster. Report junk mail and let Librix Mail learn from your reports, on this computer only, with no AI. Search now looks inside the messages kept on this computer, page by page with no limit, and folders of tens of thousands of messages open at once, with a year bar. Messages waiting to be sent are kept and tried again when the network comes back, never twice. Emoji in the composer, a quicker synchronisation that only rereads folders that changed, and the application ID of Outlook.com accounts can be replaced.</p>
